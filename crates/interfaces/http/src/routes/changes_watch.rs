@@ -84,9 +84,12 @@ pub(crate) async fn watch_changes(
         drive: query.drive_id.map(DriveId::from_uuid),
         kinds,
     };
+    // Ends at the tenant's cut-over to another shard; the client resumes there. Listening
+    // starts before the stream opens, so a cut-over meanwhile is not missed (one before this
+    // point is caught by the old shard's tenant gate at the stream's next read).
+    let relocation = hubs.relocation(ctx.tenant, services.shard().clone());
     let stream = hub.open(services.shared(), ctx.clone(), request).await?;
-    // Ends at the tenant's cut-over to another shard; the client resumes there.
-    let stream = hubs.until_relocated(ctx.tenant, services.shard().clone(), stream);
+    let stream = relocation.ends(stream);
     let headers = [
         (CACHE_CONTROL, HeaderValue::from_static("no-store")),
         (X_ACCEL_BUFFERING, HeaderValue::from_static("no")),

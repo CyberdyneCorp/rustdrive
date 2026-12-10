@@ -129,6 +129,16 @@ impl ShardHubs {
         }))
     }
 
+    /// Starts listening for `tenant` leaving `shard`: take it before opening the stream, so a
+    /// cut-over while the stream opens is not missed.
+    pub fn relocation(&self, tenant: TenantId, shard: ShardId) -> Relocated {
+        Relocated {
+            tenant,
+            shard,
+            relocations: self.inner.relocations.subscribe(),
+        }
+    }
+
     /// `stream` of `tenant` on `shard`, ending when the tenant is relocated elsewhere.
     pub fn until_relocated(
         &self,
@@ -136,7 +146,27 @@ impl ShardHubs {
         shard: ShardId,
         stream: WatchStream,
     ) -> WatchStream {
-        let mut relocations = self.inner.relocations.subscribe();
+        self.relocation(tenant, shard).ends(stream)
+    }
+}
+
+/// Listens for a tenant leaving a shard, from [`ShardHubs::relocation`] on.
+#[derive(Debug)]
+pub struct Relocated {
+    tenant: TenantId,
+    shard: ShardId,
+    relocations: broadcast::Receiver<Relocation>,
+}
+
+impl Relocated {
+    /// `stream`, ending when the tenant is (or was, since this listener started) relocated
+    /// elsewhere.
+    pub fn ends(self, stream: WatchStream) -> WatchStream {
+        let Self {
+            tenant,
+            shard,
+            mut relocations,
+        } = self;
         let moved = async move {
             loop {
                 match relocations.recv().await {
@@ -301,6 +331,16 @@ mod tests {
         });
         assert!(ends(&mut stream).await, "ended at cut-over");
         task.abort();
+    }
+
+    /// A cut-over while the stream opens (after the listener started) still ends it.
+    #[tokio::test]
+    async fn a_relocation_while_the_stream_opens_ends_it() {
+        let hubs = ShardHubs::new([(shard("s0"), hub()), (shard("s1"), hub())]);
+        let relocation = hubs.relocation(tenant(1), shard("s0"));
+        hubs.relocated(tenant(1), Some(shard("s1")));
+        let mut stream = relocation.ends(endless());
+        assert!(ends(&mut stream).await);
     }
 
     #[tokio::test]
