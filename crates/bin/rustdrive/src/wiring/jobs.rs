@@ -372,7 +372,9 @@ mod tests {
     /// Phase 8 (W2-RESIDENCY): the residency sweep (`postgres/tests/residency_sweep.rs`) runs
     /// every singleton and claims every kind against a tenant this shard does not hold (or
     /// holds fenced). A singleton or kind registered without being listed there fails here, so
-    /// none escapes the sweep.
+    /// none escapes the sweep. Registration depends on two settings only (a `ReBAC` graph adds
+    /// the outbox relay, Arweave its reconcile and real handlers); every combination is built,
+    /// and their union must be the list.
     #[tokio::test]
     async fn every_singleton_and_kind_is_in_the_residency_sweep() {
         use std::collections::BTreeSet;
@@ -390,17 +392,21 @@ mod tests {
             max_connections: 1,
         })
         .unwrap();
-        // The largest worker: a ReBAC graph (the outbox relay) and Arweave on (its reconcile).
         let dir = tempfile::tempdir().unwrap();
-        let mut config = crate::wiring::publishing::direct_worker_config(Some(dir.path()));
-        config.authz = rebac_worker_config().authz;
-        let registry = registry(&config, &db).unwrap();
-        let singletons: BTreeSet<String> = registry
-            .singletons()
-            .iter()
-            .map(|t| t.name().to_owned())
-            .collect();
-        let kinds: BTreeSet<String> = registry.limits().into_iter().map(|l| l.kind).collect();
+        let (mut singletons, mut kinds) = (BTreeSet::new(), BTreeSet::new());
+        for (rebac, arweave) in [(false, false), (false, true), (true, false), (true, true)] {
+            let mut config = if arweave {
+                crate::wiring::publishing::direct_worker_config(Some(dir.path()))
+            } else {
+                worker_config()
+            };
+            if rebac {
+                config.authz = rebac_worker_config().authz;
+            }
+            let registry = registry(&config, &db).unwrap();
+            singletons.extend(registry.singletons().iter().map(|t| t.name().to_owned()));
+            kinds.extend(registry.limits().into_iter().map(|l| l.kind));
+        }
         assert_eq!(singletons, listed("singleton "), "singletons");
         assert_eq!(kinds, listed("kind "), "job kinds");
     }

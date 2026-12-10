@@ -9,10 +9,17 @@
 //! and delivered outbox entries, unchained audited events and queued, running and dead jobs of
 //! every kind. Then X is set `importing`, `departed` and `fenced` in turn; each time every
 //! registered singleton ticks once, every kind is claimed once, the audit writer ticks and the
-//! idempotency purge runs. X's rows (a checksum per table) and the blob store must not change,
-//! except that under `fenced` the drain tasks finish X's pending work: the audit writer
-//! chains, the webhook dispatcher dispatches and the outbox relay delivers. Back to `active`,
-//! the same run changes X's rows and objects, so the seed did give every task work.
+//! idempotency purge runs. X's rows (a checksum per table), the blob store and the IPFS node's
+//! IPNS records must not change, except that under `fenced` the drain tasks finish X's pending
+//! work: the audit writer chains, the webhook dispatcher dispatches and the outbox relay
+//! delivers. Back to `active`, the same run must succeed, claim every kind, and change X's
+//! rows, objects and IPNS record task by task, so the seed did give every task work.
+//!
+//! A second test fences X between a singleton's listing and its write (a singleton that lists
+//! in one transaction and writes each item in another): the write passes the tenant gate and
+//! is refused. A third checks that the change readers of every API process (the decision-cache
+//! invalidator, the revocation follower) still see a tenant that moved away, and never wait
+//! for a move's fence.
 //!
 //! The registry is the worker's (`residency_sweep.txt` lists it; the binary's
 //! `wiring::jobs` tests fail when the worker registers a singleton or kind missing there).
@@ -26,11 +33,12 @@ use std::num::NonZeroU16;
 use std::sync::Arc;
 use std::time::Duration;
 
+use async_trait::async_trait;
 use bytes::Bytes;
 use rustdrive_application::audit::verify::DEFAULT_SIGNING_KEY;
 use rustdrive_application::audit::{
-    AuditWriter, Broken, CheckpointPolicy, PeriodicVerify, PeriodicVerifyPorts, VerifyFailures,
-    VerifyPolicy, WriterSettings,
+    AuditVerifyProgress, AuditWriter, Broken, CheckpointPolicy, PeriodicVerify,
+    PeriodicVerifyPorts, VerifyFailures, VerifyPolicy, VerifyProgress, WriterSettings,
 };
 use rustdrive_application::auth::roles::permissions_for;
 use rustdrive_application::auth::{Caller, TenantResolver};
@@ -48,8 +56,8 @@ use rustdrive_application::outbox::{
 };
 use rustdrive_application::ports::id_gen::UuidV7Ids;
 use rustdrive_application::ports::job_queue::{Claim, KindLimit};
-use rustdrive_application::ports::kms::KmsKeyId;
-use rustdrive_application::ports::{BlobStore, Clock};
+use rustdrive_application::ports::kms::{KeyMaterial, KmsKeyId};
+use rustdrive_application::ports::{BlobStore, Clock, IpfsPort};
 use rustdrive_application::publishing::Publishing;
 use rustdrive_application::usecases::anchoring::{AnchorPorts, AnchorScan, AnchorSettings};
 use rustdrive_application::usecases::arweave::reconcile::ArchiveReconcile;
@@ -61,17 +69,20 @@ use rustdrive_application::usecases::ipfs::pin::IpfsJobPorts;
 use rustdrive_application::usecases::ipfs::sweep::OrphanSweep;
 use rustdrive_application::usecases::s3_multipart::MultipartExpiry;
 use rustdrive_application::usecases::sites::build::{SiteBuildSettings, SiteJobPorts};
-use rustdrive_application::usecases::sites::ipns::IpnsRepublish;
+use rustdrive_application::usecases::sites::ipns::{IpnsRepublish, key_name};
 use rustdrive_application::usecases::tenancy::Provisioner;
-use rustdrive_application::usecases::tree::{CreateFolder, TrashPurge, create_folder, trash_node};
+use rustdrive_application::usecases::tree::{
+    CreateFolder, TrashPurge, create_folder, delete_node, trash_node,
+};
 use rustdrive_application::usecases::upload::{
     CreateUpload, SimpleUpload, UploadExpiry, create_upload, simple_upload, target_from,
 };
 use rustdrive_application::usecases::virus_scan::QuarantineSweep;
 use rustdrive_application::usecases::webhooks::dispatch::Dispatcher;
 use rustdrive_application::usecases::webhooks::retention::DeliveryRetention;
-use rustdrive_application::{AppError, RequestContext, Services, Settings, UnitOfWork};
-use rustdrive_domain::{NodeId, OrgId, Role, Scope, SubjectId, TenantId};
+use rustdrive_application::{AppError, RequestContext, Services, Settings, Tx, UnitOfWork};
+use rustdrive_domain::{EventKind, EventSeq, IpnsName, NodeId, OrgId, Role, Scope, SiteId};
+use rustdrive_domain::{SubjectId, TenantId};
 use rustdrive_postgres::{
     Database, DbSettings, PgAuditLog, PgAuditVerifyProgress, PgAuthz, PgBlobHolds, PgRateLimiter,
     PgSearchIndex, PgUnitOfWork,
@@ -109,6 +120,10 @@ async fn shard_bound_work_leaves_a_tenant_the_shard_does_not_hold_alone() {
     sweep.assert_covers_the_worker();
     // Everything the seed dated is past every retention, grace period and lease.
     world.clock.advance(400 * DAY);
+    // X's chain gets a signed checkpoint (work for the anchor scan); a later deletion leaves
+    // an audited event for the writer to chain under `fenced`.
+    sweep.writer.tick().await.unwrap();
+    x.delete_a_folder(&world).await;
 
     for state in ["importing", "departed"] {
         set_residency(world.pool(), x.tenant, state).await;
@@ -116,6 +131,10 @@ async fn shard_bound_work_leaves_a_tenant_the_shard_does_not_hold_alone() {
         sweep.run(&world, Expect::Refused).await;
         let changed = before.changed(&x.snapshot(&world).await);
         assert!(changed.is_empty(), "{state}: X's {changed:?} changed");
+        assert!(
+            x.ipns_record(&world).is_none(),
+            "{state}: X's site republished"
+        );
     }
 
     // The dispatcher passed X's events while X was not here; they are X's pending work now.
@@ -151,13 +170,20 @@ async fn shard_bound_work_leaves_a_tenant_the_shard_does_not_hold_alone() {
     for (id, row) in &jobs_before {
         assert_eq!(jobs_after.get(id), Some(row), "fenced: job {id} changed");
     }
+    assert!(
+        x.ipns_record(&world).is_none(),
+        "fenced: X's site republished"
+    );
 
-    // The control: back home, the same run finds work in X's rows and objects.
+    // The control: back home, the same run finds work in X's rows, objects and IPNS record.
     set_residency(world.pool(), x.tenant, "active").await;
     let before = x.snapshot(&world).await;
+    assert_eq!(x.old_deliveries(&world).await, 1);
     sweep.run(&world, Expect::Allowed).await;
     let after = x.snapshot(&world).await;
     let changed = before.changed(&after);
+    assert_eq!(x.old_deliveries(&world).await, 0, "webhooks.retention");
+    assert!(x.ipns_record(&world).is_some(), "sites.ipns_republish");
     for table in [
         "nodes",
         "uploads",
@@ -173,6 +199,9 @@ async fn shard_bound_work_leaves_a_tenant_the_shard_does_not_hold_alone() {
         "blob_orphan_sightings",
         "rebac_backfill_progress",
         "audit_verify_progress",
+        "ipfs_pins",
+        "arweave_archives",
+        "audit_anchors",
     ] {
         assert!(changed.contains(table), "active: {table} did not change");
     }
@@ -182,14 +211,216 @@ async fn shard_bound_work_leaves_a_tenant_the_shard_does_not_hold_alone() {
     );
 }
 
+/// The singletons that list in one transaction and write each item in another, with what the
+/// item's write changes once X is `active` again.
+const LIST_THEN_WRITE: [(&str, &str); 8] = [
+    ("trash.purge", "nodes"),
+    ("virus_scan.sweep", "nodes"),
+    ("upload.expiry", "uploads"),
+    ("s3.multipart_expiry", "s3_multipart_uploads"),
+    ("arweave.reconcile", "arweave_archives"),
+    ("rebac.backfill", "rebac_backfill_progress"),
+    ("audit.anchor_scan", "audit_anchors"),
+    ("audit.verify", "audit_verify_progress"),
+];
+
+#[tokio::test]
+async fn a_tenant_fenced_between_a_listing_and_its_write_is_left_alone() {
+    let Some(db) = TestDb::migrated().await else {
+        eprintln!("skipping: RUSTDRIVE_TEST_DATABASE_URL is not set");
+        return;
+    };
+    let world = World::new(&db.db);
+    let x = world.seed().await;
+    let sweep = Sweep::new(&world);
+    world.clock.advance(400 * DAY);
+    // A signed checkpoint for the anchor scan.
+    sweep.writer.tick().await.unwrap();
+
+    for (name, table) in LIST_THEN_WRITE {
+        let task = sweep.singleton(name);
+        // The fence lands once the listing's transaction began (`audit.verify` lists through
+        // its progress port, not a transaction).
+        let listings = usize::from(name != "audit.verify");
+        world.fence.arm(x.tenant, listings);
+        let before = x.snapshot(&world).await;
+        tick(task).await;
+        assert!(world.fence.fired(), "{name}: the fence never landed");
+        let changed = before.changed(&x.snapshot(&world).await);
+        assert!(
+            changed.is_empty(),
+            "{name}: X's {changed:?} changed after the fence"
+        );
+
+        // The control: X `active` again, the same tick writes.
+        set_residency(world.pool(), x.tenant, "active").await;
+        let before = x.snapshot(&world).await;
+        tick(task).await;
+        let changed = before.changed(&x.snapshot(&world).await);
+        assert!(changed.contains(table), "{name}: {table} did not change");
+    }
+}
+
+#[tokio::test]
+async fn the_change_readers_see_a_departed_tenant_and_never_wait_for_a_fence() {
+    let Some(db) = TestDb::migrated().await else {
+        eprintln!("skipping: RUSTDRIVE_TEST_DATABASE_URL is not set");
+        return;
+    };
+    let world = World::new(&db.db);
+    let x = world.seed().await;
+    // A permission or credential revocation written while X was `active`, read after it moved.
+    set_residency(world.pool(), x.tenant, "departed").await;
+    let kinds = [EventKind::FileCreated];
+    let read = || async {
+        let mut tx = world.uow().begin().await.unwrap();
+        let up_to = tx.event_reader().safe_watermark().await.unwrap();
+        let tenants = tx
+            .event_reader()
+            .tenants_with_kinds(EventSeq(0), up_to, &kinds)
+            .await
+            .unwrap();
+        tx.rollback().await.unwrap();
+        tenants
+    };
+    assert_eq!(read().await, [x.tenant], "departed");
+
+    // A writer holds X's gate lock and a fence queues behind it: the readers go on.
+    set_residency(world.pool(), x.tenant, "active").await;
+    let mut writer = world.pool().begin().await.unwrap();
+    sqlx::query("SELECT rustdrive_gate_tenant($1, false)")
+        .bind(x.tenant.as_uuid())
+        .execute(&mut *writer)
+        .await
+        .unwrap();
+    let pool = world.pool().clone();
+    let tenant = x.tenant.as_uuid();
+    let fence = tokio::spawn(async move {
+        let mut conn = pool.acquire().await.unwrap();
+        sqlx::query(
+            "SELECT pg_advisory_lock(1380188165, rustdrive_tenant_lock_key($1)),
+                    pg_advisory_unlock(1380188165, rustdrive_tenant_lock_key($1))",
+        )
+        .bind(tenant)
+        .execute(&mut *conn)
+        .await
+        .unwrap();
+    });
+    wait_for_a_waiting_lock(world.pool()).await;
+    let tenants = tokio::time::timeout(Duration::from_secs(5), read())
+        .await
+        .expect("the reader waited for the fence");
+    assert_eq!(tenants, [x.tenant], "active, fence pending");
+    writer.rollback().await.unwrap();
+    fence.await.unwrap();
+}
+
+/// Waits until a session waits for an advisory lock.
+async fn wait_for_a_waiting_lock(pool: &PgPool) {
+    for _ in 0..100 {
+        let waiting: i64 = sqlx::query_scalar(
+            "SELECT count(*) FROM pg_locks WHERE locktype = 'advisory' AND NOT granted",
+        )
+        .fetch_one(pool)
+        .await
+        .unwrap();
+        if waiting > 0 {
+            return;
+        }
+        tokio::time::sleep(Duration::from_millis(20)).await;
+    }
+    panic!("no session waits for the gate lock");
+}
+
+/// Fences a tenant when an armed number of transactions has begun: a fence that lands between
+/// a singleton's listing and its write.
+#[derive(Debug)]
+struct Fence {
+    pool: PgPool,
+    armed: std::sync::Mutex<Option<(TenantId, usize)>>,
+}
+
+impl Fence {
+    fn new(pool: PgPool) -> Self {
+        Self {
+            pool,
+            armed: std::sync::Mutex::new(None),
+        }
+    }
+
+    /// Fences `tenant` when the transaction after the next `after` begins.
+    fn arm(&self, tenant: TenantId, after: usize) {
+        *self.armed.lock().unwrap() = Some((tenant, after));
+    }
+
+    fn fired(&self) -> bool {
+        self.armed.lock().unwrap().is_none()
+    }
+
+    /// A transaction (or a listing outside one) is about to begin.
+    async fn begin(&self) {
+        let due = {
+            let mut armed = self.armed.lock().unwrap();
+            match armed.as_mut() {
+                Some((tenant, 0)) => {
+                    let tenant = *tenant;
+                    *armed = None;
+                    Some(tenant)
+                }
+                Some((_, left)) => {
+                    *left -= 1;
+                    None
+                }
+                None => None,
+            }
+        };
+        if let Some(tenant) = due {
+            set_residency(&self.pool, tenant, "fenced").await;
+        }
+    }
+}
+
+/// The test's unit of work: Postgres, with the [`Fence`] in front.
+#[derive(Debug)]
+struct FencingUow {
+    inner: Arc<dyn UnitOfWork>,
+    fence: Arc<Fence>,
+}
+
+#[async_trait]
+impl UnitOfWork for FencingUow {
+    async fn begin(&self) -> Result<Box<dyn Tx>, AppError> {
+        self.fence.begin().await;
+        self.inner.begin().await
+    }
+}
+
+/// `audit.verify`'s progress, with the [`Fence`] after its listing.
+#[derive(Debug)]
+struct FencingProgress {
+    inner: PgAuditVerifyProgress,
+    fence: Arc<Fence>,
+}
+
+#[async_trait]
+impl AuditVerifyProgress for FencingProgress {
+    async fn all(&self) -> Result<Vec<VerifyProgress>, AppError> {
+        let all = self.inner.all().await;
+        self.fence.begin().await;
+        all
+    }
+
+    async fn save(&self, progress: &VerifyProgress) -> Result<(), AppError> {
+        self.inner.save(progress).await
+    }
+}
+
 /// Whether the tasks may act on X.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 enum Expect {
     /// X is not `active`: every task must succeed without touching it.
     Refused,
-    /// X is `active`: tasks act on its rows. A task whose seeded row it cannot complete (a
-    /// site without an IPNS key, a pin no IPFS node holds) may fail; the control only needs
-    /// the rows it changed.
+    /// X is `active`: every task succeeds and acts on its rows, and every kind is claimed.
     Allowed,
 }
 
@@ -198,6 +429,8 @@ struct World {
     services: Services,
     clock: Arc<FakeClock>,
     store: Arc<FakeBlobStore>,
+    ipfs: Arc<FakeIpfs>,
+    fence: Arc<Fence>,
     db: Database,
 }
 
@@ -207,7 +440,11 @@ impl World {
         clock.set(OffsetDateTime::now_utc());
         let store = Arc::new(FakeBlobStore::default());
         let kms = Arc::new(FakeKms);
-        let uow: Arc<dyn UnitOfWork> = Arc::new(PgUnitOfWork::new(db));
+        let fence = Arc::new(Fence::new(db.pool().clone()));
+        let uow: Arc<dyn UnitOfWork> = Arc::new(FencingUow {
+            inner: Arc::new(PgUnitOfWork::new(db)),
+            fence: fence.clone(),
+        });
         let services = Services {
             uow: uow.clone(),
             authz: Arc::new(PgAuthz::new(db)),
@@ -228,6 +465,8 @@ impl World {
             services,
             clock,
             store,
+            ipfs: Arc::new(FakeIpfs::default()),
+            fence,
             db: db.clone(),
         }
     }
@@ -246,19 +485,13 @@ impl World {
         let caller = Caller {
             org: OrgId::new("org-x"),
             subject: SubjectId::new("alice"),
-            roles: BTreeSet::from([Role::Admin]),
+            roles: admin(),
         };
         let tenant = provisioner.resolve(&caller).await.unwrap();
-        let ctx = RequestContext {
-            tenant,
-            subject: SubjectId::new("alice"),
-            permissions: permissions_for(&caller.roles),
-            roles: caller.roles.clone(),
-            scopes: Scope::ALL.into_iter().collect(),
-            request_id: None,
-        };
+        let ctx = alice(tenant);
         dispatch_from_the_start(self.pool()).await;
-        let x = Seeded {
+        let mut x = Seeded {
+            ipns: None,
             tenant,
             short_id: scalar(
                 self.pool(),
@@ -278,7 +511,24 @@ impl World {
         x.seed_tree(self, &ctx).await;
         x.seed_rows(self).await;
         x.seed_objects(self).await;
+        x.ipns = Some(x.seed_ipns_key(self).await);
         x
+    }
+}
+
+fn admin() -> BTreeSet<Role> {
+    BTreeSet::from([Role::Admin])
+}
+
+/// Alice, X's admin.
+fn alice(tenant: TenantId) -> RequestContext {
+    RequestContext {
+        tenant,
+        subject: SubjectId::new("alice"),
+        permissions: permissions_for(&admin()),
+        roles: admin(),
+        scopes: Scope::ALL.into_iter().collect(),
+        request_id: None,
     }
 }
 
@@ -287,7 +537,12 @@ struct Seeded {
     tenant: TenantId,
     short_id: String,
     root: NodeId,
+    /// X's site's IPNS name.
+    ipns: Option<IpnsName>,
 }
+
+/// The key the IPFS node holds for X's site (so its republish needs no KMS-sealed key).
+const SITE_KEY: &[u8] = b"x-site-ipns-key";
 
 impl Seeded {
     /// Through the use cases: folders, files, trash, an unfinished upload, a quarantined file.
@@ -352,6 +607,39 @@ impl Seeded {
                 .await
                 .unwrap();
         }
+    }
+
+    /// Creates and deletes a folder: an audited `file.deleted` event.
+    async fn delete_a_folder(&self, w: &World) {
+        let (s, ctx) = (&w.services, &alice(self.tenant));
+        let cmd = CreateFolder {
+            parent: self.root,
+            name: "late".to_owned(),
+        };
+        let late = create_folder(s, ctx, cmd).await.unwrap();
+        delete_node(s, ctx, late.id).await.unwrap();
+    }
+
+    /// X's site's key in the IPFS node's keystore; returns its IPNS name.
+    async fn seed_ipns_key(&self, w: &World) -> IpnsName {
+        let sql = "SELECT id FROM sites WHERE tenant_id = $1";
+        let site: Uuid = scalar(w.pool(), sql, self.tenant).await;
+        let key = KeyMaterial::new(SITE_KEY.to_vec());
+        let name = key_name(SiteId::from_uuid(site));
+        w.ipfs.import_key(&name, &key).await.unwrap()
+    }
+
+    /// The IPNS record of X's site, once republished.
+    fn ipns_record(&self, w: &World) -> Option<String> {
+        let name = self.ipns.as_ref().unwrap();
+        w.ipfs.resolve(name).map(|(cid, _)| cid.to_string())
+    }
+
+    /// X's webhook deliveries past every retention.
+    async fn old_deliveries(&self, w: &World) -> i64 {
+        let sql = "SELECT count(*) FROM webhook_deliveries
+                   WHERE tenant_id = $1 AND created_at < now() - interval '300 days'";
+        scalar(w.pool(), sql, self.tenant).await
     }
 
     /// A checksum of X's rows in every table that has a `tenant_id` (its residency row aside),
@@ -461,9 +749,10 @@ const SEED_ROWS: &[&str] = &[
      SELECT $1, gen_random_uuid(), id, gen_random_uuid(), gen_random_uuid(), 'full', 'pending',
             0, 'alice', now() - interval '1 day'
      FROM nodes WHERE tenant_id = $1 AND name = 'kept.txt'",
-    "INSERT INTO sites (tenant_id, id, folder_id, slug, target, state, ipns_name, published_by)
+    "INSERT INTO sites (tenant_id, id, folder_id, slug, target, state, ipns_name, published_by,
+                        ipfs_root_cid)
      SELECT $1, gen_random_uuid(), id, 'x-site', 'ipfs', 'published', 'k51qzi5uqu5dl',
-            'alice'
+            'alice', 'bafybeigdyrzt5sfp7udm7hu76uh7y26nf3efuylqabf3oclgtqy55fbzdi'
      FROM nodes WHERE tenant_id = $1 AND name = 'site'",
     "INSERT INTO audit_anchoring (tenant_id, enabled, interval_minutes) VALUES ($1, true, 15)",
     // A delivered outbox entry past the prune's retention; the seed's own entries are pending
@@ -533,29 +822,39 @@ impl Sweep {
 
     async fn run(&self, w: &World, expect: Expect) {
         for task in self.registry.singletons() {
-            let lock = Arc::new(FakeSingletonLock::default());
-            let mut runner = SingletonRunner::new(lock, task.clone());
-            let ran = runner.step().await;
-            if expect == Expect::Refused {
-                ran.unwrap_or_else(|e| panic!("{}: {e:?}", task.name()));
-            }
-            runner.release().await.unwrap();
+            tick(task).await;
         }
         for limit in self.registry.limits() {
             let claimed = claim(w, limit.clone()).await;
-            if expect == Expect::Refused {
-                assert!(claimed.is_none(), "{} claimed {claimed:?}", limit.kind);
+            match expect {
+                Expect::Refused => assert!(claimed.is_none(), "{} claimed {claimed:?}", limit.kind),
+                Expect::Allowed => assert!(claimed.is_some(), "{} not claimed", limit.kind),
             }
         }
-        let writer = self.writer.tick().await;
+        self.writer.tick().await.unwrap();
         let mut tx = w.uow().begin().await.unwrap();
         let purged = tx.idempotency().purge_expired(w.clock.now(), 100).await;
         tx.commit().await.unwrap();
-        if expect == Expect::Refused {
-            writer.unwrap();
-            assert_eq!(purged.unwrap(), 0, "idempotency keys purged");
-        }
+        let expected = match expect {
+            Expect::Refused => 0,
+            Expect::Allowed => 1,
+        };
+        assert_eq!(purged.unwrap(), expected, "idempotency keys purged");
     }
+
+    fn singleton(&self, name: &str) -> &Arc<dyn SingletonTask> {
+        let found = self.registry.singletons().iter().find(|t| t.name() == name);
+        found.unwrap_or_else(|| panic!("no singleton {name}"))
+    }
+}
+
+/// One tick of `task`, which must succeed.
+async fn tick(task: &Arc<dyn SingletonTask>) {
+    let lock = Arc::new(FakeSingletonLock::default());
+    let mut runner = SingletonRunner::new(lock, task.clone());
+    let ran = runner.step().await;
+    ran.unwrap_or_else(|e| panic!("{}: {e:?}", task.name()));
+    runner.release().await.unwrap();
 }
 
 /// One claim of `limit`'s kind, committed.
@@ -596,7 +895,10 @@ fn singletons(w: &World) -> Vec<Arc<dyn SingletonTask>> {
         audit: s.audit.clone(),
         kms: s.kms.clone(),
         uow: uow.clone(),
-        progress: Arc::new(PgAuditVerifyProgress::new(&w.db)),
+        progress: Arc::new(FencingProgress {
+            inner: PgAuditVerifyProgress::new(&w.db),
+            fence: w.fence.clone(),
+        }),
         failures: Arc::new(NoFailures),
         clock: clock.clone(),
         policy: VerifyPolicy::default(),
@@ -654,7 +956,7 @@ fn singletons(w: &World) -> Vec<Arc<dyn SingletonTask>> {
 fn publishing_singletons(w: &World) -> [Arc<dyn SingletonTask>; 4] {
     let s = &w.services;
     let publishing = Publishing {
-        ipfs: Some(Arc::new(FakeIpfs::default())),
+        ipfs: Some(w.ipfs.clone()),
         arweave: Some(Arc::new(FakeArweave::default())),
         ..Publishing::default()
     };
@@ -790,10 +1092,13 @@ struct TestDb {
 impl TestDb {
     async fn migrated() -> Option<Self> {
         let admin_url = std::env::var("RUSTDRIVE_TEST_DATABASE_URL").ok()?;
+        // The tests of this file run in parallel: the counter tells their databases apart.
+        static NEXT: std::sync::atomic::AtomicU32 = std::sync::atomic::AtomicU32::new(0);
         let name = format!(
-            "rd_test_residency_{}_{}",
+            "rd_test_residency_{}_{}_{}",
             OffsetDateTime::now_utc().unix_timestamp_nanos(),
             std::process::id(),
+            NEXT.fetch_add(1, std::sync::atomic::Ordering::Relaxed),
         );
         let mut admin = sqlx::PgConnection::connect(&admin_url).await.unwrap();
         // `name` is a fixed prefix plus digits and underscores, so interpolating it is safe.
