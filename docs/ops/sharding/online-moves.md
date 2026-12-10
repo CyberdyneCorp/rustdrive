@@ -208,7 +208,7 @@ changed:
 | Pass | When | Compares | On a difference |
 | --- | --- | --- | --- |
 | 1 | `catching_up`, before the fence | every replicated table in chunks of `move.online.verify_chunk_rows` rows (key order, count and digest as `rustdrive_move_checksum`) | compared again on the next poll; aborts when a chunk still differs after 3 comparisons made with the destination caught up and the source chunk unchanged |
-| 2 | `verifying`, under the fence | row counts; every row the apply wrote since pass 1 (`move_applied_keys`) against the source; the audit tail after pass 1's head; events above `verified_seq` not `moved_in`; pass-1 chunks still unresolved | aborts naming the tables |
+| 2 | `verifying`, under the fence | row counts; every row the apply wrote since pass 1 (`move_applied_keys`) against the source; the audit heads, and the tail after pass 1's head row by row; events not `moved_in` above `verified_seq` (or above the lowest event applied since pass 1 started, when lower); pass-1 chunks still unresolved | aborts naming the tables |
 | 3 | `post_verifying`, after cut-over | every table: the destination's snapshot exported at cut-over against the departed source | records `mismatch`, holds the source rows (see below) |
 
 The verification report (`move-status`) carries `pass2` (rows and chunks compared again) and
