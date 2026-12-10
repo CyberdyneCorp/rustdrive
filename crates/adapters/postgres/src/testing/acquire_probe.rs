@@ -12,33 +12,56 @@
 
 use std::sync::Arc;
 use std::sync::atomic::{AtomicU64, Ordering};
-use std::time::Duration;
 
-use sqlx::postgres::PgPoolOptions;
-
+use crate::db::pool_options;
 use crate::error::redact;
 use crate::{Database, DbError, DbSettings};
 
-/// How many connections a counted pool has handed out since it was built.
+/// How many connections a counted pool has handed out since it was built: new ones it opened
+/// (`after_connect`) and idle ones it reused (`before_acquire`).
 #[derive(Debug, Clone, Default)]
-pub struct AcquireCounter(Arc<AtomicU64>);
+pub struct AcquireCounter(Arc<Counts>);
+
+#[derive(Debug, Default)]
+struct Counts {
+    opened: AtomicU64,
+    reused: AtomicU64,
+}
+
+/// Opened and reused acquisitions.
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
+pub struct Acquisitions {
+    pub opened: u64,
+    pub reused: u64,
+}
+
+impl Acquisitions {
+    /// Every connection handed out.
+    pub fn total(self) -> u64 {
+        self.opened + self.reused
+    }
+}
 
 impl AcquireCounter {
     /// Acquisitions so far.
+    pub fn counts(&self) -> Acquisitions {
+        Acquisitions {
+            opened: self.0.opened.load(Ordering::SeqCst),
+            reused: self.0.reused.load(Ordering::SeqCst),
+        }
+    }
+
+    /// Acquisitions so far, opened and reused together.
     pub fn total(&self) -> u64 {
-        self.0.load(Ordering::SeqCst)
+        self.counts().total()
     }
 
     /// Starts counting from now.
     pub fn window(&self) -> AcquireWindow {
         AcquireWindow {
             counter: self.clone(),
-            start: self.total(),
+            start: self.counts(),
         }
-    }
-
-    fn record(&self) {
-        self.0.fetch_add(1, Ordering::SeqCst);
     }
 }
 
@@ -46,32 +69,38 @@ impl AcquireCounter {
 #[derive(Debug, Clone)]
 pub struct AcquireWindow {
     counter: AcquireCounter,
-    start: u64,
+    start: Acquisitions,
 }
 
 impl AcquireWindow {
+    /// Opened and reused connections since the window opened.
+    pub fn counts(&self) -> Acquisitions {
+        let now = self.counter.counts();
+        Acquisitions {
+            opened: now.opened - self.start.opened,
+            reused: now.reused - self.start.reused,
+        }
+    }
+
     /// Connections handed out since the window opened.
     pub fn acquired(&self) -> u64 {
-        self.counter.total() - self.start
+        self.counts().total()
     }
 }
 
 impl Database {
-    /// Like [`Database::connect_lazy`] (same pool size and acquire timeout), but every
-    /// connection the pool hands out is counted by the returned counter.
+    /// Like [`Database::connect_lazy`] (the same pool options, connect checks included), but
+    /// every connection the pool hands out is counted by the returned counter.
     pub fn connect_lazy_counted(settings: &DbSettings) -> Result<(Self, AcquireCounter), DbError> {
         let counter = AcquireCounter::default();
-        let (reused, opened) = (counter.clone(), counter.clone());
-        let pool = PgPoolOptions::new()
-            .max_connections(settings.max_connections)
-            .acquire_timeout(Duration::from_secs(3))
+        let (reused, opened) = (counter.0.clone(), counter.0.clone());
+        let on_connect = Arc::new(move || {
+            opened.opened.fetch_add(1, Ordering::SeqCst);
+        });
+        let pool = pool_options(settings, Some(on_connect))
             .before_acquire(move |_, _| {
-                reused.record();
+                reused.reused.fetch_add(1, Ordering::SeqCst);
                 Box::pin(async { Ok(true) })
-            })
-            .after_connect(move |_, _| {
-                opened.record();
-                Box::pin(async { Ok(()) })
             })
             .connect_lazy(&settings.url)
             .map_err(|e| DbError::Connect(redact(&e)))?;

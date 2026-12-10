@@ -123,7 +123,9 @@ B's tenant ID, so it mostly answers as if B had no data. The probe closes that g
 builds (the `testing` feature of `rustdrive-postgres`) a shard's pool can be built with
 `Database::connect_lazy_counted`, which counts every connection the pool hands out
 (`PgPoolOptions::before_acquire` for a reused connection, `after_connect` for a newly opened
-one). While B's admin runs the whole sweep, `s0`'s pools must hand out **zero** connections.
+one). It builds the pool with the same `pool_options` as `Database::connect_lazy`, so the
+counted pool keeps the production connect checks; its counting hook runs after them. While
+B's admin runs the whole sweep, `s0`'s pools must hand out **zero** connections.
 
 - It counts acquisitions rather than statements: no statement runs without a connection, so
   zero acquisitions proves zero statements, whatever their text.

@@ -56,6 +56,28 @@ impl SchemaStatus {
     }
 }
 
+/// Called once for every new connection, after the pool's own connect checks.
+pub(crate) type ConnectHook = std::sync::Arc<dyn Fn() + Send + Sync>;
+
+/// The pool every shard database uses: size, acquire timeout and connect checks. It is the
+/// only place that sets `after_connect` (sqlx keeps one per pool): a connect check belongs
+/// here and runs before `on_connect`, so the test-only counted pool keeps it.
+pub(crate) fn pool_options(
+    settings: &DbSettings,
+    on_connect: Option<ConnectHook>,
+) -> PgPoolOptions {
+    let options = PgPoolOptions::new()
+        .max_connections(settings.max_connections)
+        .acquire_timeout(Duration::from_secs(3));
+    match on_connect {
+        None => options,
+        Some(hook) => options.after_connect(move |_, _| {
+            hook();
+            Box::pin(async { Ok(()) })
+        }),
+    }
+}
+
 /// The connection pool, shared by every role in the process, and the optional replica pool of
 /// read transactions (phase 7, decision S7).
 #[derive(Debug, Clone)]
@@ -68,9 +90,7 @@ impl Database {
     /// Builds a lazy pool: no connection is made until first use, so the process can start and
     /// report `database` as failing on `/readyz` instead of crashing.
     pub fn connect_lazy(settings: &DbSettings) -> Result<Self, DbError> {
-        let pool = PgPoolOptions::new()
-            .max_connections(settings.max_connections)
-            .acquire_timeout(Duration::from_secs(3))
+        let pool = pool_options(settings, None)
             .connect_lazy(&settings.url)
             .map_err(|e| DbError::Connect(redact(&e)))?;
         Ok(Self {

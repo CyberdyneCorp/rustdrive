@@ -3,4 +3,4 @@
 
 pub mod acquire_probe;
 
-pub use acquire_probe::{AcquireCounter, AcquireWindow};
+pub use acquire_probe::{AcquireCounter, AcquireWindow, Acquisitions};
