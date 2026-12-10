@@ -1,0 +1,15 @@
+{
+  "db_name": "PostgreSQL",
+  "query": "UPDATE relationship_outbox\n               SET state = 'failed', attempts = attempts + 1,\n                   last_error = left('undecodable entry: ' || $2, 2000),\n                   lease_token = NULL, lease_until = NULL\n               WHERE id = $1 AND state = 'pending'\n                 AND rustdrive_gate_tenant(tenant_id, true)",
+  "describe": {
+    "columns": [],
+    "parameters": {
+      "Left": [
+        "Int8",
+        "Text"
+      ]
+    },
+    "nullable": []
+  },
+  "hash": "c8c0befe16c2dc3f730439b0ef1924151fc855acd2234c5b80cfb40c60426fad"
+}

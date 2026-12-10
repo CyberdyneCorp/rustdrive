@@ -168,13 +168,15 @@ impl PgTx {
         Ok(entries)
     }
 
+    /// A drain task's write, through the tenant gate with `allow_fenced` (phase 8, T5).
     async fn fail_undecodable(&mut self, id: i64, error: &str) -> Result<(), AppError> {
         sqlx::query!(
             r#"UPDATE relationship_outbox
                SET state = 'failed', attempts = attempts + 1,
                    last_error = left('undecodable entry: ' || $2, 2000),
                    lease_token = NULL, lease_until = NULL
-               WHERE id = $1 AND state = 'pending'"#,
+               WHERE id = $1 AND state = 'pending'
+                 AND rustdrive_gate_tenant(tenant_id, true)"#,
             id,
             error,
         )

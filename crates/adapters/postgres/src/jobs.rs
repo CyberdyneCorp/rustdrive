@@ -170,6 +170,8 @@ impl PgTx {
     }
 
     /// Dead-letters running jobs of the claimed kinds whose lease expired on their last attempt.
+    /// The rows are picked in a materialized CTE first, so the tenant gate runs once per picked
+    /// row, never once per scanned job (see `residency.rs`).
     async fn bury_expired(
         &mut self,
         kinds: &[String],
@@ -177,15 +179,21 @@ impl PgTx {
         now: Timestamp,
     ) -> Result<(), AppError> {
         sqlx::query!(
-            r#"UPDATE jobs j
+            r#"WITH expired AS MATERIALIZED (
+                   SELECT e.tenant_id, e.id FROM jobs e
+                   JOIN unnest($1::text[], $2::int4[]) AS c (kind, max_attempts)
+                     ON e.kind = c.kind
+                   WHERE e.state = 'running' AND e.locked_until < $3
+                     AND e.attempts >= LEAST(e.max_attempts, c.max_attempts)
+                     AND e.tenant_id IN (SELECT tenant_id FROM tenant_residency
+                                         WHERE state = 'active'))
+               UPDATE jobs j
                SET state = 'dead', last_error = 'lease expired on the last attempt',
                    locked_by = NULL, locked_until = NULL, updated_at = $3
-               FROM unnest($1::text[], $2::int4[]) AS c (kind, max_attempts)
-               WHERE j.kind = c.kind AND j.state = 'running' AND j.locked_until < $3
-                 AND j.attempts >= LEAST(j.max_attempts, c.max_attempts)
-                 AND j.tenant_id IN (SELECT tenant_id FROM tenant_residency
-                                     WHERE state = 'active')
-                 AND rustdrive_gate_tenant(j.tenant_id, false)"#,
+               FROM expired x
+               WHERE j.tenant_id = x.tenant_id AND j.id = x.id
+                 AND j.state = 'running' AND j.locked_until < $3
+                 AND rustdrive_gate_tenant(x.tenant_id, false)"#,
             kinds,
             max_attempts,
             now,

@@ -1,0 +1,16 @@
+{
+  "db_name": "PostgreSQL",
+  "query": "WITH expired AS MATERIALIZED (\n                   SELECT e.tenant_id, e.id FROM jobs e\n                   JOIN unnest($1::text[], $2::int4[]) AS c (kind, max_attempts)\n                     ON e.kind = c.kind\n                   WHERE e.state = 'running' AND e.locked_until < $3\n                     AND e.attempts >= LEAST(e.max_attempts, c.max_attempts)\n                     AND e.tenant_id IN (SELECT tenant_id FROM tenant_residency\n                                         WHERE state = 'active'))\n               UPDATE jobs j\n               SET state = 'dead', last_error = 'lease expired on the last attempt',\n                   locked_by = NULL, locked_until = NULL, updated_at = $3\n               FROM expired x\n               WHERE j.tenant_id = x.tenant_id AND j.id = x.id\n                 AND j.state = 'running' AND j.locked_until < $3\n                 AND rustdrive_gate_tenant(x.tenant_id, false)",
+  "describe": {
+    "columns": [],
+    "parameters": {
+      "Left": [
+        "TextArray",
+        "Int4Array",
+        "Timestamptz"
+      ]
+    },
+    "nullable": []
+  },
+  "hash": "83fc7e767130353633120be09c1847c69f465afe581bc0671d8178c3c1f0a7c4"
+}
