@@ -21,8 +21,9 @@ use crate::error::redact;
 /// The schema every catalog object lives in.
 pub const CATALOG_SCHEMA: &str = "rustdrive_catalog";
 
-/// Migrations from `migrations-catalog/` (1150–1189), embedded in the binary. Forward-only,
-/// like the shard migrations; their numbers never overlap the shards' (T13).
+/// Migrations from `migrations-catalog/` (1150–1189, phase 9 1240–1289), embedded in the
+/// binary. Forward-only, like the shard migrations; their numbers never overlap the shards'
+/// (T13).
 pub static CATALOG_MIGRATOR: Migrator = sqlx::migrate!("../../../migrations-catalog");
 
 /// The catalog's connection pool.
