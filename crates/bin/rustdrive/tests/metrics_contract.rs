@@ -1182,12 +1182,12 @@ async fn a_worker_running_an_online_move_exposes_every_l18_series_per_shard() {
 
     let (running, all, ended) = scrape_move(&shards, &worker, id).await;
     stop.store(true, Ordering::Release);
-    let writes = writer.await.unwrap();
+    let wrote = writer.await.unwrap();
     let text = worker.scrape().await.unwrap_or_default();
     drop(worker);
 
     assert_eq!(ended, "cleanup_pending", "the move ended in {ended}");
-    assert_tenant_wrote(&writes);
+    assert_tenant_wrote(&wrote);
     let missing: Vec<_> = PROGRESS
         .iter()
         .filter(|name| !running.names.contains(**name))
