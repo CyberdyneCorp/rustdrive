@@ -1,22 +1,28 @@
-//! Per-shard readiness and failure isolation (phase 8, decisions T13 and T23).
+//! Per-shard readiness (phase 8, decision T13).
 //!
-//! - [`ShardHealth`]: what a node knows about one shard: whether its last readiness check
-//!   passed, and the fail-fast window. After [`FAIL_FAST_AFTER`] consecutive connection
-//!   failures the shard fails fast for [`FAIL_FAST_FOR`], so request tasks do not pile up on the
-//!   pool's 3 s acquire timeout; the next transaction after the window tries again.
+//! - [`ShardHealth`]: what a node knows about one shard: whether its last conclusive readiness
+//!   check passed.
 //! - [`ShardProbe`]: the readiness probe of one shard (`shard:<id>`, or `database` on a node
-//!   that serves a single shard). It records its outcome in [`ShardHealth`] and in
-//!   `rustdrive_shard_ready{shard}`.
+//!   that serves a single shard). It checks the shard on a connection of its own, outside the
+//!   request pool, so a saturated pool never reads as a shard that is down. Only a conclusive
+//!   answer changes [`ShardHealth`] and `rustdrive_shard_ready{shard}`: the schema is current,
+//!   the schema is behind, or the database refused or failed the check. A check that the
+//!   readiness timeout cuts off, or that the server turns away for lack of connection slots
+//!   (53300), fails the probe but leaves the shard's state as it was, so load never makes a
+//!   shard refuse its tenants.
 //! - [`AnyShardProbe`]: `shards`, which gates readiness: it fails only when no shard is usable.
 //!   A single shard that is down or behind the schema does not take the node out of rotation;
-//!   only its tenants get `shard_unavailable`.
+//!   only its tenants get `shard_unavailable`. It shares each shard probe's answer, so a round
+//!   checks each shard once.
 //! - [`CatalogProbe`]: `catalog`, gating, with `rustdrive_catalog_ready`.
-//! - [`GuardedBinding`]: wraps a shard's tenant binding, so a routed transaction on a shard that
-//!   is not usable fails at once with 503 `shard_unavailable` (`Retry-After`), and a connection
-//!   failure reaches the client as `shard_unavailable` too.
+//! - [`GuardedBinding`]: wraps a shard's tenant binding, so a routed transaction on a shard whose
+//!   last conclusive check failed fails at once with 503 `shard_unavailable` (`Retry-After`),
+//!   and a connection failure reaches the client as `shard_unavailable` too. The fail-fast
+//!   window after repeated connection failures (T23) is the tenant router's (W2-GATE).
 
-use std::sync::atomic::{AtomicBool, AtomicU32, Ordering};
-use std::sync::{Arc, Mutex, PoisonError};
+use std::collections::BTreeSet;
+use std::sync::Arc;
+use std::sync::atomic::{AtomicBool, Ordering};
 use std::time::Duration;
 
 use async_trait::async_trait;
@@ -26,31 +32,31 @@ use rustdrive_application::uow::{ReadConsistency, ReadTx, Tx, UnitOfWork};
 use rustdrive_application::{AppError, ErrorCode, HealthProbe, ProbeError};
 use rustdrive_domain::TenantId;
 use rustdrive_domain::shard::{PlacementEpoch, ShardId};
+use sqlx::{Connection, PgConnection};
+use tokio::sync::Mutex;
 use tokio::time::Instant;
 
-use crate::Database;
 use crate::catalog::CatalogDb;
+use crate::error::redact;
+use crate::{Database, MIGRATOR};
 
 /// `rustdrive_shard_ready{shard}`: 1 while the shard is reachable and at the binary's schema.
 pub const SHARD_READY: &str = "rustdrive_shard_ready";
 /// `rustdrive_catalog_ready`: 1 while the catalog is reachable and at the catalog schema.
 pub const CATALOG_READY: &str = "rustdrive_catalog_ready";
-/// Consecutive connection failures after which a shard fails fast.
-pub const FAIL_FAST_AFTER: u32 = 3;
-/// How long a shard fails fast before it is tried again.
-pub const FAIL_FAST_FOR: Duration = Duration::from_secs(5);
+/// How long a shard's check answers every probe that asks for it (`shards` and `shard:<id>` of
+/// one readiness round).
+const SHARED_FOR: Duration = Duration::from_secs(1);
+/// Postgres' `too_many_connections`: the server is full, which says nothing about the shard.
+const TOO_MANY_CONNECTIONS: &str = "53300";
 
 /// What this node knows about one shard's availability. Shared by its probe and its guarded
 /// transactions.
 #[derive(Debug)]
 pub struct ShardHealth {
     shard: ShardId,
-    /// The last readiness check passed (`true` until the first one ran).
+    /// The last conclusive readiness check passed (`true` until the first one ran).
     ready: AtomicBool,
-    /// Consecutive connection failures since the last success.
-    failures: AtomicU32,
-    /// While set and in the future, transactions fail fast.
-    fail_fast_until: Mutex<Option<Instant>>,
 }
 
 impl ShardHealth {
@@ -58,8 +64,6 @@ impl ShardHealth {
         Arc::new(Self {
             shard,
             ready: AtomicBool::new(true),
-            failures: AtomicU32::new(0),
-            fail_fast_until: Mutex::new(None),
         })
     }
 
@@ -67,76 +71,123 @@ impl ShardHealth {
         &self.shard
     }
 
-    /// Whether routed transactions may run: the last check passed and no fail-fast window is
-    /// open.
+    /// Whether routed transactions may run: the last conclusive check passed.
     pub fn is_usable(&self) -> bool {
-        self.ready.load(Ordering::Acquire) && !self.failing_fast()
+        self.ready.load(Ordering::Acquire)
     }
 
-    /// Records a readiness check's outcome, in `rustdrive_shard_ready{shard}` too.
+    /// Records a conclusive readiness check, in `rustdrive_shard_ready{shard}` too.
     pub fn record_check(&self, ready: bool) {
         self.ready.store(ready, Ordering::Release);
-        if ready {
-            self.connected();
-        }
         let shard = self.shard.as_str().to_owned();
         metrics::gauge!(SHARD_READY, "shard" => shard).set(if ready { 1.0 } else { 0.0 });
     }
+}
 
-    /// A transaction reached the shard: the failure count starts over.
-    pub fn connected(&self) {
-        self.failures.store(0, Ordering::Release);
-    }
+/// What one check of a shard found.
+#[derive(Debug)]
+enum Finding {
+    Current,
+    Behind(Vec<i64>),
+    /// The database refused the connection or failed the check.
+    Failed(String),
+    /// The server was full: nothing is known about the shard.
+    Inconclusive(String),
+}
 
-    /// A transaction could not reach the shard. The [`FAIL_FAST_AFTER`]th in a row opens the
-    /// fail-fast window.
-    pub fn connection_failed(&self) {
-        let failures = self.failures.fetch_add(1, Ordering::AcqRel) + 1;
-        if failures >= FAIL_FAST_AFTER {
-            self.failures.store(0, Ordering::Release);
-            *self.window() = Some(Instant::now() + FAIL_FAST_FOR);
-            tracing::warn!(shard = %self.shard, "shard unreachable; failing fast for 5 s");
+impl Finding {
+    /// The readiness the finding proves, if any.
+    fn ready(&self) -> Option<bool> {
+        match self {
+            Self::Current => Some(true),
+            Self::Behind(_) | Self::Failed(_) => Some(false),
+            Self::Inconclusive(_) => None,
         }
     }
 
-    fn failing_fast(&self) -> bool {
-        let mut window = self.window();
-        match *window {
-            Some(until) if Instant::now() < until => true,
-            Some(_) => {
-                *window = None;
-                false
-            }
-            None => false,
+    fn outcome(self) -> Result<(), ProbeError> {
+        match self {
+            Self::Current => Ok(()),
+            Self::Behind(pending) => Err(ProbeError(format!(
+                "schema behind: pending migrations {pending:?}; run `rustdrive migrate`"
+            ))),
+            Self::Failed(err) | Self::Inconclusive(err) => Err(ProbeError(err)),
         }
-    }
-
-    fn window(&self) -> std::sync::MutexGuard<'_, Option<Instant>> {
-        self.fail_fast_until
-            .lock()
-            .unwrap_or_else(PoisonError::into_inner)
     }
 }
 
-/// The readiness probe of one shard: reachable and at this binary's schema.
+/// Checks `db`'s schema on a connection of its own, which is closed again.
+async fn check(db: &Database) -> Finding {
+    let options = db.pool().connect_options();
+    let mut conn = match PgConnection::connect_with(&options).await {
+        Ok(conn) => conn,
+        Err(err) => return connect_failed(&err),
+    };
+    let applied = applied_migrations(&mut conn).await;
+    // Best effort: the server ends the session when the socket closes anyway.
+    let _ = conn.close().await;
+    match applied {
+        Ok(applied) => {
+            let pending: Vec<i64> = MIGRATOR
+                .iter()
+                .map(|m| m.version)
+                .filter(|v| !applied.contains(v))
+                .collect();
+            if pending.is_empty() {
+                Finding::Current
+            } else {
+                Finding::Behind(pending)
+            }
+        }
+        Err(err) => Finding::Failed(redact(&err)),
+    }
+}
+
+fn connect_failed(err: &sqlx::Error) -> Finding {
+    let full = matches!(
+        err,
+        sqlx::Error::Database(db) if db.code().as_deref() == Some(TOO_MANY_CONNECTIONS)
+    );
+    if full {
+        Finding::Inconclusive(format!("cannot check the shard: {}", redact(err)))
+    } else {
+        Finding::Failed(format!("cannot reach the shard: {}", redact(err)))
+    }
+}
+
+async fn applied_migrations(conn: &mut PgConnection) -> Result<BTreeSet<i64>, sqlx::Error> {
+    let table: Option<String> = sqlx::query_scalar("SELECT to_regclass('_sqlx_migrations')::text")
+        .fetch_one(&mut *conn)
+        .await?;
+    if table.is_none() {
+        return Ok(BTreeSet::new());
+    }
+    let applied: Vec<i64> =
+        sqlx::query_scalar("SELECT version FROM _sqlx_migrations WHERE success")
+            .fetch_all(&mut *conn)
+            .await?;
+    Ok(applied.into_iter().collect())
+}
+
+/// When a shard was last checked, and what the check answered.
+type LastCheck = (Instant, Result<(), String>);
+
+/// The readiness probe of one shard: reachable and at this binary's schema. Clones share the
+/// last answer, for [`SHARED_FOR`].
 #[derive(Debug, Clone)]
 pub struct ShardProbe {
     name: &'static str,
     db: Database,
     health: Arc<ShardHealth>,
     gates: bool,
+    last: Arc<Mutex<Option<LastCheck>>>,
 }
 
 impl ShardProbe {
     /// The probe of the only shard a node serves: `database`, gating readiness as it always
     /// did.
     pub fn sole(db: Database, health: Arc<ShardHealth>) -> Self {
-        Self {
-            name: "database",
-            db,
-            health,
-            gates: true,
-        }
+        Self::named("database", db, health, true)
     }
 
     /// The probe of one of several shards: `shard:<id>`, reported but not gating (the
@@ -144,11 +195,16 @@ impl ShardProbe {
     pub fn one_of_many(db: Database, health: Arc<ShardHealth>) -> Self {
         // One name per configured shard, made once at startup: the leak is bounded.
         let name: &'static str = Box::leak(format!("shard:{}", health.shard()).into_boxed_str());
+        Self::named(name, db, health, false)
+    }
+
+    fn named(name: &'static str, db: Database, health: Arc<ShardHealth>, gates: bool) -> Self {
         Self {
             name,
             db,
             health,
-            gates: false,
+            gates,
+            last: Arc::new(Mutex::new(None)),
         }
     }
 
@@ -156,43 +212,24 @@ impl ShardProbe {
         &self.health
     }
 
-    /// Checks the shard and records the outcome. A check dropped before it answers (the
-    /// readiness timeout ran out) counts as failed.
+    /// Checks the shard, or answers with a check made less than [`SHARED_FOR`] ago, and records
+    /// a conclusive finding. A check dropped before it answers (the readiness timeout ran out)
+    /// records nothing.
     async fn probe(&self) -> Result<(), ProbeError> {
-        let mut unanswered = Unanswered(Some(&self.health));
-        let outcome = self.probe_quietly().await;
-        unanswered.0 = None;
-        outcome
-    }
-
-    /// Checks the shard and records the outcome, if it answers.
-    async fn probe_quietly(&self) -> Result<(), ProbeError> {
-        let status = self
-            .db
-            .status()
-            .await
-            .map_err(|e| ProbeError(e.to_string()));
-        let outcome = match status {
-            Ok(status) if status.is_current() => Ok(()),
-            Ok(status) => Err(ProbeError(format!(
-                "schema behind: pending migrations {:?}; run `rustdrive migrate`",
-                status.pending
-            ))),
-            Err(err) => Err(err),
-        };
-        self.health.record_check(outcome.is_ok());
-        outcome
-    }
-}
-
-/// Marks a shard failed when its check is dropped before it answered.
-struct Unanswered<'a>(Option<&'a ShardHealth>);
-
-impl Drop for Unanswered<'_> {
-    fn drop(&mut self) {
-        if let Some(health) = self.0 {
-            health.record_check(false);
+        let mut last = self.last.lock().await;
+        if let Some((at, outcome)) = &*last
+            && at.elapsed() < SHARED_FOR
+        {
+            return outcome.clone().map_err(ProbeError);
         }
+        let finding = check(&self.db).await;
+        if let Some(ready) = finding.ready() {
+            self.health.record_check(ready);
+        }
+        let outcome = finding.outcome();
+        let shared = outcome.as_ref().copied().map_err(|e| e.0.clone());
+        *last = Some((Instant::now(), shared));
+        outcome
     }
 }
 
@@ -218,6 +255,7 @@ pub struct AnyShardProbe {
 }
 
 impl AnyShardProbe {
+    /// `shards` are the per-shard probes the node also reports: they share their checks.
     pub fn new(shards: Vec<ShardProbe>) -> Self {
         Self { shards }
     }
@@ -229,16 +267,13 @@ impl HealthProbe for AnyShardProbe {
         "shards"
     }
 
-    /// Passes as soon as one shard does: a shard that does not answer (its pool waits out
-    /// its acquire timeout) never holds the node's readiness back while another is usable.
+    /// Passes as soon as one shard does: a shard that does not answer never holds the node's
+    /// readiness back while another is usable.
     async fn check(&self) -> Result<(), ProbeError> {
         if self.shards.is_empty() {
             return Err(ProbeError("no shard is configured".into()));
         }
-        let checks = self
-            .shards
-            .iter()
-            .map(|shard| Box::pin(shard.probe_quietly()));
+        let checks = self.shards.iter().map(|shard| Box::pin(shard.probe()));
         match select_ok(checks).await {
             Ok(_) => Ok(()),
             Err(_) => Err(ProbeError("no shard is usable".into())),
@@ -304,20 +339,13 @@ impl GuardedUnitOfWork {
             Err(AppError::shard_unavailable())
         }
     }
+}
 
-    /// Counts a connection failure as the shard's and reports it as `shard_unavailable`.
-    fn settle<T>(&self, began: Result<T, AppError>) -> Result<T, AppError> {
-        match began {
-            Ok(tx) => {
-                self.health.connected();
-                Ok(tx)
-            }
-            Err(err) if err.code() == ErrorCode::Unavailable => {
-                self.health.connection_failed();
-                Err(AppError::shard_unavailable())
-            }
-            Err(err) => Err(err),
-        }
+/// A connection failure is the shard's: `shard_unavailable`.
+fn settle<T>(began: Result<T, AppError>) -> Result<T, AppError> {
+    match began {
+        Err(err) if err.code() == ErrorCode::Unavailable => Err(AppError::shard_unavailable()),
+        other => other,
     }
 }
 
@@ -325,12 +353,12 @@ impl GuardedUnitOfWork {
 impl UnitOfWork for GuardedUnitOfWork {
     async fn begin(&self) -> Result<Box<dyn Tx>, AppError> {
         self.admit()?;
-        self.settle(self.inner.begin().await)
+        settle(self.inner.begin().await)
     }
 
     async fn begin_read(&self, consistency: ReadConsistency) -> Result<Box<dyn ReadTx>, AppError> {
         self.admit()?;
-        self.settle(self.inner.begin_read(consistency).await)
+        settle(self.inner.begin_read(consistency).await)
     }
 }
 
@@ -361,6 +389,14 @@ mod tests {
         (uow, health)
     }
 
+    fn lazy_db(url: &str) -> Database {
+        Database::connect_lazy(&crate::DbSettings {
+            url: url.into(),
+            max_connections: 1,
+        })
+        .unwrap()
+    }
+
     #[tokio::test]
     async fn a_shard_that_failed_its_check_refuses_routed_transactions() {
         let world = FakeWorld::new();
@@ -374,27 +410,24 @@ mod tests {
         assert!(uow.begin().await.is_ok());
     }
 
-    #[tokio::test(start_paused = true)]
-    async fn three_connection_failures_open_a_five_second_fail_fast_window() {
+    /// Connection failures answer `shard_unavailable` but do not close the shard: the fail-fast
+    /// window is the router's (W2-GATE).
+    #[tokio::test]
+    async fn a_connection_failure_is_shard_unavailable() {
         let (uow, health) = guarded(Arc::new(Down));
-        for _ in 0..FAIL_FAST_AFTER {
+        for _ in 0..5 {
             let err = uow.begin().await.err().unwrap();
             assert_eq!(
                 err.code(),
                 ErrorCode::ShardUnavailable,
                 "never `unavailable`"
             );
-            assert!(health.ready.load(Ordering::Acquire));
         }
-        assert!(!health.is_usable(), "failing fast");
-        tokio::time::advance(FAIL_FAST_FOR.saturating_sub(Duration::from_millis(1))).await;
-        assert!(!health.is_usable());
-        tokio::time::advance(Duration::from_millis(2)).await;
-        assert!(health.is_usable(), "tried again after the window");
+        assert!(health.is_usable());
     }
 
     #[tokio::test]
-    async fn other_errors_pass_through_and_do_not_count() {
+    async fn other_errors_pass_through() {
         #[derive(Debug)]
         struct Broken;
         #[async_trait]
@@ -404,10 +437,8 @@ mod tests {
             }
         }
         let (uow, health) = guarded(Arc::new(Broken));
-        for _ in 0..5 {
-            let err = uow.begin().await.err().unwrap();
-            assert_eq!(err.code(), ErrorCode::Internal);
-        }
+        let err = uow.begin().await.err().unwrap();
+        assert_eq!(err.code(), ErrorCode::Internal);
         assert!(health.is_usable());
     }
 
@@ -431,13 +462,10 @@ mod tests {
         );
     }
 
+    /// A refused connection is conclusive: the shard is down.
     #[tokio::test]
     async fn probes_are_named_after_their_shard_unless_it_is_the_only_one() {
-        let db = Database::connect_lazy(&crate::DbSettings {
-            url: "postgres://u:p@127.0.0.1:1/none".into(),
-            max_connections: 1,
-        })
-        .unwrap();
+        let db = lazy_db("postgres://u:p@127.0.0.1:1/none");
         let health = ShardHealth::new(ShardId::parse("s1").unwrap());
         let sole = ShardProbe::sole(db.clone(), health.clone());
         assert_eq!((sole.name(), sole.gates_readiness()), ("database", true));
@@ -446,22 +474,44 @@ mod tests {
         let any = AnyShardProbe::new(vec![many]);
         assert!(any.gates_readiness());
         assert!(any.check().await.is_err(), "nothing answers on port 1");
-        assert!(!health.is_usable(), "the failed check is recorded");
+        assert!(!health.is_usable(), "the refused connection is recorded");
     }
 
-    /// The readiness timeout dropping a check that has not answered marks the shard failed,
-    /// so its tenants fail fast instead of each waiting out the pool.
+    /// The readiness timeout cutting off a check that has not answered (a server that accepts
+    /// the connection but is too busy to answer) changes nothing: the shard's tenants keep
+    /// being served.
     #[tokio::test]
-    async fn a_check_cut_off_by_the_readiness_timeout_counts_as_failed() {
-        let db = Database::connect_lazy(&crate::DbSettings {
-            url: "postgres://u:p@127.0.0.1:1/none".into(),
-            max_connections: 1,
-        })
-        .unwrap();
+    async fn a_check_cut_off_by_the_readiness_timeout_leaves_the_shard_usable() {
+        // Accepts TCP connections (the backlog) and never answers the startup message.
+        let silent = std::net::TcpListener::bind("127.0.0.1:0").unwrap();
+        let url = format!("postgres://u:p@{}/none", silent.local_addr().unwrap());
         let health = ShardHealth::new(ShardId::parse("s1").unwrap());
-        let probe = ShardProbe::one_of_many(db, health.clone());
-        let cut = tokio::time::timeout(Duration::from_millis(1), probe.check()).await;
-        assert!(cut.is_err(), "still waiting for the pool");
+        let probe = ShardProbe::one_of_many(lazy_db(&url), health.clone());
+        let cut = tokio::time::timeout(Duration::from_millis(200), probe.check()).await;
+        assert!(cut.is_err(), "still waiting for the server");
+        assert!(health.is_usable());
+        let world = FakeWorld::new();
+        let uow = GuardedUnitOfWork::new(world.uow.clone(), health);
+        assert!(uow.begin().await.is_ok(), "transactions are not refused");
+        drop(silent);
+    }
+
+    /// `shards` and `shard:<id>` of one round share one check per shard.
+    #[tokio::test]
+    async fn probes_of_one_round_share_the_shards_check() {
+        let silent = std::net::TcpListener::bind("127.0.0.1:0").unwrap();
+        let addr = silent.local_addr().unwrap();
+        drop(silent);
+        // Nothing listens there now: each check that runs is refused, and is recorded.
+        let url = format!("postgres://u:p@{addr}/none");
+        let health = ShardHealth::new(ShardId::parse("s1").unwrap());
+        let probe = ShardProbe::one_of_many(lazy_db(&url), health.clone());
+        let any = AnyShardProbe::new(vec![probe.clone()]);
+        assert!(any.check().await.is_err());
         assert!(!health.is_usable());
+        // Within the round, the shard's own probe answers from the shared check.
+        health.record_check(true);
+        assert!(probe.check().await.is_err());
+        assert!(health.is_usable(), "not checked again");
     }
 }

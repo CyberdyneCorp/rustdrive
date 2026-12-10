@@ -62,7 +62,7 @@ pub fn app_state(config: &Config, routing: &routing::NodeRouting) -> AppState {
 }
 
 /// `shard`'s services over its database, whose transactions the router binds to each tenant
-/// (phase 8, T4) and which fail fast while the shard is not usable (T23).
+/// (phase 8, T4) and which are refused while the shard is not usable (T13).
 pub fn shard_services(
     config: &Config,
     shard: &postgres::ServedShard,

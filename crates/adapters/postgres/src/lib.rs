@@ -54,7 +54,7 @@ mod s3_multipart;
 mod search;
 mod share_index;
 mod share_links;
-// Phase 8: per-shard readiness and fail-fast (W2-RUNTIME).
+// Phase 8: per-shard readiness (W2-RUNTIME).
 pub mod shard_probe;
 mod singleton;
 mod site_snapshots;
