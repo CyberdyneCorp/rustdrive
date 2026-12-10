@@ -6,8 +6,8 @@
 //!   pending, naming the move and `--abort-online-moves`, and migrates the other shards; a
 //!   shard whose schema is current is not refused (a node's `--migrate-on-start` keeps
 //!   starting during a move);
-//! - the schema lock: a move recording itself (`preparing`, shared lock) waits for a running
-//!   migration, and a migration waits for a move recording itself, then refuses;
+//! - the schema lock: the replicator's `preparing` (its `record`, shared lock) waits for a
+//!   running migration, and a migration waits for a move recording itself, then refuses;
 //! - `rustdrive migrate --abort-online-moves` aborts the move through the state machine (the
 //!   catalog says `aborted`, the destination's import is discarded), tears its replication
 //!   down on both shards, then migrates.
@@ -18,18 +18,24 @@
 
 mod support;
 
+use std::collections::BTreeMap;
 use std::process::{Command, Output};
 use std::sync::Arc;
 use std::time::Duration;
 
+use rustdrive_application::ErrorCode;
 use rustdrive_application::ports::id_gen::UuidV7Ids;
 use rustdrive_application::ports::tenant_moves::{
     MoveId, MoveMode, MoveStep, MoveStore as _, NewMove, StepChange, VerifyMode,
+};
+use rustdrive_application::ports::tenant_replicator::{
+    ReplicatedMove, ReplicationSide, TenantReplicator as _,
 };
 use rustdrive_domain::TenantId;
 use rustdrive_domain::shard::{PlacementEpoch, Shard, ShardId};
 use rustdrive_postgres::catalog::{CatalogDb, PgMoveStore, PgTenantDirectory};
 use rustdrive_postgres::migrate_guard::{self, GuardError, SCHEMA_LOCK};
+use rustdrive_postgres::moves::{PgTenantReplicator, ReplicationShard, ReplicatorSettings};
 use rustdrive_postgres::{Database, DbSettings};
 use sqlx::{Connection, PgConnection};
 use support::node::TestDatabase;
@@ -189,34 +195,6 @@ async fn a_shard_in_an_online_move_with_migrations_pending_is_refused_naming_the
     assert!(stdout(&out).contains("shard s1: applied [1206]"));
 }
 
-/// Whether `conn` can take the schema lock shared (as `preparing` records a move) within
-/// 300 ms; the transaction is committed when it can.
-async fn record_lock(conn: &mut PgConnection) -> bool {
-    let mut tx = conn.begin().await.unwrap();
-    sqlx::query("SET LOCAL lock_timeout = '300ms'")
-        .execute(&mut *tx)
-        .await
-        .unwrap();
-    let taken = sqlx::query("SELECT pg_advisory_xact_lock_shared($1, $2)")
-        .bind(SCHEMA_LOCK.0)
-        .bind(SCHEMA_LOCK.1)
-        .execute(&mut *tx)
-        .await;
-    match taken {
-        Ok(_) => {
-            tx.commit().await.unwrap();
-            true
-        }
-        Err(err) => {
-            let code = err
-                .as_database_error()
-                .and_then(sqlx::error::DatabaseError::code);
-            assert_eq!(code.as_deref(), Some("55P03"), "{err}");
-            false
-        }
-    }
-}
-
 /// Waits until a session holds the schema lock exclusively.
 async fn wait_for_schema_lock(db: &Database) {
     for _ in 0..200 {
@@ -238,32 +216,109 @@ async fn wait_for_schema_lock(db: &Database) {
     panic!("the migration never took the schema lock");
 }
 
+/// Waits until a session waits for the schema lock shared (a move's `record`).
+async fn wait_for_shared_waiter(db: &Database) {
+    for _ in 0..200 {
+        let waiting: bool = sqlx::query_scalar(
+            "SELECT EXISTS (SELECT 1 FROM pg_locks WHERE locktype = 'advisory'
+                AND classid = $1::oid AND objid = $2::oid AND objsubid = 2
+                AND mode = 'ShareLock' AND NOT granted)",
+        )
+        .bind(i64::from(SCHEMA_LOCK.0))
+        .bind(i64::from(SCHEMA_LOCK.1))
+        .fetch_one(db.pool())
+        .await
+        .unwrap();
+        if waiting {
+            return;
+        }
+        tokio::time::sleep(Duration::from_millis(10)).await;
+    }
+    panic!("preparing never waited for the schema lock");
+}
+
+/// The replicator's `start` (a move's `preparing`) on `s0` → `s1`. Its subscription points
+/// at a closed port, so `start` fails at `CREATE SUBSCRIPTION`, after recording the move on
+/// both shards: no subscription is ever made on this ordinary server.
+fn replicator(shards: &Shards) -> PgTenantReplicator {
+    let unreachable = "postgres://rustdrive_replication@127.0.0.1:1/none?sslmode=disable";
+    let mut by_shard = BTreeMap::new();
+    for (i, id) in ["s0", "s1"].into_iter().enumerate() {
+        let replication = (i == 0).then(|| unreachable.to_owned());
+        let shard_conn = ReplicationShard::connect_lazy(&shards.urls[i], replication).unwrap();
+        by_shard.insert(shard(id), shard_conn);
+    }
+    let settings = ReplicatorSettings {
+        allow_insecure_transport: true,
+        failover: false,
+    };
+    PgTenantReplicator::new(by_shard, settings)
+}
+
+/// A migration holding the schema lock (blocked reading `_sqlx_migrations`) makes the real
+/// `preparing` wait in `record`, on the lock it takes shared: the move records itself only
+/// once the migration is done.
 #[tokio::test(flavor = "multi_thread")]
-async fn a_move_and_a_migration_wait_for_each_other_on_the_schema_lock() {
+async fn preparing_waits_for_a_running_migration() {
     let Some(admin) = admin_url() else { return };
     let shards = Shards::new(&admin).await;
-    let url = &shards.urls[0];
-    shards.exec("s0", UNDO_1206).await;
+    shards.exec("s1", UNDO_1206).await;
 
-    // A migration blocked on a table lock (1206's index build) holds the schema lock: a move
-    // recording itself waits.
-    let mut blocker = PgConnection::connect(url).await.unwrap();
+    let mut blocker = PgConnection::connect(&shards.urls[1]).await.unwrap();
     let mut held = blocker.begin().await.unwrap();
-    sqlx::query("LOCK TABLE access_keys IN ACCESS EXCLUSIVE MODE")
+    sqlx::query("LOCK TABLE _sqlx_migrations IN ACCESS EXCLUSIVE MODE")
         .execute(&mut *held)
         .await
         .unwrap();
-    let db = shards.s0.clone();
+    let db = shards.s1.clone();
     let migration = tokio::spawn(async move { migrate_guard::migrate_shard(&db).await });
-    wait_for_schema_lock(&shards.s0).await;
-    let mut preparing = PgConnection::connect(url).await.unwrap();
-    assert!(!record_lock(&mut preparing).await, "preparing waits");
+    wait_for_schema_lock(&shards.s1).await;
+
+    let replicator = Arc::new(replicator(&shards));
+    let m = ReplicatedMove {
+        id: MoveId(Uuid::now_v7()),
+        tenant: TenantId::from_uuid(Uuid::now_v7()),
+        from: shard("s0"),
+        to: shard("s1"),
+    };
+    let preparing = tokio::spawn({
+        let (replicator, m) = (replicator.clone(), m.clone());
+        async move { replicator.start(&m).await }
+    });
+    wait_for_shared_waiter(&shards.s1).await;
+    let records = "SELECT count(*) FROM move_replication";
+    assert!(!preparing.is_finished(), "preparing waits");
+    assert_eq!(shards.scalar("s1", records).await, 0);
+
     held.commit().await.unwrap();
     assert_eq!(migration.await.unwrap().unwrap(), [1206]);
-    assert!(record_lock(&mut preparing).await, "free once migrated");
+    // The subscription cannot reach its closed port: 503 once both shards record the move.
+    let err = preparing.await.unwrap().unwrap_err();
+    assert!(err.is(ErrorCode::ShardUnavailable), "{err}");
+    assert_eq!(
+        shards.scalar("s1", records).await,
+        1,
+        "recorded once migrated"
+    );
+    assert_eq!(shards.scalar("s0", records).await, 1);
+    replicator
+        .teardown(&m.from, ReplicationSide::Source, m.id)
+        .await
+        .unwrap();
+    replicator
+        .teardown(&m.to, ReplicationSide::Destination, m.id)
+        .await
+        .unwrap();
+}
 
-    // A move recording itself: the migration waits for its commit, then sees it.
+/// A move recording itself (the shared lock, as `record` takes it): the migration waits for
+/// its commit, then sees the record and refuses.
+#[tokio::test(flavor = "multi_thread")]
+async fn a_migration_waits_for_a_move_recording_itself() {
+    let Some(admin) = admin_url() else { return };
+    let shards = Shards::new(&admin).await;
     shards.exec("s0", UNDO_1206).await;
+    let mut preparing = PgConnection::connect(&shards.urls[0]).await.unwrap();
     let m = MoveId(Uuid::now_v7());
     let mut tx = preparing.begin().await.unwrap();
     sqlx::query("SELECT pg_advisory_xact_lock_shared($1, $2)")

@@ -493,8 +493,8 @@ where
 async fn migrate_shard(conn: &ShardConnection) -> Result<Vec<i64>, String> {
     let db = Database::connect_lazy(&DbSettings {
         url: conn.url.expose_secret().to_owned(),
-        // sqlx migrates on the connection holding the schema lock; the second checks the
-        // schema.
+        // One connection, detached, holds the schema lock; the pool's connections run sqlx's
+        // migration and the status check.
         max_connections: 2,
     })
     .map_err(|e| e.to_string())?;
