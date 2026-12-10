@@ -94,6 +94,8 @@
         "url": {"$ref": "#/definitions/secretRef"},
         "auditUrl": {"$ref": "#/definitions/secretRef"},
         "replicaUrl": {"$ref": "#/definitions/secretRef"},
+        "replicationUrlSecret": {"$ref": "#/definitions/secretRef"},
+        "moveAdminUrlSecret": {"$ref": "#/definitions/secretRef"},
         "maxConnections": {"$ref": "#/definitions/poolSize"},
         "lockConnections": {"type": ["integer", "null"], "minimum": 2, "maximum": 1000},
         "replicaMaxWaitMs": {"type": ["integer", "null"], "minimum": 0, "maximum": 5000}

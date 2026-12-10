@@ -1,6 +1,7 @@
 # Two shards and a catalog database (phase 8, decision T25; docs/ops/helm.md, "Shards"): the
 # shard form `helm lint` and the server-side dry run check. Shard s0 has a read replica and an
-# audit role of its own; s1 has neither. The Secrets are examples.
+# audit role of its own; s1 has neither. Both can take part in online tenant moves (phase 9, L12):
+# each has a replication URL, and s0 a move-admin URL of its own. The Secrets are examples.
 image:
   repository: registry.example/rustdrive
   tag: 0.1.0
@@ -23,9 +24,12 @@ database:
       url: {secretName: rustdrive-db-s0, key: url}
       auditUrl: {secretName: rustdrive-db-s0-audit, key: url}
       replicaUrl: {secretName: rustdrive-db-s0-replica, key: url}
+      replicationUrlSecret: {secretName: rustdrive-db-s0-replication, key: url}
+      moveAdminUrlSecret: {secretName: rustdrive-db-s0-move-admin, key: url}
       maxConnections: 16
     s1:
       url: {secretName: rustdrive-db-s1, key: url}
+      replicationUrlSecret: {secretName: rustdrive-db-s1-replication, key: url}
       maxConnections: 16
       lockConnections: 24
 

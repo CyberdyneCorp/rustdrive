@@ -175,10 +175,48 @@ database:
   secret with `null` (`secrets: {database.url: null}`), as `deploy/kind/helm/values.yaml` does
   over `ci/reference.yaml`. A removal must name a known secret setting: a misspelled one fails
   rendering rather than removing nothing.
-- Online moves (phase 9) are not yet configurable through the chart: a shard has no
-  `replicationUrl` or `moveAdminUrl` (`database.shards.<id>.replication_url` and
-  `move_admin_url`, [operations.md](../operations.md)), so workers installed by the chart can
-  run fenced moves only.
+- Online moves (phase 9) need two more Secrets per shard, [below](#online-moves).
+
+#### Online moves
+
+An online tenant move (phase 9, decision L12; [sharding/online-moves.md](sharding/online-moves.md))
+replicates the tenant's rows from the source shard's server to the destination's with a
+PostgreSQL subscription. Two connection strings per shard drive it, each a Secret reference:
+
+```yaml
+database:
+  shards:
+    s0:
+      url: {secretName: rustdrive-db-s0, key: url}
+      # database.shards.s0.replication_url: how the other shards' subscriptions reach s0 as a
+      # source. Role rustdrive_replication, sslmode=verify-full, sslrootcert a path on the
+      # destination servers.
+      replicationUrlSecret: {secretName: rustdrive-db-s0-replication, key: url}
+      # database.shards.s0.move_admin_url: the schema owner that creates and drops s0's
+      # publications and subscriptions. Optional: unset, the mover uses the shard's url.
+      moveAdminUrlSecret: {secretName: rustdrive-db-s0-move-admin, key: url}
+```
+
+- Both are mounted on the **worker pods only**, as files under
+  `/var/run/secrets/rustdrive/database.shards.<id>.{replication_url,move_admin_url}`, and
+  passed as `RUSTDRIVE_DATABASE__SHARDS__<ID>__REPLICATION_URL_FILE` and
+  `…__MOVE_ADMIN_URL_FILE`, which the binary reads (`config/shards.rs`). The api, s3, dav,
+  mcp, sites and hooks pods and the migrate Job never mount them, and no ConfigMap holds them
+  (`tests/online_moves_test.yaml`). Run `rustdrive admin tenant move`, `admin shard
+  check-replication` and `rustdrive migrate --abort-online-moves` in a worker pod.
+- A value instead of a `{secretName, key}` reference fails rendering, as does any
+  `config.database.shards` entry.
+- A shard without `replicationUrlSecret` cannot be the source of an online move: `--mode auto`
+  moves its tenants fenced, `--mode online` refuses. Configure it on every shard that may be a
+  source.
+- The binary refuses to start when a `replication_url` lacks `sslmode=verify-full` unless
+  `config.move.online.allow_insecure_transport` is true, which kind and CI may set and
+  production must not.
+- The chart configures the connections; the database servers need the prerequisites of
+  [scaling.md](scaling.md#online-moves-between-shards) (`wal_level = logical`, the
+  `rustdrive_replication` role, `hostssl` in `pg_hba.conf`, TLS, and a network path on 5432
+  between the shard servers). Check them with `rustdrive admin shard check-replication <from>
+  <to>` in a worker pod.
 
 ### Domains
 
@@ -282,7 +320,10 @@ secrets mount as `*_FILE` and that each role mounts exactly its own (4.2, `secre
 a snapshot of the reference topology; and the catalog and shard databases (8.1,
 `shards_test.yaml`): one and two shards render, every shard and catalog secret is a `*_FILE`
 mount, no ConfigMap holds a connection string, the migrate Job is one Job for every database,
-and a bad shard ID or both database forms fail. After a deliberate change to the
+and a bad shard ID or both database forms fail; and the online-move secrets (phase-9 8.1,
+`online_moves_test.yaml`): each shard's `replicationUrlSecret` and `moveAdminUrlSecret` mount as
+`*_FILE` on the worker pods and on no other role, the migrate Job or a ConfigMap, and a value
+in place of a Secret reference fails. After a deliberate change to the
 rendering, update the snapshot with `helm unittest -u deploy/helm/rustdrive` and commit it.
 `.github/workflows/helm.yml` also dry-runs every `ci/*.yaml` rendering against a kind API server
 and builds the image. Installing the reference topology on kind with its dependencies is

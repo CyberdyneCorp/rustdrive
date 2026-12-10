@@ -85,8 +85,12 @@ class ChartSecretSettings(unittest.TestCase):
 
     def test_every_mounted_shard_secret_is_a_secret_shard_setting_of_the_binary(self):
         settings = chart_shard_settings()
-        self.assertEqual(settings, {"url", "audit_url", "replica_url"})
-        self.assertLessEqual(settings, binary_shard_secrets())
+        # Every secret shard setting can be mounted, the phase-9 online-move URLs included.
+        self.assertEqual(
+            settings,
+            {"url", "audit_url", "replica_url", "replication_url", "move_admin_url"},
+        )
+        self.assertEqual(settings, binary_shard_secrets())
         for setting in sorted(settings):
             with self.subTest(setting=setting):
                 self.assertIn(f"{setting}_file", struct_fields("ShardConfig"))
