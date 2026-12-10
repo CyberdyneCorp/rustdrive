@@ -93,7 +93,12 @@ impl TenantMover for PgTenantMover {
         table: &str,
     ) -> Result<CopiedRows, AppError> {
         let entry = copied_entry(table)?;
-        copy::copy_table(self.shard(from)?, self.shard(to)?, tenant, entry).await
+        let sides = copy::Sides {
+            from: self.shard(from)?,
+            to: self.shard(to)?,
+            retention: self.retention,
+        };
+        copy::copy_table(&sides, tenant, entry).await
     }
 
     async fn checksum(
@@ -166,15 +171,6 @@ async fn columns(conn: &mut PgConnection, table: &str) -> Result<Vec<Column>, Ap
     .fetch_all(conn)
     .await
     .map_err(shard_err)
-}
-
-/// The residency state of `tenant` on the shard `conn` reaches (`None` without a row).
-async fn residency(conn: &mut PgConnection, tenant: TenantId) -> Result<Option<String>, AppError> {
-    sqlx::query_scalar("SELECT state FROM tenant_residency WHERE tenant_id = $1")
-        .bind(tenant.as_uuid())
-        .fetch_optional(conn)
-        .await
-        .map_err(shard_err)
 }
 
 /// A quoted identifier (`"name"`, inner quotes doubled).

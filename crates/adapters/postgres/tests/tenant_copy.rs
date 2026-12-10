@@ -2,7 +2,9 @@
 //! 6.4 and 6.5) with the production roles: every table of the seeded tenant arrives with the
 //! same row count and checksum, the audit chain arrives through the destination's audit role
 //! and verifies with the same head, the destination's sequences pass every copied value, and a
-//! tampered or missing row shows up in the checksum of its table.
+//! tampered or missing row shows up in the checksum of its table. A copy re-checks residency
+//! inside its own transactions, and `FakeTenantMover` keeps the same contract as
+//! `PgTenantMover` (`the_fake_and_postgres_movers_agree`).
 //!
 //! Needs `RUSTDRIVE_TEST_DATABASE_URL` (a superuser); skipped otherwise. Each test creates two
 //! fresh databases and drops them at the end.
@@ -12,17 +14,21 @@ mod moves_support;
 
 use std::time::Duration;
 
+use async_trait::async_trait;
 use rustdrive_application::audit::{VerifyPolicy, verify_chain};
+use rustdrive_application::fakes::tenant_mover::FakeTenantMover;
 use rustdrive_application::ports::AuditLog;
 use rustdrive_application::ports::tenant_mover::{CopiedRows, TenantMover};
 use rustdrive_application::{ErrorCode, UnitOfWork};
+use rustdrive_domain::shard::{Residency, ShardId};
 use rustdrive_domain::{EventKind, NewEvent, SubjectId, TenantId, Timestamp};
-use rustdrive_postgres::moves::PgTenantMover;
+use rustdrive_postgres::moves::{PgTenantMover, manifest};
 use rustdrive_postgres::{Database, PgAuditLog, PgUnitOfWork};
+use sqlx::Executor;
 
 use moves_support::{
-    KEY, TestDb, count, empty_tables, execute, kms, mover, seed, set_residency, shard, shard_db,
-    tables_with_rows, tenant,
+    KEY, TestDb, api_conn, count, empty_tables, execute, kms, mover, seed, set_residency, shard,
+    shard_db, sqlstate, tables_with_rows, tenant,
 };
 
 const NO_TIME: Duration = Duration::ZERO;
@@ -313,7 +319,7 @@ async fn a_copy_needs_a_fenced_source_an_importing_destination_and_equal_schemas
             .await
     };
 
-    set_residency(s1, tenant(1), "active", NO_TIME).await;
+    set_residency(s1, tenant(1), "departed", NO_TIME).await;
     assert_eq!(
         copy("tenants").await.unwrap_err().code(),
         ErrorCode::Conflict
@@ -353,7 +359,15 @@ async fn an_aborted_copy_is_purged_from_the_destination() {
     copy_all(&shards).await;
     let resident = tables_with_rows(s1, tenant(3)).await;
 
-    // The move aborts: the destination is still importing, so its partial copy may go at once.
+    // The move aborts (`discard_import`): the destination never served the tenant, so its
+    // partial copy may go at once.
+    let mut api = api_conn(s1).await;
+    let discard = format!(
+        "UPDATE tenant_residency SET state = 'departed' WHERE tenant_id = '{}'",
+        tenant(1).as_uuid()
+    );
+    assert_eq!(sqlstate(&mut api, &discard).await, None);
+    drop(api);
     loop {
         let progress = shards
             .mover
@@ -371,4 +385,235 @@ async fn an_aborted_copy_is_purged_from_the_destination() {
         resident,
         "the resident tenant stays whole"
     );
+}
+
+#[tokio::test]
+async fn an_abort_during_a_copy_wins_over_the_copy() {
+    let Some(shards) = shards().await else { return };
+    let s1 = &shards.s1;
+    let uuid = tenant(1).as_uuid();
+
+    // Another node aborts the move: its transaction flips the destination while the copy runs.
+    let mut abort = api_conn(s1).await;
+    abort.execute("BEGIN").await.unwrap();
+    let discard =
+        format!("UPDATE tenant_residency SET state = 'departed' WHERE tenant_id = '{uuid}'");
+    abort.execute(sqlx::AssertSqlSafe(discard)).await.unwrap();
+    let (from, to) = (shard("s0"), shard("s1"));
+    let copy = shards.mover.copy_table(&from, &to, tenant(1), "tenants");
+    let commit = async {
+        tokio::time::sleep(Duration::from_millis(500)).await;
+        abort.execute("COMMIT").await.unwrap();
+    };
+    let (copied, ()) = tokio::join!(copy, commit);
+
+    assert_eq!(copied.unwrap_err().code(), ErrorCode::Conflict);
+    assert_eq!(
+        count(s1, "tenants", tenant(1)).await,
+        0,
+        "nothing was copied"
+    );
+    let state: String =
+        sqlx::query_scalar("SELECT state FROM tenant_residency WHERE tenant_id = $1")
+            .bind(uuid)
+            .fetch_one(s1.pool())
+            .await
+            .unwrap();
+    assert_eq!(state, "departed", "the tenant never became active there");
+}
+
+#[tokio::test]
+async fn a_tenant_cannot_move_back_within_the_retention() {
+    let Some(shards) = shards().await else { return };
+    let (s0, s1) = (&shards.s0, &shards.s1);
+    copy_all(&shards).await;
+    // Tenant 1 lived on `s1` and is leaving it again, for `s0`, which it left a moment ago.
+    set_residency(s1, tenant(1), "fenced", NO_TIME).await;
+    let mut api = api_conn(s0).await;
+    for state in ["departed", "importing"] {
+        let sql = format!(
+            "UPDATE tenant_residency SET state = '{state}' WHERE tenant_id = '{}'",
+            tenant(1).as_uuid()
+        );
+        assert_eq!(sqlstate(&mut api, &sql).await, None, "{state}");
+    }
+
+    // Copying it back would delete the chain `s0` must keep for the retention.
+    let back = shards
+        .mover
+        .copy_table(&shard("s1"), &shard("s0"), tenant(1), "tenants")
+        .await
+        .unwrap_err();
+    assert_eq!(back.code(), ErrorCode::Conflict);
+    assert!(back.detail().contains("retention"), "{back:?}");
+    assert_eq!(
+        count(s0, "audit_log", tenant(1)).await,
+        i64::try_from(EVENTS).unwrap()
+    );
+    assert_eq!(
+        count(s0, "nodes", tenant(1)).await,
+        3,
+        "the clear rolled back"
+    );
+}
+
+/// A mover with the residency it acts on, so one scenario runs against both movers.
+#[async_trait]
+trait World: Sync {
+    fn mover(&self) -> &dyn TenantMover;
+    /// Moves the residency as a move does (through the API role on Postgres).
+    async fn set(&self, shard: &str, state: Residency);
+    /// Lets `by` pass since the tenant left `shard`.
+    async fn age(&self, shard: &str, by: Duration);
+}
+
+struct PgWorld(Shards);
+
+impl PgWorld {
+    fn db(&self, id: &str) -> &TestDb {
+        if id == "s0" { &self.0.s0 } else { &self.0.s1 }
+    }
+}
+
+#[async_trait]
+impl World for PgWorld {
+    fn mover(&self) -> &dyn TenantMover {
+        &self.0.mover
+    }
+
+    async fn set(&self, shard: &str, state: Residency) {
+        // An update, or the insert a move's import starts with when the shard has no row.
+        let sql = format!(
+            "WITH changed AS (
+                 UPDATE tenant_residency SET state = '{state}' WHERE tenant_id = '{t}'
+                 RETURNING 1)
+             INSERT INTO tenant_residency (tenant_id, state)
+             SELECT '{t}', '{state}' WHERE NOT EXISTS (SELECT 1 FROM changed)",
+            t = tenant(1).as_uuid()
+        );
+        let mut api = api_conn(self.db(shard)).await;
+        assert_eq!(sqlstate(&mut api, &sql).await, None, "{shard} {state}");
+    }
+
+    async fn age(&self, shard: &str, by: Duration) {
+        let sql = format!(
+            "UPDATE tenant_residency SET departed_at = departed_at - make_interval(secs => {})
+             WHERE tenant_id = '{}'",
+            by.as_secs(),
+            tenant(1).as_uuid()
+        );
+        execute(self.db(shard), &sql).await;
+    }
+}
+
+struct FakeWorld(FakeTenantMover);
+
+#[async_trait]
+impl World for FakeWorld {
+    fn mover(&self) -> &dyn TenantMover {
+        &self.0
+    }
+
+    async fn set(&self, id: &str, state: Residency) {
+        self.0.set_residency(&shard(id), tenant(1), state);
+    }
+
+    async fn age(&self, _: &str, by: Duration) {
+        self.0.pass_time(by);
+    }
+}
+
+/// The fake over the manifest's tables and groups, tenant 1 seeded on `s0` and `active` there.
+fn fake_world() -> FakeWorld {
+    let tables = manifest::copied_tables();
+    let names: Vec<&str> = tables.iter().map(String::as_str).collect();
+    let mut fake = FakeTenantMover::new(&names)
+        .with_retention(RETENTION)
+        .strict();
+    for leader in manifest::MANIFEST.iter().filter(|e| !e.with.is_empty()) {
+        fake = fake.grouped(leader.table, leader.with);
+    }
+    for table in &names {
+        fake.seed(&shard("s0"), tenant(1), table, &["a", "b"]);
+    }
+    fake.set_residency(&shard("s0"), tenant(1), Residency::Active);
+    FakeWorld(fake)
+}
+
+async fn purge_all(mover: &dyn TenantMover, shard: &ShardId) {
+    while !mover
+        .purge_departed(shard, tenant(1), 50)
+        .await
+        .unwrap()
+        .done
+    {}
+}
+
+/// The contract both movers keep.
+async fn contract(world: &dyn World) {
+    copy_contract(world).await;
+    abort_contract(world).await;
+    source_contract(world).await;
+}
+
+/// A copy needs `fenced` -> `importing`; a group member reports its rows.
+async fn copy_contract(world: &dyn World) {
+    let (s0, s1, t) = (shard("s0"), shard("s1"), tenant(1));
+    let mover = world.mover();
+    let refused = mover.copy_table(&s0, &s1, t, "tenants").await;
+    assert_eq!(refused.unwrap_err().code(), ErrorCode::Conflict, "active");
+
+    world.set("s0", Residency::Fenced).await;
+    world.set("s1", Residency::Importing).await;
+    // The tables up to the drives' group, in order (their parents come first).
+    let mut copied = Vec::new();
+    for table in mover.tables() {
+        copied.push(mover.copy_table(&s0, &s1, t, &table).await.unwrap());
+        if table == "nodes" {
+            break;
+        }
+    }
+    let source = mover.checksum(&s0, t, "nodes").await.unwrap();
+    assert_eq!(
+        copied.last(),
+        Some(&CopiedRows(source.rows)),
+        "a member reports its rows"
+    );
+    assert_eq!(mover.checksum(&s1, t, "nodes").await.unwrap(), source);
+}
+
+/// The move aborts: the destination never served the tenant, so it is purged at once.
+async fn abort_contract(world: &dyn World) {
+    let (s0, s1, t) = (shard("s0"), shard("s1"), tenant(1));
+    let mover = world.mover();
+    let fenced = mover.purge_departed(&s0, t, 10).await;
+    assert_eq!(fenced.unwrap_err().code(), ErrorCode::Conflict);
+    world.set("s1", Residency::Departed).await;
+    assert_eq!(mover.departed(&s1).await.unwrap(), [t]);
+    purge_all(mover, &s1).await;
+    assert_eq!(mover.checksum(&s1, t, "tenants").await.unwrap().rows, 0);
+}
+
+/// A finished move: the source keeps the tenant for the retention.
+async fn source_contract(world: &dyn World) {
+    let (s0, t) = (shard("s0"), tenant(1));
+    let mover = world.mover();
+    world.set("s0", Residency::Departed).await;
+    let early = mover.purge_departed(&s0, t, 10).await;
+    assert_eq!(early.unwrap_err().code(), ErrorCode::Conflict);
+    assert_eq!(mover.departed(&s0).await.unwrap(), Vec::<TenantId>::new());
+    world.age("s0", RETENTION).await;
+    assert_eq!(mover.departed(&s0).await.unwrap(), [t]);
+    purge_all(mover, &s0).await;
+    assert_eq!(mover.checksum(&s0, t, "tenants").await.unwrap().rows, 0);
+}
+
+#[tokio::test]
+async fn the_fake_and_postgres_movers_agree() {
+    contract(&fake_world()).await;
+    let Some(s0) = shard_db().await else { return };
+    let s1 = shard_db().await.unwrap();
+    seed(&s0, tenant(1), 3).await;
+    let mover = mover(&[("s0", &s0), ("s1", &s1)], RETENTION).await;
+    contract(&PgWorld(Shards { s0, s1, mover })).await;
 }

@@ -2,9 +2,15 @@
 //!
 //! The source must hold the tenant `fenced` (nothing writes it) and the destination
 //! `importing` (nothing reads it there); anything else is 409 `conflict`, so a copy can never
-//! overwrite a tenant the destination serves. A copy first deletes what the destination holds
-//! of the tenant in this table and every table copied after it (a resumed or repeated copy
-//! starts clean, children first), then streams the rows with binary `COPY`:
+//! overwrite a tenant the destination serves. Each side checks its residency inside the
+//! transaction that reads or writes the rows, through `rustdrive_hold_residency` (migration
+//! 1121), which keeps the row locked `FOR SHARE` until commit: an abort or an unfence that
+//! changes the residency waits for the copy, and a copy that starts after it is refused.
+//!
+//! A copy first deletes what the destination holds of the tenant in this table's group (a
+//! repeated copy does not duplicate rows); the copy of the first table, where a resumed copy
+//! step starts over, deletes what the destination holds of the tenant in every copied table,
+//! children first. Then it streams the rows with binary `COPY`:
 //!
 //! ```text
 //! source:      COPY (SELECT <columns> FROM <table> WHERE <key> = '<tenant>') TO STDOUT (FORMAT binary)
@@ -19,6 +25,10 @@
 //! chain order, so the link trigger re-checks each one as it arrives. A table tied to the
 //! previous one by a deferred foreign key cycle (the manifest's `with` list) is copied in the
 //! same transaction; copying it on its own reports what that copy wrote.
+//!
+//! The destination's old audit rows go through the departed purge function, which refuses a
+//! shard that served the tenant less than the retention ago: moving a tenant back onto a shard
+//! it left within the retention is 409 `conflict`.
 
 use futures::StreamExt;
 use rustdrive_application::AppError;
@@ -28,8 +38,10 @@ use sqlx::PgConnection;
 use sqlx::pool::PoolConnection;
 use sqlx::postgres::Postgres;
 
+use std::time::Duration;
+
 use super::manifest::{self, Entry, MANIFEST, Purge};
-use super::{Column, MoverShard, column_list, ident, residency, shard_err};
+use super::{Column, MoverShard, column_list, ident, shard_err};
 
 /// A table's copy: its manifest entry and the columns both shards agree on.
 struct Plan {
@@ -37,24 +49,29 @@ struct Plan {
     columns: Vec<Column>,
 }
 
+/// The shards of one copy and the retention the destination's old audit rows are held to.
+pub(super) struct Sides<'a> {
+    pub from: &'a MoverShard,
+    pub to: &'a MoverShard,
+    pub retention: Duration,
+}
+
 pub(super) async fn copy_table(
-    from: &MoverShard,
-    to: &MoverShard,
+    sides: &Sides<'_>,
     tenant: TenantId,
     entry: &'static Entry,
 ) -> Result<CopiedRows, AppError> {
+    let to = sides.to;
     let mut dst = to.api.acquire().await.map_err(shard_err)?;
     if manifest::copied_with(entry.table).is_some() {
         return count(&mut dst, tenant, entry).await.map(CopiedRows);
     }
-    let mut src = from.api.acquire().await.map_err(shard_err)?;
-    require(&mut src, tenant, "fenced", "source").await?;
-    require(&mut dst, tenant, "importing", "destination").await?;
+    let mut src = sides.from.api.acquire().await.map_err(shard_err)?;
     let mut plans = Vec::new();
     for member in group(entry) {
         plans.push(plan(&mut src, &mut dst, member).await?);
     }
-    clear(&mut dst, tenant, entry).await?;
+    clear(&mut dst, tenant, entry, sides.retention).await?;
     drop(dst);
     let copied = stream(&mut src, to, tenant, &plans).await;
     if copied.is_err() {
@@ -70,14 +87,19 @@ fn group(entry: &'static Entry) -> Vec<&'static Entry> {
     std::iter::once(entry).chain(members).collect()
 }
 
-/// 409 `conflict` unless `tenant`'s residency on the shard `conn` reaches is `state`.
-async fn require(
+/// Locks `tenant`'s residency on the shard `conn` reaches until the transaction ends; 409
+/// `conflict` unless it is `state`.
+async fn hold(
     conn: &mut PgConnection,
     tenant: TenantId,
     state: &str,
     side: &str,
 ) -> Result<(), AppError> {
-    let found = residency(conn, tenant).await?;
+    let found: Option<String> = sqlx::query_scalar("SELECT rustdrive_hold_residency($1)")
+        .bind(tenant.as_uuid())
+        .fetch_one(conn)
+        .await
+        .map_err(shard_err)?;
     if found.as_deref() == Some(state) {
         return Ok(());
     }
@@ -122,22 +144,35 @@ async fn count(conn: &mut PgConnection, tenant: TenantId, entry: &Entry) -> Resu
     Ok(u64::try_from(n).unwrap_or_default())
 }
 
-/// Deletes what the destination holds of `tenant` in `from`'s table and every copied table
-/// after it, the last one first, in one transaction.
+/// The tables a copy of `entry` clears on the destination, children first: every copied table
+/// when `entry` is the first (a copy step starting over), its group otherwise.
+fn cleared(entry: &'static Entry) -> Vec<&'static Entry> {
+    let first = MANIFEST.iter().find(|e| e.copied());
+    let tables = if first == Some(entry) {
+        MANIFEST.iter().filter(|e| e.copied()).collect()
+    } else {
+        group(entry)
+    };
+    tables.into_iter().rev().collect()
+}
+
+/// Deletes what the destination holds of `tenant` in the tables [`cleared`] names, in one
+/// transaction that holds the destination `importing`.
 async fn clear(
     conn: &mut PoolConnection<Postgres>,
     tenant: TenantId,
-    from: &Entry,
+    entry: &'static Entry,
+    retention: Duration,
 ) -> Result<(), AppError> {
-    let start = MANIFEST.iter().position(|e| e == from).unwrap_or(0);
     let mut tx = sqlx::Connection::begin(&mut **conn)
         .await
         .map_err(shard_err)?;
-    for entry in MANIFEST[start..].iter().rev().filter(|e| e.copied()) {
-        if entry.purge == Purge::Audit {
-            clear_audit(&mut tx, tenant).await?;
-            continue;
-        }
+    hold(&mut tx, tenant, "importing", "destination").await?;
+    let tables = cleared(entry);
+    if tables.iter().any(|e| e.purge == Purge::Audit) {
+        clear_audit(&mut tx, tenant, retention).await?;
+    }
+    for entry in tables.iter().filter(|e| e.purge != Purge::Audit) {
         let sql = format!(
             "DELETE FROM {} WHERE {} = $1",
             ident(entry.table),
@@ -153,22 +188,42 @@ async fn clear(
 }
 
 /// The tenant's audit rows on an `importing` destination, through the purge function (the
-/// audit tables refuse every other `DELETE`).
-async fn clear_audit(conn: &mut PgConnection, tenant: TenantId) -> Result<(), AppError> {
+/// audit tables refuse every other `DELETE`); 409 `conflict` when the shard served the tenant
+/// less than the retention ago, so its old chain may not go yet.
+async fn clear_audit(
+    conn: &mut PgConnection,
+    tenant: TenantId,
+    retention: Duration,
+) -> Result<(), AppError> {
+    let purgeable: bool =
+        sqlx::query_scalar("SELECT rustdrive_departed_purgeable($1, make_interval(secs => $2))")
+            .bind(tenant.as_uuid())
+            .bind(retention.as_secs_f64())
+            .fetch_one(&mut *conn)
+            .await
+            .map_err(shard_err)?;
+    if !purgeable {
+        return Err(AppError::conflict(
+            "the destination served the tenant less than the source retention ago",
+        ));
+    }
     loop {
-        let deleted: i64 =
-            sqlx::query_scalar("SELECT rustdrive_purge_departed_audit($1, interval '0', 100000)")
-                .bind(tenant.as_uuid())
-                .fetch_one(&mut *conn)
-                .await
-                .map_err(shard_err)?;
+        let deleted: i64 = sqlx::query_scalar(
+            "SELECT rustdrive_purge_departed_audit($1, make_interval(secs => $2), 100000)",
+        )
+        .bind(tenant.as_uuid())
+        .bind(retention.as_secs_f64())
+        .fetch_one(&mut *conn)
+        .await
+        .map_err(shard_err)?;
         if deleted == 0 {
             return Ok(());
         }
     }
 }
 
-/// Copies every planned table in one destination transaction; returns the rows of the first.
+/// Copies every planned table in one destination transaction, reading inside one source
+/// transaction, each holding its side's residency; returns the rows of the first.
 async fn stream(
     src: &mut PgConnection,
     to: &MoverShard,
@@ -180,7 +235,12 @@ async fn stream(
     } else {
         &to.api
     };
+    let mut source = sqlx::Connection::begin(&mut *src)
+        .await
+        .map_err(shard_err)?;
+    hold(&mut source, tenant, "fenced", "source").await?;
     let mut tx = pool.begin().await.map_err(shard_err)?;
+    hold(&mut tx, tenant, "importing", "destination").await?;
     sqlx::query("SELECT set_config('rustdrive.tenant_import', 'on', true)")
         .execute(&mut *tx)
         .await
@@ -188,10 +248,13 @@ async fn stream(
     let mut first = None;
     for plan in plans {
         let (out, into) = statements(plan, tenant);
-        let rows = pipe(src, &mut tx, &out, &into).await.map_err(shard_err)?;
+        let rows = pipe(&mut source, &mut tx, &out, &into)
+            .await
+            .map_err(shard_err)?;
         first.get_or_insert(rows);
     }
     tx.commit().await.map_err(shard_err)?;
+    source.commit().await.map_err(shard_err)?;
     Ok(first.unwrap_or_default())
 }
 
@@ -277,5 +340,20 @@ mod tests {
         let tables: Vec<&str> = group(drives).iter().map(|e| e.table).collect();
         assert_eq!(tables, ["drives", "nodes", "versions"]);
         assert_eq!(group(manifest::entry_of("blobs").unwrap()).len(), 1);
+    }
+
+    #[test]
+    fn only_the_first_table_clears_every_table() {
+        let first = manifest::entry_of("tenants").unwrap();
+        let all = cleared(first);
+        assert_eq!(all.len(), manifest::copied_tables().len());
+        assert_eq!(
+            all.last().map(|e| e.table),
+            Some("tenants"),
+            "children first"
+        );
+        let drives = manifest::entry_of("drives").unwrap();
+        let tables: Vec<&str> = cleared(drives).iter().map(|e| e.table).collect();
+        assert_eq!(tables, ["versions", "nodes", "drives"]);
     }
 }
