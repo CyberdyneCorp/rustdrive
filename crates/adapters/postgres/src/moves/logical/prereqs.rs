@@ -1,10 +1,13 @@
 //! The prerequisites probe of an online move (decisions L10, L12, L13): what the source and
 //! the destination must provide, read without changing anything. Each check reports what it
-//! found (a setting's value or a count, never a connection string).
+//! found (a setting's value or a count, never a connection string). The probe also measures
+//! the source's WAL rate for `planned`'s WAL estimate (L10).
 
 use rustdrive_application::AppError;
+use std::time::{Duration, Instant};
+
 use rustdrive_application::ports::tenant_replicator::{
-    Prerequisite, PrerequisiteCheck, ProbeReport,
+    Prerequisite, PrerequisiteCheck, ProbeReport, SourceWal,
 };
 use rustdrive_domain::shard::ShardId;
 use sqlx::PgConnection;
@@ -17,6 +20,9 @@ const REPLICATION_ROLE: &str = "rustdrive_replication";
 
 /// PostgreSQL 16: `pg_create_subscription`, `origin = none`, binary initial copy.
 const MIN_VERSION: i32 = 160_000;
+
+/// How long the probe watches the source's WAL position to measure its current rate.
+const WAL_SAMPLE: Duration = Duration::from_secs(1);
 
 /// The settings the probe reads on either shard.
 #[derive(sqlx::FromRow)]
@@ -73,6 +79,14 @@ pub async fn probe(
     let mut source = r.conn(from).await?;
     let from_server = server(&mut source).await?;
     let src = source_facts(&mut source).await?;
+    let source_wal = wal_rate(&mut source)
+        .await?
+        .map(|bytes_per_second| SourceWal {
+            bytes_per_second,
+            keep_bytes: u64::try_from(src.keep_mb)
+                .ok()
+                .map(|mb| mb.saturating_mul(1024 * 1024)),
+        });
     let needed = 1 + dest.sync_workers;
     let mut source_findings = vec![version(&from_server)];
     source_findings.extend(source_checks(&src, needed));
@@ -103,7 +117,54 @@ pub async fn probe(
         from: from.clone(),
         to: to.clone(),
         checks,
+        source_wal,
     })
+}
+
+/// The source's WAL rate in bytes per second: the larger of the rate over [`WAL_SAMPLE`] and
+/// the average since the WAL statistics were reset, so neither a quiet second nor a long idle
+/// history hides the other. `None` on a server in recovery (no WAL position of its own).
+async fn wal_rate(conn: &mut PgConnection) -> Result<Option<u64>, AppError> {
+    const POSITION: &str = "SELECT CASE WHEN pg_is_in_recovery() THEN NULL
+                                 ELSE pg_wal_lsn_diff(pg_current_wal_lsn(), '0/0')::float8 END";
+    let err = |e| step_err("measure the source's WAL rate", e);
+    let first: Option<f64> = sqlx::query_scalar(POSITION)
+        .fetch_one(&mut *conn)
+        .await
+        .map_err(err)?;
+    let started = Instant::now();
+    tokio::time::sleep(WAL_SAMPLE).await;
+    let second: Option<f64> = sqlx::query_scalar(POSITION)
+        .fetch_one(&mut *conn)
+        .await
+        .map_err(err)?;
+    let average: Option<f64> = sqlx::query_scalar(
+        "SELECT wal_bytes::float8 / extract(epoch FROM now() - stats_reset)::float8
+         FROM pg_stat_wal WHERE now() - stats_reset > interval '1 second'",
+    )
+    .fetch_optional(&mut *conn)
+    .await
+    .map_err(err)?
+    .flatten();
+    let (Some(first), Some(second)) = (first, second) else {
+        return Ok(None);
+    };
+    let sampled = (second - first) / started.elapsed().as_secs_f64();
+    Ok(Some(bytes(sampled.max(average.unwrap_or(0.0)))))
+}
+
+/// A non-negative byte rate, rounded up.
+#[allow(
+    clippy::cast_possible_truncation,
+    clippy::cast_sign_loss,
+    reason = "a finite, non-negative rate far below u64::MAX"
+)]
+fn bytes(rate: f64) -> u64 {
+    if rate.is_finite() && rate > 0.0 {
+        rate.ceil() as u64
+    } else {
+        0
+    }
 }
 
 fn version(server: &Server) -> Finding {
@@ -371,6 +432,15 @@ mod tests {
         assert!(ok && found.contains("allow_insecure_transport"), "{found}");
         assert_eq!(transport(None, true), ("no replication_url".into(), false));
         assert_eq!(transport(Some("postgres://r@h/db"), false).0, "no sslmode");
+    }
+
+    #[test]
+    fn wal_rates_are_whole_non_negative_bytes() {
+        assert_eq!(bytes(1.2), 2);
+        assert_eq!(bytes(0.0), 0);
+        assert_eq!(bytes(-3.0), 0);
+        assert_eq!(bytes(f64::NAN), 0);
+        assert_eq!(bytes(f64::INFINITY), 0);
     }
 
     #[test]

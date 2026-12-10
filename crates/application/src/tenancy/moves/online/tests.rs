@@ -33,7 +33,7 @@ use crate::ports::shard_move_control::DrainStatus;
 use crate::ports::tenant_mover::{CopiedRows, PurgeProgress, TableChecksum, TenantMover};
 use crate::ports::tenant_moves::{MoveMode, MoveStep, TenantMove};
 use crate::ports::tenant_replicator::{
-    Prerequisite, ReplicatedMove, ReplicationProgress, SyncState, TenantReplicator,
+    Prerequisite, ReplicatedMove, ReplicationProgress, SourceWal, SyncState, TenantReplicator,
 };
 
 const GIB: u64 = 1024 * 1024 * 1024;
@@ -1128,6 +1128,76 @@ async fn a_prerequisite_lost_after_the_start_aborts_in_planned() {
         .unwrap();
     assert_eq!(aborted.step, MoveStep::Aborted);
     assert!(aborted.error.unwrap().contains("max_slot_wal_keep_size"));
+}
+
+/// L10: a source whose WAL rate times the estimated sync exceeds
+/// `max_retained_wal_fraction` of its slot limit is refused at the start and aborts in
+/// `planned`, unless `--force`; an unmeasured rate leaves it to the retained-WAL abort.
+#[tokio::test]
+async fn a_sync_that_would_retain_too_much_wal_is_refused_unless_forced() {
+    let online = Online::new();
+    // 2 000 000 rows: a 100 s sync at 20 000 rows/s; 6 MiB/s of WAL retains 600 MiB, over half
+    // of the 1 GiB limit.
+    online.world.shards.lock().rows = 2_000_000;
+    let busy = SourceWal {
+        bytes_per_second: 6 * 1024 * 1024,
+        keep_bytes: Some(GIB),
+    };
+    online.world.replicator.set_source_wal(Some(busy));
+    let org = &online.world.org;
+    let asked = request(MoveModeRequest::Online);
+    let err = online
+        .moves
+        .start_with(org, &s1(), &asked, "op")
+        .await
+        .unwrap_err();
+    assert!(err.is(ErrorCode::Conflict), "{err}");
+    let detail = err.detail();
+    assert!(
+        detail.contains("max_retained_wal_fraction (0.5)"),
+        "{detail}"
+    );
+    assert!(detail.contains("--force"), "{detail}");
+    assert!(online.moves.status(org).await.unwrap().is_none());
+
+    // 4 MiB/s retains 400 MiB: within budget.
+    let calm = SourceWal {
+        bytes_per_second: 4 * 1024 * 1024,
+        ..busy
+    };
+    online.world.replicator.set_source_wal(Some(calm));
+    let started = online.start().await;
+    // The rate rises before the mover runs `planned`: the move aborts there.
+    online.world.replicator.set_source_wal(Some(busy));
+    let aborted = online
+        .node("a")
+        .drive(Some(started.id))
+        .await
+        .unwrap()
+        .unwrap();
+    assert_eq!(aborted.step, MoveStep::Aborted);
+    assert!(aborted.error.unwrap().contains("bytes of WAL per second"));
+
+    // Forced, the same move starts and passes `planned`.
+    let forced = MoveRequest {
+        force: true,
+        ..asked
+    };
+    let started = online
+        .moves
+        .start_with(org, &s1(), &forced, "op")
+        .await
+        .unwrap();
+    let a = online.node("a");
+    let claimed = a.claim(Some(started.id)).await.unwrap().unwrap();
+    let prepared = online.step_to(&a, claimed, MoveStep::Preparing).await;
+    assert_eq!(prepared.step, MoveStep::Preparing);
+
+    // Without a measured rate the start is not refused.
+    let unmeasured = Online::new();
+    unmeasured.world.shards.lock().rows = 2_000_000;
+    unmeasured.world.replicator.set_source_wal(None);
+    unmeasured.start().await;
 }
 
 #[tokio::test]
