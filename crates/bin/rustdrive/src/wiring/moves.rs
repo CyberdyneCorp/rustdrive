@@ -150,6 +150,11 @@ impl TenantMover for NoCopy {
         Err(no_copy())
     }
 
+    async fn departed(&self, _shard: &ShardId) -> Result<Vec<TenantId>, AppError> {
+        // Nothing was copied, so no shard holds a departed tenant's rows.
+        Ok(Vec::new())
+    }
+
     async fn purge_departed(
         &self,
         _shard: &ShardId,

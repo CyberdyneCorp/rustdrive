@@ -644,6 +644,10 @@ impl TenantMover for FailingAt {
         self.inner.advance_sequences(from, to).await
     }
 
+    async fn departed(&self, shard: &ShardId) -> Result<Vec<TenantId>, AppError> {
+        self.inner.departed(shard).await
+    }
+
     async fn purge_departed(
         &self,
         shard: &ShardId,

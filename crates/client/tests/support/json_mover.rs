@@ -273,6 +273,17 @@ impl TenantMover for JsonMover {
         Ok(())
     }
 
+    /// Every `departed` tenant of `shard`, without the source retention: a test mover.
+    async fn departed(&self, shard: &ShardId) -> Result<Vec<TenantId>, AppError> {
+        let tenants: Vec<uuid::Uuid> = sqlx::query_scalar(
+            "SELECT tenant_id FROM tenant_residency WHERE state = 'departed' ORDER BY changed_at",
+        )
+        .fetch_all(self.pool(shard))
+        .await
+        .map_err(err)?;
+        Ok(tenants.into_iter().map(TenantId::from_uuid).collect())
+    }
+
     async fn purge_departed(
         &self,
         shard: &ShardId,
