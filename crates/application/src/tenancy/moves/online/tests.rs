@@ -1178,9 +1178,7 @@ async fn a_move_in_post_verifying_no_longer_holds_the_limit() {
     let (_, org_b) = online.world.add_tenant(0xb, "org-b");
     let first = online.start().await;
     let a = online.node("a");
-    let verifying = online
-        .claimed_at(&a, &first, MoveStep::PostVerifying)
-        .await;
+    let verifying = online.claimed_at(&a, &first, MoveStep::PostVerifying).await;
     assert_eq!(verifying.step, MoveStep::PostVerifying);
 
     let second = online

@@ -982,9 +982,31 @@ async fn a_late_event_below_verified_seq_arriving_without_moved_in_fails_pass_2(
     Box::pin(finally(scenario, remove(&source, &destination))).await;
 }
 
+/// Inserts an event of the tenant through the gate in a transaction of `conn` left open;
+/// returns the transaction and the event's `seq`.
+async fn open_event<'c>(
+    online: &Online<'_>,
+    conn: &'c mut PgConnection,
+) -> (sqlx::Transaction<'c, sqlx::Postgres>, i64) {
+    let mut tx = conn.begin().await.unwrap();
+    let state: String = sqlx::query_scalar("SELECT rustdrive_enter_tenant($1, 1)")
+        .bind(online.tenant.as_uuid())
+        .fetch_one(&mut *tx)
+        .await
+        .unwrap();
+    assert_eq!(state, "active");
+    let seq: i64 = sqlx::query_scalar(
+        "INSERT INTO events (tenant_id, actor_id, kind, payload, audited)
+         VALUES ($1, 'eve', 'authz.denied', '{}', true) RETURNING seq",
+    )
+    .bind(online.tenant.as_uuid())
+    .fetch_one(&mut *tx)
+    .await
+    .unwrap();
+    (tx, seq)
+}
+
 async fn late_event_scenario(online: &Online<'_>) {
-    const EVENT: &str = "INSERT INTO events (tenant_id, actor_id, kind, payload, audited)
-         VALUES ($1, 'eve', 'authz.denied', '{}', true) RETURNING seq";
     let stop = Arc::new(AtomicBool::new(false));
     let auditor = online.auditor(stop.clone());
     let started = online.start(VerifyMode::Incremental).await;
@@ -992,18 +1014,7 @@ async fn late_event_scenario(online: &Online<'_>) {
     // its number in a transaction left open, a later one commits first.
     let catching_up = online.until(&started, MoveStep::CatchingUp).await;
     let mut held = PgConnection::connect(&online.source.url).await.unwrap();
-    let mut late = held.begin().await.unwrap();
-    let state: String = sqlx::query_scalar("SELECT rustdrive_enter_tenant($1, 1)")
-        .bind(online.tenant.as_uuid())
-        .fetch_one(&mut *late)
-        .await
-        .unwrap();
-    assert_eq!(state, "active");
-    let late_seq: i64 = sqlx::query_scalar(EVENT)
-        .bind(online.tenant.as_uuid())
-        .fetch_one(&mut *late)
-        .await
-        .unwrap();
+    let (late, late_seq) = open_event(online, &mut held).await;
     online
         .write(
             "INSERT INTO events (tenant_id, actor_id, kind, payload, audited)
@@ -1012,7 +1023,10 @@ async fn late_event_scenario(online: &Online<'_>) {
         .await;
     let at = online.until(&catching_up, MoveStep::Quiescing).await;
     let verified = at.replication.as_ref().unwrap()["pass1"]["verified_seq"].as_i64();
-    assert!(verified.is_some_and(|v| v > late_seq), "{verified:?} {late_seq}");
+    assert!(
+        verified.is_some_and(|v| v > late_seq),
+        "{verified:?} {late_seq}"
+    );
 
     // The late event commits and arrives without moved_in.
     exec(
@@ -1029,15 +1043,17 @@ async fn late_event_scenario(online: &Online<'_>) {
     let aborted = online.rest(&at).await;
     stop.store(true, Ordering::Release);
     auditor.await.unwrap();
-    assert_eq!(aborted.step, MoveStep::Aborted, "{aborted:?}");
-    let error = aborted.error.unwrap();
+    assert_late_event_failed(&aborted, late_seq);
+}
+
+/// Pass 2 aborted `m`, having checked `moved_in` from just below the late event.
+fn assert_late_event_failed(m: &TenantMove, late_seq: i64) {
+    assert_eq!(m.step, MoveStep::Aborted, "{m:?}");
+    let error = m.error.as_deref().unwrap_or_default();
     assert!(error.contains("not moved_in"), "{error}");
-    let report = aborted.verification.unwrap();
-    assert_eq!(
-        report["pass2"]["moved_in_after"].as_i64(),
-        Some(late_seq - 1),
-        "{report}"
-    );
+    let report = m.verification.as_ref().unwrap();
+    let after = report["pass2"]["moved_in_after"].as_i64();
+    assert_eq!(after, Some(late_seq - 1), "{report}");
 }
 
 /// Task 4.3: a change the destination dropped without logging it passes pass 2 and fails
