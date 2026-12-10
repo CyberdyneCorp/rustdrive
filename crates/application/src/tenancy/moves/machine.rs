@@ -42,8 +42,13 @@ pub const FENCED_SECONDS: &str = "rustdrive_tenant_fenced_seconds";
 pub const STEP_BUCKETS: &[f64] = &[
     1.0, 5.0, 15.0, 30.0, 60.0, 120.0, 300.0, 600.0, 1800.0, 3600.0,
 ];
-/// Buckets of [`FENCED_SECONDS`] (the contract's).
-pub const FENCED_BUCKETS: &[f64] = &[1.0, 5.0, 15.0, 30.0, 60.0, 120.0, 300.0, 600.0, 1800.0];
+/// Buckets of [`FENCED_SECONDS`] (the contract's; below 1 s for online fences, L18).
+pub const FENCED_BUCKETS: &[f64] = &[
+    0.1, 0.25, 0.5, 1.0, 2.0, 5.0, 15.0, 30.0, 60.0, 120.0, 300.0, 600.0, 1800.0,
+];
+/// The `mode` label of [`STEP_SECONDS`] and [`FENCED_SECONDS`]: every move this machine runs
+/// is fenced until the online branch lands (phase 9 W2-ONLINE).
+const MODE: &str = "fenced";
 
 /// What a step function decided.
 #[derive(Debug)]
@@ -348,7 +353,7 @@ impl Mover {
         };
         let now = self.deps.clock.now();
         let took = (now - m.step_started_at).as_seconds_f64().max(0.0);
-        metrics::histogram!(STEP_SECONDS, "step" => m.step.as_str()).record(took);
+        metrics::histogram!(STEP_SECONDS, "step" => m.step.as_str(), "mode" => MODE).record(took);
         if matches!(next.step, MoveStep::CleanupPending | MoveStep::Aborted) {
             record_fenced(now, &next);
         }
@@ -411,6 +416,17 @@ async fn run_step(ctx: &Ctx<'_>, m: &TenantMove) -> Result<Outcome, StepError> {
         MoveStep::CuttingOver => cutover::cut_over(ctx, m).await,
         MoveStep::CleanupPending => Ok(cutover::cleanup(ctx, m)),
         MoveStep::Done | MoveStep::Aborted => Ok(Outcome::Rest),
+        // The online branch (phase 9 W2-ONLINE) runs these; this build never starts an online
+        // move. One recorded by a newer node fails here: before cut-over it aborts (the source
+        // still owns the tenant; the replication janitor drops what the abort leaves), after
+        // it the step is retried later.
+        MoveStep::Syncing
+        | MoveStep::CatchingUp
+        | MoveStep::Quiescing
+        | MoveStep::FinalSync
+        | MoveStep::PostVerifying => Err(StepError::Failed(AppError::not_implemented(
+            "online tenant moves",
+        ))),
     }
 }
 
@@ -510,7 +526,7 @@ fn hex(bytes: &[u8]) -> String {
 fn record_fenced(now: Timestamp, m: &TenantMove) {
     if let Some(fenced_at) = m.fenced_at {
         let fenced = (now - fenced_at).as_seconds_f64().max(0.0);
-        metrics::histogram!(FENCED_SECONDS).record(fenced);
+        metrics::histogram!(FENCED_SECONDS, "mode" => MODE).record(fenced);
     }
 }
 
