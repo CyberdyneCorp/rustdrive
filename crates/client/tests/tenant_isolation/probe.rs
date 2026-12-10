@@ -8,7 +8,7 @@
 //! cache warm nothing else uses those pools, so any acquisition inside the window is one of
 //! the outsider's calls running a statement on the wrong shard.
 
-use rustdrive_postgres::testing::{AcquireCounter, AcquireWindow};
+use rustdrive_postgres::testing::{AcquireCounter, AcquireWindow, Acquisitions};
 
 /// The counted pools of one shard.
 #[derive(Debug, Clone)]
@@ -40,7 +40,18 @@ pub(crate) struct Watch {
 impl Watch {
     /// Connections handed out by the shard's pools since the watch started.
     pub(crate) fn acquired(&self) -> u64 {
-        self.windows.iter().map(AcquireWindow::acquired).sum()
+        self.counts().total()
+    }
+
+    /// Opened and reused connections of the shard's pools since the watch started.
+    pub(crate) fn counts(&self) -> Acquisitions {
+        self.windows
+            .iter()
+            .map(AcquireWindow::counts)
+            .fold(Acquisitions::default(), |sum, c| Acquisitions {
+                opened: sum.opened + c.opened,
+                reused: sum.reused + c.reused,
+            })
     }
 
     /// Why the outsider's sweep was misrouted, if it was.
@@ -85,15 +96,40 @@ async fn the_probe_counts_every_acquisition_inside_its_window() {
     );
     let one = || sqlx::query("SELECT 1").execute(db.pool());
     // The listener took its connection out of the pool, so two statements at once open two
-    // new connections (`after_connect`); the third reuses an idle one (`before_acquire`).
+    // new connections (`after_connect`).
     let (first, second) = tokio::join!(one(), one());
     first.unwrap();
     second.unwrap();
+    let opened = Acquisitions {
+        opened: 2,
+        reused: 0,
+    };
+    assert_eq!(watch.counts(), opened);
+    // sqlx returns a dropped connection to the pool from a spawned task: once both are idle,
+    // the third statement reuses one (`before_acquire`).
+    wait_until_idle(&db, 2).await;
     one().await.unwrap();
+    let reused = Acquisitions {
+        opened: 2,
+        reused: 1,
+    };
+    assert_eq!(watch.counts(), reused);
     assert_eq!(watch.acquired(), 3);
     let finding = watch.finish().unwrap();
     assert_eq!(
         finding,
         "probe: the sweep acquired 3 connection(s) from shard s0's pools"
     );
+}
+
+/// Waits (up to 5 s) until the pool holds `idle` idle connections.
+async fn wait_until_idle(db: &rustdrive_postgres::Database, idle: usize) {
+    let deadline = tokio::time::Instant::now() + std::time::Duration::from_secs(5);
+    while db.pool().num_idle() < idle {
+        assert!(
+            tokio::time::Instant::now() < deadline,
+            "the pool never had {idle} idle connections"
+        );
+        tokio::task::yield_now().await;
+    }
 }

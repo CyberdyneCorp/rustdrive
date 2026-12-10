@@ -46,7 +46,8 @@ pub(crate) struct ShardedStack {
     s0: ShardDb,
     tenant_a: TenantId,
     base: String,
-    // Dropped last: the shards' and the catalog's databases.
+    // Each shard's database (`s0`'s too) and the catalog's are dropped with their guards
+    // (`DROP DATABASE ... WITH (FORCE)`), so the drop order does not matter.
     _s1: ShardDb,
     _catalog: DropDatabase,
 }
