@@ -68,6 +68,8 @@ pub use gc::GcConfig;
 
 // Phase 8: the catalog and the shards, per-shard workers, placement and tenant moves (T15).
 mod shards;
+// Phase 9: the online tenant move (L22).
+mod online_moves;
 
 pub use shards::{
     CatalogConfig, MoveConfig, ShardConfig, ShardConnection, TenancyConfig, WorkerConfig,
@@ -989,6 +991,7 @@ impl Config {
         self.ensure_publishing_settings()?;
         self.ensure_phase7_settings()?;
         self.ensure_phase8_settings()?;
+        self.ensure_phase9_settings()?;
         self.ensure_resource_settings(roles)
     }
 
@@ -1244,6 +1247,22 @@ impl Config {
             ))),
             None => Ok(()),
         }
+    }
+
+    /// Phase 9 (L12, L22): `move.online.*` bounds and each shard's replication transport.
+    fn ensure_phase9_settings(&self) -> Result<(), ConfigError> {
+        let online = &self.moves.online;
+        online.ensure_valid()?;
+        for (id, shard) in &self.database.shards {
+            if shard.ensure_secure_replication(id, online.allow_insecure_transport)? {
+                tracing::warn!(
+                    shard = %id,
+                    "move.online.allow_insecure_transport is set: the shard's replication \
+                     connection does not verify the server (test environments only)"
+                );
+            }
+        }
+        Ok(())
     }
 
     /// The `authz.pyloros` settings a Pyloros backend needs, when they are absent.

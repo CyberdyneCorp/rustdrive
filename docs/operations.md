@@ -51,7 +51,7 @@ Unknown keys are rejected. Configuration errors name the setting, never its valu
 
 ### Secrets
 
-`database.url`, `database.audit_url`, `blob.secret_access_key`, `api.signing_key`, `identity.introspection_client_secret`, `kms.vault_token`, `authz.pyloros.client_secret`, `hooks.token`, `ipfs.cluster_token`, `database.replica_url`, `observability.sentry_dsn`, `database.catalog.url` and each shard's `database.shards.<id>.url`, `database.shards.<id>.audit_url` and `database.shards.<id>.replica_url` hold secrets. They are accepted only:
+`database.url`, `database.audit_url`, `blob.secret_access_key`, `api.signing_key`, `identity.introspection_client_secret`, `kms.vault_token`, `authz.pyloros.client_secret`, `hooks.token`, `ipfs.cluster_token`, `database.replica_url`, `observability.sentry_dsn`, `database.catalog.url` and each shard's `database.shards.<id>.url`, `database.shards.<id>.audit_url`, `database.shards.<id>.replica_url`, `database.shards.<id>.replication_url` and `database.shards.<id>.move_admin_url` hold secrets. They are accepted only:
 
 - from the environment (`RUSTDRIVE_DATABASE__URL`, `RUSTDRIVE_BLOB__SECRET_ACCESS_KEY`, ...), or
 - from a file named by the matching `*_file` setting, e.g. `database.url_file` (a trailing newline is removed).
@@ -90,6 +90,10 @@ A secret written into the TOML file stops the process with an error. Secrets are
 | `database.shards.<id>.max_connections` | `24` | | The shard's work pool per process, as `database.max_connections`. From `2` to `10000` |
 | `database.shards.<id>.lock_connections` | `32` | | The shard's singleton lock pool per worker, as `database.lock_connections`. From `2` to `1000` |
 | `database.shards.<id>.replica_max_wait_ms` | `200` | | As `database.replica_max_wait_ms`, for the shard's replica. From `0` to `5000` |
+| `database.shards.<id>.replication_url` | | worker (online moves from the shard) | How other shards' subscriptions reach this shard as the source of an online tenant move (secret): a `postgres://` URL for the `rustdrive_replication` role with `sslmode=verify-full`; another `sslmode` stops startup unless `move.online.allow_insecure_transport` is set. Mount it only on worker nodes that run the mover; it ends up in the destination's `pg_subscription` (readable by superusers only) for the move's duration and is never logged or stored in the catalog ([online moves](ops/sharding/online-moves.md)) |
+| `database.shards.<id>.replication_url_file` | | | File holding `database.shards.<id>.replication_url` |
+| `database.shards.<id>.move_admin_url` | `database.shards.<id>.url` | | The schema-owner connection the mover uses to create and drop the shard's publications and subscriptions (secret), a `postgres://` URL. Defaults to the shard's `url`, which `rustdrive migrate` uses; mount it only on worker nodes that run the mover |
+| `database.shards.<id>.move_admin_url_file` | | | File holding `database.shards.<id>.move_admin_url` |
 | `blob.endpoint` | | api, worker | S3 endpoint of RustFS (or another S3-compatible store). Must be `https://` unless `blob.allow_http` is set |
 | `blob.region` | `us-east-1` | | S3 region |
 | `blob.bucket` | `rustdrive` | | Bucket holding blobs |
@@ -238,6 +242,19 @@ A secret written into the TOML file stops the process with an error. Secrets are
 | `move.drain_timeout_seconds` | `120` | | How long a move waits for the tenant's running jobs and queues to drain before it aborts. From `1` to `3600` |
 | `move.source_retention_hours` | `24` | | How long a moved tenant's rows stay inert on the source shard before `tenants.departed_purge` deletes them. From `0` to `2160` |
 | `move.copy_batch_rows` | `10000` | | Rows per transaction when a move copies or purges. From `1` to `1000000` |
+| `move.online.fence_max_lag_bytes` | `16777216` | | An online move fences the tenant only while the destination trails the source by at most this much WAL (16 MiB). From `1` to 1 GiB |
+| `move.online.fence_max_lag_ms` | `500` | | An online move fences the tenant only while the replication lag is at most this long. From `1` to `60000` |
+| `move.online.fence_stable_samples` | `3` | | Consecutive samples, 1 s apart, within both lag limits before the fence. From `1` to `60` |
+| `move.online.fence_lock_timeout_ms` | `500` | | How long one of the 3 attempts to take the fence lock waits for the tenant's running transactions; a timeout retries without fencing. From `10` to `10000`, and 3 attempts must fit `move.online.max_fence_seconds` |
+| `move.online.max_fence_seconds` | `5` | | The longest an online move keeps the tenant's writes fenced: a move that would cross it unfences the tenant and catches up again. From `1` to `300` |
+| `move.online.max_fence_attempts` | `3` | | Fences an online move may try before it aborts. From `1` to `20` |
+| `move.online.verify_chunk_rows` | `10000` | | Rows per chunk of the verification pass before the fence. From `100` to `1000000` |
+| `move.online.max_sync_hours` | `24` | | How long an online move may copy and catch up before it aborts. From `1` to `720` |
+| `move.online.max_retained_wal_fraction` | `0.5` | | The share of the source's `max_slot_wal_keep_size` an online move's replication slots may retain before the move aborts, so a stalled destination never fills the source's disk. Greater than `0`, at most `1` |
+| `move.online.post_verify_timeout_seconds` | `3600` | | How long the full verification after cut-over may hold its snapshot on the destination; past it the check is recorded as incomplete. From `60` to `86400` |
+| `move.online.max_per_source_shard` | `1` | | Online moves running out of one shard at a time (each decodes the shard's whole WAL); others wait. From `1` to `16` |
+| `move.online.max_per_destination_shard` | `1` | | Online moves running into one shard at a time. From `1` to `16` |
+| `move.online.allow_insecure_transport` | `false` | | Accepts a `replication_url` without `sslmode=verify-full`, with a warning at startup. For kind and CI only; never in production |
 
 ## Health and readiness
 
@@ -299,6 +316,8 @@ Migrations 1100–1104 re-key the event log, the audit log's event key and the a
 Migrations 1105–1108 add the shard's tenant gate (phase-8 tenant sharding): `tenant_residency`, back-filled `active` for every tenant (one row per tenant, milliseconds), the functions `rustdrive_enter_tenant` and `rustdrive_gate_tenant`, the shard identity functions, and read grants on `tenant_residency` and `schema_meta` for `rustdrive_audit_writer`. They take no lock beyond creating the table and its `tenants` trigger. See [sharding](ops/sharding/README.md).
 
 Migrations 1120–1123 add the tenant mover's database side (phase-8 tenant sharding): the checksum and sequence helpers `rustdrive_move_checksum` and `rustdrive_advance_sequence` (the latter only for `events.seq` and `credit_ledger.id`), a trigger on `tenant_residency` that allows only a move's state transitions to every role but the owner and records `ever_served` and `departed_at` itself, `rustdrive_purge_departed_audit` with the audit tables' `DELETE` triggers that admit only it ([audit.md](audit.md#tenant-moves)), and a multipart-part trigger that records no orphan object for a tenant the shard does not serve. Two new `tenant_residency` columns with constant defaults (no rewrite), one `UPDATE` of one row per tenant and function definitions, milliseconds; adding the columns and recreating the audit triggers take short ACCESS EXCLUSIVE locks on `tenant_residency`, `audit_log` and `audit_checkpoints` under a 10 s `lock_timeout`. An audit chain is never purged less than an hour after its tenant left a shard, whatever `move.source_retention_hours` says.
+
+Migrations 1200–1205 add the online tenant move's database side (phase-9 online tenant move): `move_replication` (each shard's record of the online moves it takes part in), replica-only triggers that mark replicated events `moved_in` and log the rows a move applied (`move_applied_keys`, unlogged), `tenant_residency.claims_paused_at`, `move_markers`, and `rustdrive_grant_replication()`, which grants the operator-created `rustdrive_replication` role `SELECT` on the published tables (nothing when the role does not exist; run `SELECT rustdrive_grant_replication();` as the schema owner after creating it later). The replica-only triggers never fire in API or worker sessions. Creating the triggers takes a SHARE ROW EXCLUSIVE lock on each of the 56 published tables (blocking their writes until the migration commits) and the new column a short ACCESS EXCLUSIVE lock on `tenant_residency`, each under a 10 s `lock_timeout`: behind a long transaction the migration fails and `rustdrive migrate` can simply be run again. Catalog migration 1240 adds the online steps and columns to `tenant_moves` (milliseconds). See [online moves](ops/sharding/online-moves.md).
 
 Create the database with a UTF-8 collation (`en_US.UTF-8` or similar; the default of the official PostgreSQL images). Search's `name ~ "..."` folds case as the collation does: under `C` or `POSIX` only ASCII letters fold, so `name ~ "ÉTÉ"` would miss `été.txt`.
 
