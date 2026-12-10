@@ -220,12 +220,22 @@ impl Shape {
         )
     }
 
-    /// The chunk query: `$1` tenant, `$2` after, `$3` through (JSON keys or `NULL`), `$4` the
-    /// row limit (`NULL`: none).
-    /// The rows are limited in key order first (an index range scan), then aggregated; the
-    /// last key is the greatest of the chunk.
-    fn chunk_sql(&self) -> String {
+    /// The chunk query for `range`'s shape: `$1` tenant, then the bounds `range` has (JSON
+    /// keys: `after`, then `through`), then the row limit (`NULL`: none). Only the bounds
+    /// present are written, so the key comparisons stay index range conditions in any plan
+    /// (no `$n IS NULL OR` branch a generic plan could not fold). The rows are limited in key
+    /// order first, then aggregated; the last key is the greatest of the chunk.
+    fn chunk_sql(&self, range: &KeyRange) -> String {
         let row = self.key_row();
+        let mut conditions = vec![format!("{} = $1", ident(self.tenant_column))];
+        let mut param = 1;
+        for (bound, op) in [(&range.after, ">"), (&range.through, "<=")] {
+            if bound.is_some() {
+                param += 1;
+                let key = self.key_of(&format!("${param}"));
+                conditions.push(format!("{row} {op} {key}"));
+            }
+        }
         let order = column_list(self.keys.iter().map(String::as_str));
         let descending: Vec<String> = self
             .keys
@@ -236,18 +246,15 @@ impl Shape {
             "SELECT count(*), {DIGEST}, (array_agg(rd_k ORDER BY {descending}))[1]
              FROM (SELECT {hash} AS rd_h, {object} AS rd_k, {order}
                    FROM {table}
-                   WHERE {tenant} = $1
-                     AND ($2::jsonb IS NULL OR {row} > {after})
-                     AND ($3::jsonb IS NULL OR {row} <= {through})
+                   WHERE {conditions}
                    ORDER BY {order}
-                   LIMIT $4) AS chunk",
+                   LIMIT ${limit}) AS chunk",
             descending = descending.join(", "),
             hash = self.row_hash(),
             object = self.key_object(),
             table = self.table,
-            tenant = ident(self.tenant_column),
-            after = self.key_of("$2"),
-            through = self.key_of("$3"),
+            conditions = conditions.join(" AND "),
+            limit = param + 1,
         )
     }
 
@@ -293,15 +300,16 @@ impl MoveVerifier for PgMoveVerifier {
         let entry = copied(table)?;
         let mut tx = self.reader(shard).await?;
         let shape = Shape::of(&mut tx, entry).await?;
-        let (rows, digest, last): (i64, String, Option<Value>) =
-            sqlx::query_as(AssertSqlSafe(shape.chunk_sql()))
-                .bind(tenant.as_uuid())
-                .bind(range.after.as_ref())
-                .bind(range.through.as_ref())
-                .bind(limit.map(i64::from))
-                .fetch_one(&mut *tx)
-                .await
-                .map_err(shard_err)?;
+        let mut query =
+            sqlx::query_as(AssertSqlSafe(shape.chunk_sql(range))).bind(tenant.as_uuid());
+        for bound in [&range.after, &range.through].into_iter().flatten() {
+            query = query.bind(bound);
+        }
+        let (rows, digest, last): (i64, String, Option<Value>) = query
+            .bind(limit.map(i64::from))
+            .fetch_one(&mut *tx)
+            .await
+            .map_err(shard_err)?;
         tx.rollback().await.map_err(shard_err)?;
         Ok(Chunk {
             rows: u64::try_from(rows).unwrap_or_default(),
@@ -476,8 +484,31 @@ mod tests {
             keys: vec!["tenant_id".into(), "seq".into()],
             columns: vec!["kind".into(), "seq".into()],
         };
-        let sql = shape.chunk_sql();
+        let all = shape.chunk_sql(&KeyRange::default());
+        assert!(
+            !all.contains("$2::jsonb") && all.contains("LIMIT $2"),
+            "{all}"
+        );
+        let through = KeyRange {
+            after: None,
+            through: Some(serde_json::json!({"seq": 1})),
+        };
+        let sql = shape.chunk_sql(&through);
+        assert!(sql.contains("(\"tenant_id\", \"seq\") <= (SELECT \"tenant_id\", \"seq\" FROM jsonb_populate_record(NULL::public.\"events\", $2))"), "{sql}");
+        assert!(
+            sql.contains("LIMIT $3") && !sql.contains("IS NULL"),
+            "{sql}"
+        );
+        let both = KeyRange {
+            after: Some(serde_json::json!({"seq": 0})),
+            ..through
+        };
+        let sql = shape.chunk_sql(&both);
         assert!(sql.contains("(\"tenant_id\", \"seq\") > (SELECT \"tenant_id\", \"seq\" FROM jsonb_populate_record(NULL::public.\"events\", $2))"), "{sql}");
+        assert!(
+            sql.contains("<= (SELECT") && sql.contains("$3))") && sql.contains("LIMIT $4"),
+            "{sql}"
+        );
         assert!(
             sql.contains("jsonb_build_object('tenant_id', \"tenant_id\", 'seq', \"seq\")"),
             "{sql}"
