@@ -109,6 +109,16 @@ jobs:
       # SIGBUS); the preinstalled SDKs make room.
       - name: Free disk space
         run: sudo rm -rf /usr/share/dotnet /usr/local/lib/android /opt/ghc /opt/hostedtoolcache/CodeQL
+      # Phase 8's test nodes serve two shards and a catalog, each with its own pools, and the
+      # suite runs them in parallel: the image's 100 connections run out ("too many clients").
+      # A service container takes no command arguments, so set it and restart the container.
+      - name: Raise PostgreSQL max_connections
+        run: |
+          docker exec "${{ job.services.postgres.id }}" \
+            psql -U rustdrive -d rustdrive -c "ALTER SYSTEM SET max_connections = 500"
+          docker restart "${{ job.services.postgres.id }}"
+          until docker exec "${{ job.services.postgres.id }}" pg_isready -U rustdrive; do sleep 1; done
+          docker exec "${{ job.services.postgres.id }}" psql -U rustdrive -d rustdrive -tAc "SHOW max_connections"
       - uses: ./.github/actions/setup-rust
       # The named steps below skip nothing silently: run_named_tests.sh fails unless every named
       # test ran and passed, `--require` fails the step when a service's env var is empty, and a
