@@ -214,6 +214,20 @@ impl TenantDirectory for FakeTenantDirectory {
         Ok(placement)
     }
 
+    async fn activate(&self, tenant: TenantId) -> Result<(), AppError> {
+        let mut catalog = self.up()?;
+        let Some(placement) = catalog.placements.get_mut(&tenant) else {
+            return Ok(());
+        };
+        if placement.state != PlacementState::Provisioning {
+            return Ok(());
+        }
+        placement.state = PlacementState::Active;
+        drop(catalog);
+        self.announce(PlacementChange::Tenant(tenant));
+        Ok(())
+    }
+
     async fn shards(&self) -> Result<Vec<Shard>, AppError> {
         Ok(self.up()?.shards.values().cloned().collect())
     }
