@@ -182,8 +182,11 @@ connection to a database that is another shard, or that claimed no identity: tha
 transactions fail with 503 `shard_unavailable`, nothing is read or written through the URL, and
 its readiness probe names both identities, for example `shard identity mismatch: expected
 shard s1 of installation …, found shard s0 of installation …`. The probe checks again on its own
-connection, so the shard is used as soon as its identity is right. The single-database form
-checks no identity.
+connection, so the shard is used as soon as its identity is right. The installation is the
+one the catalog names at startup; a single database (`database.url`) whose catalog has none
+yet (a phase-7 upgrade before `catalog init`) or cannot be read at startup is served while it
+claims no identity, and refused as soon as it claims another shard's
+([runtime.md](runtime.md#shard-identity)).
 
 ## Errors clients see
 

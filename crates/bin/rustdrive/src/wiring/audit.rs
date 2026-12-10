@@ -20,7 +20,8 @@ use rustdrive_application::ports::singleton_lock::SingletonGuard;
 use rustdrive_application::ports::{AuditLog, Kms, SingletonLock};
 use rustdrive_postgres::{Database, DbSettings, PgAuditLog};
 
-use crate::config::{Config, ShardConnection};
+use super::postgres::ServedShard;
+use crate::config::Config;
 
 /// Connections of the writer's pool: it works sequentially.
 pub const WRITER_CONNECTIONS: u32 = 2;
@@ -40,14 +41,17 @@ pub fn connect(url: Option<&str>, max_connections: u32) -> anyhow::Result<PgAudi
     Ok(PgAuditLog::new(&db))
 }
 
-/// The singleton chain writer of `shard`, over its `audit_url` (else its `url`).
+/// The singleton chain writer of `shard`, over its `audit_url` (else its `url`), whose pool
+/// checks the shard's identity like its request pool (T13; migration 1108 lets the writer's
+/// role read it).
 pub fn audit_writer(
     config: &Config,
-    shard: &ShardConnection,
+    shard: &ServedShard,
     lock: Arc<dyn SingletonLock>,
     kms: Arc<dyn Kms>,
 ) -> anyhow::Result<AuditWriter> {
-    let log = connect(Some(shard.audit_url()), WRITER_CONNECTIONS)?;
+    let db = shard.connect(shard.conn.audit_url(), WRITER_CONNECTIONS)?;
+    let log = PgAuditLog::new(&db);
     let settings = WriterSettings {
         // `Config::audit_verify_policy` assumes this batch size.
         batch: DEFAULT_BATCH,

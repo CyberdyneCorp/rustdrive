@@ -85,6 +85,19 @@ impl Cluster {
     /// Creates the bucket, writes a master key into `dir`, and migrates `database`.
     pub async fn new(database: TestDatabase, s3_endpoint: &str, issuer: &str, dir: &Path) -> Self {
         ensure_bucket(s3_endpoint).await;
+        Self::configured(database, s3_endpoint, issuer, dir)
+    }
+
+    /// The same without an object store: the blob settings name an address where nothing
+    /// listens, so `blob_store` fails readiness, but requests that touch no content (listing
+    /// drives, provisioning a tenant) are served. For tests that need only PostgreSQL.
+    pub fn without_object_store(database: TestDatabase, issuer: &str, dir: &Path) -> Self {
+        let nowhere = format!("http://127.0.0.1:{}", free_port());
+        Self::configured(database, &nowhere, issuer, dir)
+    }
+
+    /// Writes a master key into `dir` and migrates `database`.
+    fn configured(database: TestDatabase, s3_endpoint: &str, issuer: &str, dir: &Path) -> Self {
         let key_file = write_master_key(dir);
         let env = [
             ("RUSTDRIVE_DATABASE__URL", database.url.as_str()),
@@ -171,6 +184,16 @@ impl Cluster {
     /// Starts a node with `roles` and `env` on top of the cluster's settings, without waiting:
     /// [`Node::readiness`] answers on its observability listener whatever its roles.
     pub fn spawn(&self, roles: &str, env: &[(&str, String)]) -> Node {
+        self.spawn_logging(roles, env, Stdio::inherit())
+    }
+
+    /// [`Cluster::spawn`], with the node's log (its stderr) written to `log`.
+    pub fn spawn_logged(&self, roles: &str, env: &[(&str, String)], log: &Path) -> Node {
+        let file = std::fs::File::create(log).expect("create the node's log file");
+        self.spawn_logging(roles, env, Stdio::from(file))
+    }
+
+    fn spawn_logging(&self, roles: &str, env: &[(&str, String)], log: Stdio) -> Node {
         let port = free_port();
         let metrics = format!("127.0.0.1:{}", free_port());
         let child = self
@@ -179,6 +202,7 @@ impl Cluster {
             .env("RUSTDRIVE_OBSERVABILITY__METRICS_ADDR", &metrics)
             .envs(env.iter().map(|(k, v)| (k, v)))
             .stdout(Stdio::null())
+            .stderr(log)
             .spawn()
             .expect("spawn rustdrive");
         Node {

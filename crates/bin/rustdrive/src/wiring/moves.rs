@@ -204,6 +204,7 @@ mod tests {
     use rustdrive_application::ports::tenant_mover::TenantMover;
 
     use super::*;
+    use crate::wiring::postgres::ExpectedIdentity;
 
     #[test]
     fn the_settings_follow_move_config() {
@@ -293,7 +294,7 @@ mod tests {
     #[tokio::test]
     async fn a_worker_runs_the_mover_with_several_shards_and_a_purge_per_shard() {
         let config = sharded(&["s0"]);
-        let shards = NodeShards::open(&config).unwrap();
+        let shards = NodeShards::open(&config, ExpectedIdentity::Unchecked).unwrap();
         let moves = WorkerMoves::new(&config, &shards).unwrap();
         let none = moves.catalog_runtime(&config, &shards, "w1").unwrap();
         assert!(none.is_none(), "one shard: nothing to move");
@@ -303,7 +304,7 @@ mod tests {
         );
 
         let config = sharded(&["s0", "s1"]);
-        let shards = NodeShards::open(&config).unwrap();
+        let shards = NodeShards::open(&config, ExpectedIdentity::Unchecked).unwrap();
         let moves = WorkerMoves::new(&config, &shards).unwrap();
         let catalog = moves.catalog_runtime(&config, &shards, "w1").unwrap();
         let names: Vec<String> = catalog

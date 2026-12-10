@@ -67,6 +67,7 @@ mod tests {
     use super::*;
     use crate::config::Config;
     use crate::config::ShardConfig;
+    use crate::wiring::postgres::ExpectedIdentity;
 
     fn primary() -> Database {
         Database::connect_lazy(&DbSettings {
@@ -90,7 +91,10 @@ mod tests {
     async fn without_a_replica_url_nothing_changes() {
         let db = attach(primary(), &served(&single())).unwrap();
         assert!(db.replica().is_none());
-        assert!(wal_positions(&NodeShards::open(&single()).unwrap()).is_none());
+        assert!(
+            wal_positions(&NodeShards::open(&single(), ExpectedIdentity::Unchecked).unwrap())
+                .is_none()
+        );
     }
 
     #[tokio::test]
@@ -99,7 +103,10 @@ mod tests {
         config.database.replica_url = Some(SecretString::from("postgres://r:pw@127.0.0.1:1/rd"));
         let db = attach(primary(), &served(&config)).unwrap();
         assert!(db.replica().is_some());
-        assert!(wal_positions(&NodeShards::open(&config).unwrap()).is_some());
+        assert!(
+            wal_positions(&NodeShards::open(&config, ExpectedIdentity::Unchecked).unwrap())
+                .is_some()
+        );
     }
 
     /// In the shard form the served shard's own replica is attached (it was ignored once).
@@ -114,7 +121,10 @@ mod tests {
         config.database.shards.insert("s0".into(), shard);
         let db = super::super::postgres::database(&config).unwrap();
         assert!(db.replica().is_some());
-        assert!(wal_positions(&NodeShards::open(&config).unwrap()).is_some());
+        assert!(
+            wal_positions(&NodeShards::open(&config, ExpectedIdentity::Unchecked).unwrap())
+                .is_some()
+        );
     }
 
     fn shard(replica: bool) -> ShardConfig {
@@ -131,11 +141,17 @@ mod tests {
         let mut config = Config::default();
         config.database.shards.insert("s0".into(), shard(false));
         config.database.shards.insert("s1".into(), shard(false));
-        assert!(wal_positions(&NodeShards::open(&config).unwrap()).is_none());
+        assert!(
+            wal_positions(&NodeShards::open(&config, ExpectedIdentity::Unchecked).unwrap())
+                .is_none()
+        );
         config.database.shards.insert("s0".into(), shard(true));
-        assert!(wal_positions(&NodeShards::open(&config).unwrap()).is_some());
+        assert!(
+            wal_positions(&NodeShards::open(&config, ExpectedIdentity::Unchecked).unwrap())
+                .is_some()
+        );
         config.database.shards.insert("s1".into(), shard(true));
-        let shards = NodeShards::open(&config).unwrap();
+        let shards = NodeShards::open(&config, ExpectedIdentity::Unchecked).unwrap();
         assert!(shards.shards().iter().all(|s| s.db.replica().is_some()));
         assert!(
             wal_positions(&shards).is_some(),

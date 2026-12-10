@@ -22,10 +22,10 @@ use rustdrive_application::usecases::upload::UploadExpiry;
 use rustdrive_application::usecases::dav_locks::LockSweep;
 use rustdrive_application::usecases::s3_multipart::MultipartExpiry;
 use rustdrive_postgres::catalog::CatalogDb;
-use rustdrive_postgres::{Database, DbSettings, PgSingletonLock};
+use rustdrive_postgres::{Database, PgSingletonLock};
 use secrecy::ExposeSecret;
 
-use super::postgres::NodeShards;
+use super::postgres::{NodeShards, ServedShard};
 use crate::admin;
 use crate::config::{Config, JobsConfig, ShardConnection};
 use crate::worker::LoopSettings;
@@ -201,29 +201,25 @@ fn opened(shard: &ShardConnection) -> u32 {
 /// lock a node leads keeps one of its connections, so leading never takes a job slot's or a
 /// request's connection, and job slots never delay a takeover. The locks live in the shard's
 /// database, so each shard elects its own holders under the same names (phase 8, T11).
-/// Refuses a pool too small to lead the `registered` singletons of the registry at once plus
-/// [`LOCK_HEADROOM`]: a starved lock shows only as tick warnings. Returns the pool too, for
-/// its metrics.
+/// Refuses a pool too small to lead the `registered` singletons of the registry at once plus [`LOCK_HEADROOM`]: a starved
+/// lock shows only as tick warnings. Returns the pool too, for its metrics. The pool checks the
+/// shard's identity like its request pool (T13): no lock is taken in another shard's database.
 pub fn singleton_lock(
     config: &Config,
-    shard: &ShardConnection,
+    shard: &ServedShard,
     registered: usize,
 ) -> anyhow::Result<(Arc<dyn SingletonLock>, Database)> {
-    let size = shard.lock_connections;
+    let size = shard.conn.lock_connections;
     let needed = registered + LOCK_HEADROOM;
     if usize::try_from(size).is_ok_and(|size| size < needed) {
-        let key = shard_key(config, shard, "lock_connections");
+        let key = shard_key(config, &shard.conn, "lock_connections");
         anyhow::bail!(
             "{key} = {size} is below the {registered} registered singletons plus \
              {LOCK_HEADROOM} (departed purge, audit writer, one spare); set it to at least \
              {needed}"
         );
     }
-    let pool = Database::connect_lazy(&DbSettings {
-        url: shard.url.expose_secret().to_owned(),
-        max_connections: size,
-    })?
-    .labelled(shard.id.clone());
+    let pool = shard.connect(shard.conn.url.expose_secret(), size)?;
     let lock = Arc::new(PgSingletonLock::with_pool(pool.pool().clone()));
     Ok((lock, pool))
 }
@@ -258,6 +254,7 @@ fn worker_id() -> String {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::wiring::postgres::{ExpectedIdentity, NodeShards};
     use rustdrive_application::usecases::virus_scan::QuarantineSweep;
 
     /// A worker's config: the worker role needs the `blob.*` settings (upload expiry cleans
@@ -390,14 +387,12 @@ mod tests {
         }
     }
 
-    /// Each shard of `config`, by ID.
-    fn shards(config: &Config) -> Vec<ShardConnection> {
-        config
-            .database
-            .shard_connections()
+    /// Each shard of `config`, by ID, with pools checking `expected`.
+    fn shards(config: &Config, expected: ExpectedIdentity) -> Vec<ServedShard> {
+        NodeShards::open(config, expected)
             .unwrap()
-            .into_values()
-            .collect()
+            .shards()
+            .to_vec()
     }
 
     /// The connection budget counts the catalog pool once per node, whatever the number of
@@ -407,7 +402,7 @@ mod tests {
         use crate::config::ShardConfig;
         let mut config = worker_config();
         config.database.url = Some("postgres://127.0.0.1:1/unused".to_owned().into());
-        let one = NodeShards::open(&config).unwrap();
+        let one = NodeShards::open(&config, ExpectedIdentity::Unchecked).unwrap();
         let db = &config.database;
         // Work, lock, audit writer and mover pools, the `LISTEN` and readiness connections.
         let shard = db.max_connections + db.lock_connections + 2 + 4 + 2;
@@ -423,7 +418,7 @@ mod tests {
             config.database.shards.insert(id.into(), shard);
         }
         config.database.catalog.max_connections = 5;
-        let two = NodeShards::open(&config).unwrap();
+        let two = NodeShards::open(&config, ExpectedIdentity::Unchecked).unwrap();
         assert_eq!(worker_connections(&config, &two), 2 * shard + 5 + 2);
 
         // A worker serving s1 only still opens s0's work pool (routing, the mover), but neither
@@ -463,9 +458,8 @@ mod tests {
         let mut config = worker_config();
         config.database.url = Some("postgres://127.0.0.1:1/unused".to_owned().into());
         config.database.lock_connections = 18;
-        let shard = &shards(&config)[0];
-        // 16 registered + the departed purge, the audit writer and a spare.
-        let err = singleton_lock(&config, shard, 16)
+        let shard = &shards(&config, ExpectedIdentity::Unchecked)[0];
+        let err = singleton_lock(&config, shard, 17)
             .err()
             .unwrap()
             .to_string();
@@ -490,14 +484,19 @@ mod tests {
             };
             config.database.shards.insert(id.into(), shard);
         }
-        let [s0, s1] = <[ShardConnection; 2]>::try_from(shards(&config)).unwrap();
-        let err = singleton_lock(&config, &s0, 3).err().unwrap().to_string();
+        let expected = ExpectedIdentity::Claimed(Some(uuid::Uuid::from_u128(7)));
+        let [s0, s1] = <[ServedShard; 2]>::try_from(shards(&config, expected)).unwrap();
+        let err = singleton_lock(&config, &s0, 4).err().unwrap().to_string();
         assert!(
             err.contains("database.shards.s0.lock_connections = 5"),
             "{err}"
         );
-        singleton_lock(&config, &s0, 2).unwrap();
-        singleton_lock(&config, &s1, 4).unwrap();
+        singleton_lock(&config, &s0, 3).unwrap();
+        let (_, pool) = singleton_lock(&config, &s1, 4).unwrap();
+        // The lock pool checks the shard's identity like its request pool (T13).
+        assert_eq!(pool.shard().as_str(), "s1");
+        assert_eq!(pool.expected_identity(), expected.of(s1.id()).as_ref());
+        assert!(pool.expected_identity().is_some());
     }
 
     /// Phase 8 (W2-RESIDENCY): the residency sweep (`postgres/tests/residency_sweep.rs`) runs

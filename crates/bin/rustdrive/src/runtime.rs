@@ -118,12 +118,18 @@ async fn open_shards(
     if roles.iter().all(|role| role == Role::Hooks) {
         return Ok(None);
     }
-    let shards = NodeShards::open(config)?;
-    if !migrate_on_start {
-        // Migrating on start migrates the catalog with the shards (`migrate_all`).
-        wiring::catalog::check(shards.catalog_db()).await?;
+    let catalog = wiring::postgres::catalog(config)?;
+    if migrate_on_start {
+        wiring::postgres::migrate_on_start(config).await?;
+    } else {
+        wiring::catalog::check(&catalog).await?;
     }
-    shards.check_schema(config, migrate_on_start).await?;
+    // The installation ID is read from a migrated catalog; every shard pool checks it (T13).
+    let expected = wiring::postgres::expected_identity(config, &catalog).await;
+    let shards = NodeShards::over(config, catalog, expected)?;
+    if !migrate_on_start {
+        shards.check_schema().await?;
+    }
     shards.export_pool_metrics();
     Ok(Some(shards))
 }
@@ -481,10 +487,10 @@ fn shard_runtime(
     let purge = moves.departed_purge(shard.id());
     // The departed purge and the audit writer are in the lock pool's headroom.
     let registered = runner.registry().singletons().len();
-    let (lock, pool) = wiring::jobs::singleton_lock(config, &shard.conn, registered)?;
+    let (lock, pool) = wiring::jobs::singleton_lock(config, shard, registered)?;
     let kms = wiring::kms::kms(config);
     let writer = wiring::audit::WriterTask {
-        writer: wiring::audit::audit_writer(config, &shard.conn, lock.clone(), kms)
+        writer: wiring::audit::audit_writer(config, shard, lock.clone(), kms)
             .with_context(|| format!("audit chain writer of shard {}", shard.id()))?,
         interval: Duration::from_millis(config.jobs.poll_interval_ms),
     };
