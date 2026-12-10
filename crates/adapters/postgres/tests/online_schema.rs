@@ -401,7 +401,9 @@ async fn the_catalog_accepts_every_online_step_and_refuses_unknown_ones() {
             .execute(sqlx::AssertSqlSafe(sql))
             .await
             .unwrap_err();
-        let code = err.as_database_error().and_then(sqlx::error::DatabaseError::code);
+        let code = err
+            .as_database_error()
+            .and_then(sqlx::error::DatabaseError::code);
         assert_eq!(code.as_deref(), CHECK_VIOLATION, "{change}");
     }
     let online_columns = format!(
