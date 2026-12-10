@@ -237,6 +237,12 @@ impl Database {
     /// that the database claims `expected` (`rustdrive admin shard add`), and one that does not
     /// (another shard's database, or one that claimed nothing) is closed. Transactions then
     /// fail with `shard_unavailable` and [`HealthProbe::check`] names both identities.
+    ///
+    /// Only [`HealthProbe::check`] clears a recorded mismatch once the operator fixed the URL
+    /// or the identity, so the runtime must register every shard's `Database` as a readiness
+    /// probe (W2-RUNTIME); a shard that is never probed stays refused. A replica attached with
+    /// [`Database::with_replica`] is not checked: it replays this database, and a tenant read
+    /// there still passes the gate against residency rows replayed from this primary.
     pub fn connect_shard_lazy(
         settings: &DbSettings,
         expected: ShardIdentity,
