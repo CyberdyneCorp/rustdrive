@@ -38,8 +38,8 @@ The checks run in this order, and the first failing one answers:
 | --- | --- |
 | **429** `rate_limited` | The client opened too many unknown or gone tokens (`links.failed_opens_per_minute`), or too many wrong passwords were sent for this link, by this client (`links.password_attempts_per_minute`) or by all clients together (`links.link_password_attempts_per_minute`). `Retry-After` says when to try again |
 | **503** `unavailable` | Too many password checks are running in the process (`links.max_concurrent_password_checks`); `Retry-After: 1` |
-| **404** `not_found` | No link has this token, or the path segment is not a 43-character base64url token |
-| **410** `link_gone` | The link is revoked, expired or out of downloads |
+| **404** `not_found` | No link has this token, or the path segment is not a 43-character base64url token. On a sharded installation also a revoked link (see below) |
+| **410** `link_gone` | The link is revoked (single-database installations), expired or out of downloads |
 | **401** `password_required` | The link has a password and the `Rustdrive-Link-Password` header is missing or wrong. No `WWW-Authenticate` challenge is sent |
 | **410** `link_gone` | The linked node is in the trash, or the link's creator no longer holds `manage` on it |
 | **503** `unavailable` | The creator check could not be answered (Pyloros down or over its limits); never an allow |
@@ -62,6 +62,8 @@ No error answer contains node data.
 ## Managing links
 
 `GET /v1/files/{fileId}/links` lists the node's links with `role`, `expiresAt`, `hasPassword`, `maxDownloads`, `downloads`, `createdBy`, `createdAt` and `revokedAt`. `DELETE /v1/links/{linkId}` revokes a link (**204**) and writes an audited `link.revoked` event; the next use of its token answers **410** on every node, since every open reads the link's row. Revoking a revoked link changes nothing.
+
+**Sharded installations.** Every node finds a token's shard in the catalog's routing keys: creating a link reserves its token hash there before the link is stored, and revoking releases it. A revoked token is therefore unknown to the catalog and answers the **404** of a token never issued, byte for byte, after the same failed-open limit and padding ([sharding](../ops/sharding/README.md)).
 
 Links never touch the ReBAC graph and grant no access through it: a link holder is anonymous, and `GET /v1/files/...` answers them **401**.
 

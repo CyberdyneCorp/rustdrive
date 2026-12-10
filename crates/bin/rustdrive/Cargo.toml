@@ -79,6 +79,8 @@ rustdrive-application = { workspace = true, features = ["fakes"] }
 rustdrive-client.workspace = true
 serde_json.workspace = true
 sha2.workspace = true
+# The routing-keys test (tests/routing_keys.rs) seeds the catalog and shard databases.
+sqlx.workspace = true
 tempfile.workspace = true
 tokio = { workspace = true, features = ["full"] }
 tower.workspace = true
