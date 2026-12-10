@@ -15,6 +15,12 @@ name: Online tenant move
 # - an interrupted table sync leaves a pg_<suboid>_sync_ slot on the publisher;
 # - what origin progress says about a pg_logical_emit_message marker;
 # - a stalled subscriber's slot past max_slot_wal_keep_size is lost.
+# crates/adapters/postgres/tests/logical_move.rs (tasks 2.1-2.4, decisions L2-L5, L8, L10-L13)
+# runs PgTenantReplicator on migrated shard databases there: an online sync of one tenant with
+# writes during the sync, nothing of the other tenants, events moved_in, markers applied only
+# after every earlier change, teardown from either side with the other server stopped, a start
+# interrupted before the source records the subscription (no table-sync slot), a source
+# teardown without the right to drop slots, and the prerequisites probe naming each missing item.
 # Every test runs by name through scripts/run_named_tests.sh with --require, so a missing
 # variable fails the step instead of letting the tests skip.
 
@@ -23,6 +29,9 @@ on:
     paths: &paths
       - crates/adapters/postgres/src/moves/**
       - crates/adapters/postgres/tests/logical_facts.rs
+      - crates/adapters/postgres/tests/logical_move.rs
+      - crates/adapters/postgres/tests/moves_support/**
+      - migrations/**
       - scripts/pg_logical_pair.sh
       - scripts/run_named_tests.sh
       - .github/workflows/online-move.yml
@@ -69,6 +78,20 @@ jobs:
             an_interrupted_table_sync_leaves_its_sync_slot_on_the_publisher \
             origin_progress_reaches_a_marker_only_with_a_published_change_in_its_transaction \
             a_stalled_subscribers_slot_past_max_slot_wal_keep_size_is_lost
+      - name: Logical replication adapter (tasks 2.1-2.4)
+        run: |
+          scripts/run_named_tests.sh \
+            --require RUSTDRIVE_LOGICAL_PUBLISHER_URL \
+            --require RUSTDRIVE_LOGICAL_SUBSCRIBER_URL \
+            --require RUSTDRIVE_LOGICAL_PUBLISHER_CONNINFO \
+            --require RUSTDRIVE_LOGICAL_PUBLISHER_CTL \
+            --require RUSTDRIVE_LOGICAL_SUBSCRIBER_CTL \
+            rustdrive-postgres logical_move \
+            an_online_sync_streams_only_the_tenant_and_markers_follow_its_changes \
+            teardown_from_either_side_with_the_other_stopped_leaves_nothing \
+            a_start_interrupted_before_the_source_records_the_subscription_leaves_no_sync_slot \
+            a_source_teardown_without_the_replication_privilege_names_the_failure \
+            the_probe_names_each_missing_prerequisite
       - name: Server logs
         if: failure()
         run: |
