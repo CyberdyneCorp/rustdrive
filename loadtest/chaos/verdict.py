@@ -29,7 +29,8 @@
 - `shard-down` (phase 8, shard_down.sh): while shard s1 is down from `--down-at` until it is
   ready again at `--up-at` (Unix seconds), the s0 tenants' mixed load stays within the 0.1% error
   budget; the s1 organization's probe (probe.py) gets 503 `shard_unavailable` within 3 s of the
-  shard going down, and nothing but 503 `shard_unavailable` or `unavailable` until it is back
+  shard going down (from the sending of the first probe that did not succeed: the kubectl
+  calls that stop the shard take a moment), and nothing but 503 `shard_unavailable` or `unavailable` until it is back
   (never a denial, a 404 or a 500: authorization does not fail open); and its first success
   comes within 30 s of the shard being ready, with the last probe answer a success.
 - `move` (phase 8, move_under_load.sh): `rustdrive admin tenant move` exited 0 and its
@@ -120,9 +121,17 @@ def unavailable(row: dict) -> bool:
     return row["status"] == 503 and row.get("code") in SHARD_DOWN_CODES
 
 
+def stopped_at(rows: list[dict], down_at: float) -> float:
+    """When the shard stopped serving: the sending of the first probe after `down_at` that did
+    not succeed (the kubectl calls that stop it take a moment), else `down_at`."""
+    failing = (row["sent"] for row in rows if row["sent"] >= down_at and row["status"] != 200)
+    return next(failing, down_at)
+
+
 def shard_down(k6: dict | None, rows: list[dict], down_at: float, up_at: float, limit: float) -> dict:
     s0 = budget(k6, NO_LEDGER, limit)
-    detected = first_at(rows, down_at, lambda row: unavailable(row) and row.get("code") == "shard_unavailable")
+    stopped = stopped_at(rows, down_at)
+    detected = first_at(rows, stopped, lambda row: unavailable(row) and row.get("code") == "shard_unavailable")
     recovered = first_at(rows, up_at, lambda row: row["status"] == 200)
     # Sent once the shard was down, answered before it was back: a 200 may come before the
     # nodes notice; anything else must be a retryable 503.
@@ -140,6 +149,7 @@ def shard_down(k6: dict | None, rows: list[dict], down_at: float, up_at: float, 
     return {
         "s0": s0,
         "probes": len(rows),
+        "stopped_after_s": round(stopped - down_at, 3),
         "detected_s": detected,
         "detect_limit_s": SHARD_DOWN_DETECT_S,
         "recovered_s": recovered,

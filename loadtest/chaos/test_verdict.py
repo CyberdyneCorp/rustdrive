@@ -116,15 +116,22 @@ class ShardDownTest(unittest.TestCase):
     def test_a_shard_noticed_in_time_and_recovered_in_time_passes(self):
         result = self.verdict(self.rows())
         self.assertTrue(result["ok"], result["checks"])
-        self.assertEqual((result["detected_s"], result["recovered_s"]), (2.1, 12.1))
+        # Counted from the first probe that failed (sent at 102), not from the kubectl call.
+        self.assertEqual((result["stopped_after_s"], result["detected_s"], result["recovered_s"]), (2.0, 0.1, 12.1))
 
     def test_noticing_the_shard_later_than_3_s_fails(self):
         def late(rows):
-            rows[4] = probe(104, 503, "shard_unavailable")
+            rows[4] = probe(102, 503, "shard_unavailable", took=3.02)
 
         result = self.verdict(self.rows(late))
         self.assertFalse(result["checks"]["detected"])
-        self.assertEqual(result["detected_s"], 4.1)
+        self.assertEqual(result["detected_s"], 3.02)
+
+    def test_without_a_failing_probe_the_kubectl_call_is_the_start(self):
+        rows = [probe(99, 200), probe(101, 200), probe(250, 200)]
+        result = self.verdict(rows)
+        self.assertEqual((result["stopped_after_s"], result["detected_s"]), (0.0, None))
+        self.assertFalse(result["checks"]["detected"])
 
     def test_a_denial_or_an_error_while_down_fails(self):
         # Authorization never fails open: a down shard is a 503, never a 404, 403 or 500.
