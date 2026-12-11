@@ -200,7 +200,7 @@ fn create_sql(name: &str, conninfo: &str, failover: bool) -> String {
     format!(
         "CREATE SUBSCRIPTION {name} CONNECTION {conninfo} PUBLICATION {name} WITH (\
          copy_data = true, binary = true, streaming = parallel, origin = none, \
-         disable_on_error = true, synchronous_commit = off, enabled = false{failover})",
+         disable_on_error = true, synchronous_commit = local, enabled = false{failover})",
         name = ident(name),
         conninfo = literal(conninfo),
     )
@@ -294,7 +294,7 @@ mod tests {
             "CREATE SUBSCRIPTION \"rd_move_0\" CONNECTION E'host=h user=r password=''p''' \
              PUBLICATION \"rd_move_0\" WITH (copy_data = true, binary = true, \
              streaming = parallel, origin = none, disable_on_error = true, \
-             synchronous_commit = off, enabled = false)"
+             synchronous_commit = local, enabled = false)"
         );
         assert!(create_sql("rd_move_0", "x", true).ends_with(", failover = true)"));
     }

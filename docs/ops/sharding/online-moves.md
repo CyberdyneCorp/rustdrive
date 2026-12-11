@@ -161,10 +161,13 @@ destination already holds a row of the tenant in any published table.
 ```sql
 CREATE SUBSCRIPTION rd_move_<id> CONNECTION '<source replication_url>' PUBLICATION rd_move_<id>
 WITH (copy_data = true, binary = true, streaming = parallel, origin = none,
-      disable_on_error = true, synchronous_commit = off, enabled = false);
+      disable_on_error = true, synchronous_commit = local, enabled = false);
 ```
 
-`failover = true` is added where the sources' standbys synchronize slots (PostgreSQL 17 or
+`synchronous_commit = local` makes each table-sync state change durable on the destination
+before its slot on the source is created or dropped, so a destination crash cannot leave a
+table waiting for a slot that is gone (one local WAL flush per applied transaction; the source
+never waits). `failover = true` is added where the sources' standbys synchronize slots (PostgreSQL 17 or
 later). The subscription is created disabled (its main slot exists at once) and enabled only
 after the source has recorded its OID, then, in one transaction, the destination; so no
 table-sync slot can exist that the source's teardown could not name. `start` is idempotent: a
