@@ -592,6 +592,15 @@ jobs:
             kubectl -n "$CHAOS_NAMESPACE" logs "$pod" --all-containers --tail=300 \
               > "$CHAOS_OUT/cluster/${pod#pod/}.log" 2>&1 || true
           done
+          # The shard servers' errors over the whole run (table sync and apply errors abort a
+          # move), the crashed container's previous run included.
+          for pod in postgres-0 postgres-s1-0; do
+            for run in --previous ""; do
+              # shellcheck disable=SC2086 # an empty run adds no argument
+              kubectl -n "$CHAOS_NAMESPACE" logs "$pod" -c postgres $run 2> /dev/null |
+                grep -E 'ERROR|FATAL|PANIC' | grep -v 'could not drop replication slot' || true
+            done > "$CHAOS_OUT/cluster/$pod.errors.log"
+          done
       - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
         if: always()
         with:
