@@ -14,8 +14,8 @@ second upload of the same name would be a 409); retried attempts are counted apa
 organization's writes, phase 8) is retried too, every FENCE_PAUSE_S for up to FENCE_WAIT_S,
 without using up the attempts: it is counted as retried and as `fenced`, with the times of the
 first and last fenced answer, the fence as the client saw it, and `fenced_window_max`, the
-longest time from one upload's first fenced answer to the answer that ended its fenced retries
-(phase 9's per-fence bound). `verify` downloads every ledger entry and compares its
+longest time from one upload's first fenced answer to its first answer that was not fenced
+(phase 9's per-fence bound; transient retries after the fence do not count). `verify` downloads every ledger entry and compares its
 SHA-256: an acknowledged upload that is gone or different is a lost upload.
 """
 
@@ -102,8 +102,8 @@ def fenced(answer: Response) -> bool:
 @dataclass
 class Upload:
     """The answers of one upload's attempts, the last attempt's name, when each fenced answer
-    arrived, and when the answer that ended the fenced retries arrived (None when the upload
-    was never fenced or gave up fenced)."""
+    arrived, and when the first answer after them that was not fenced arrived (None when the
+    upload was never fenced or gave up fenced)."""
 
     answers: list[Response]
     name: str
@@ -123,6 +123,7 @@ def upload_one(api: Api, folder: str, base: str, body: bytes, sleep=time.sleep, 
 
     answers: list[Response] = []
     failures = 0
+    ended = None
     while True:
         answers.append(attempt())
         if fenced(answers[-1]):
@@ -131,13 +132,16 @@ def upload_one(api: Api, folder: str, base: str, body: bytes, sleep=time.sleep, 
                 break
             sleep(FENCE_PAUSE_S)
             continue
+        if fenced_at and ended is None:
+            ended = clock()
         if not answers[-1].transient:
             break
         failures += 1
         if failures >= UPLOAD_ATTEMPTS:
             break
         sleep(RETRY_PAUSE_S * failures)
-    ended = clock() if fenced_at and not fenced(answers[-1]) else None
+    if fenced(answers[-1]):
+        ended = None
     return Upload(answers, names[-1], fenced_at, ended)
 
 

@@ -97,6 +97,12 @@ class LedgerTest(unittest.TestCase):
         stats.record(*self.fenced_upload([20.0], 20.5))
         self.assertEqual((stats.acknowledged, stats.fenced, stats.fenced_window_max), (2, 4, 2.25))
 
+    def test_retries_after_the_fence_do_not_lengthen_the_window(self):
+        times = iter([10.0, 11.0, 99.0])
+        self.state.fail = [(503, "tenant_moving"), 503]
+        upload = ledger.upload_one(self.api, "folder", "base", b"x", no_sleep, lambda: next(times))
+        self.assertEqual((upload.answers[-1].status, upload.fence_ended_at), (201, 11.0))
+
     def test_an_upload_never_fenced_has_no_window(self):
         upload = ledger.upload_one(self.api, "folder", "base", b"x", no_sleep, lambda: 1 / 0)
         self.assertIsNone(upload.fence_ended_at)
