@@ -101,7 +101,6 @@ kill_holder() {
 # it in, until none is left, the move rests or CHAOS_KILL_WAIT_SECONDS (2400) ran out.
 kill_in_each_step() {
   local kind n step owner waiting
-  start_stepper "$MOVE_ID" "$targets" "$kill_wait"
   while next_hit $((kill_wait + 60)); do
     IFS='|' read -r kind n step owner waiting <<< "$STEP_LINE"
     [ "$kind" = HIT ] || break
@@ -126,8 +125,11 @@ main() {
   touch "$out/kills.jsonl"
   chaos_until "${CHAOS_RECOVERY_SECONDS:-300}" chaos_cluster_recovered || chaos_fail "the release is not ready"
   prepare_org "$org" s0
-  start_move "$org" s1 "$out"
-  await_rest "$MOVE_ID" "${CHAOS_MOVE_TIMEOUT:-3600}" "$out/steps.tsv" &
+  # The stepper starts first, so it sees the move's first step; the move and the watcher must not
+  # hold its sessions' file descriptors (online.sh stop_stepper).
+  start_stepper "$org" "$targets" "$kill_wait"
+  start_move "$org" s1 "$out" 7>&- 8>&-
+  await_rest "$MOVE_ID" "${CHAOS_MOVE_TIMEOUT:-3600}" "$out/steps.tsv" 7>&- 8>&- &
   local watcher=$!
   kill_in_each_step
   wait "$watcher" || chaos_log "the move did not rest"

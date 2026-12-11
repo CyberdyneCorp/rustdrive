@@ -234,7 +234,7 @@ catalog_session() {
     -d "$CHAOS_CATALOG_DB"
 }
 
-# stepper_sql ID STEPS SECONDS: the stepper's statement (STEPS: quoted SQL literals, comma-separated).
+# stepper_sql ORG STEPS SECONDS: the stepper's statement (STEPS: quoted SQL literals, comma-separated).
 stepper_sql() {
   cat << SQL
 SET lock_timeout = 0;
@@ -249,11 +249,22 @@ DECLARE
   held timestamptz;
   live boolean;
   waiting text;
+  mid uuid;
 BEGIN
+  LOOP
+    SELECT m.id INTO mid FROM tenant_moves m JOIN tenant_placements p USING (tenant_id)
+      WHERE p.org_id = '$1' AND m.finished_at IS NULL ORDER BY m.started_at DESC LIMIT 1;
+    EXIT WHEN mid IS NOT NULL OR clock_timestamp() > deadline;
+    PERFORM pg_sleep(0.005);
+  END LOOP;
+  IF mid IS NULL THEN
+    RAISE NOTICE 'END|no move';
+    RETURN;
+  END IF;
   LOOP
     LOOP
       SELECT step, lease_owner IS NOT NULL AND lease_until > clock_timestamp() INTO s, live
-        FROM tenant_moves WHERE id = '$1';
+        FROM tenant_moves WHERE id = mid;
       EXIT WHEN live OR s IN ('cleanup_pending', 'done', 'aborted') OR cardinality(remaining) = 0
         OR clock_timestamp() > deadline;
       PERFORM pg_sleep(0.005);
@@ -264,7 +275,7 @@ BEGIN
       RETURN;
     END IF;
     SELECT step, coalesce(lease_owner, ''), lease_until INTO s, owner, until
-      FROM tenant_moves WHERE id = '$1' FOR UPDATE;
+      FROM tenant_moves WHERE id = mid FOR UPDATE;
     held := clock_timestamp();
     LOOP
       PERFORM pg_stat_clear_snapshot();
@@ -294,11 +305,12 @@ END
 SQL
 }
 
-# start_stepper ID STEPS SECONDS: starts the stepper for move ID, with STEPS (space-separated) to
-# kill in within SECONDS.
+# start_stepper ORG STEPS SECONDS: starts the stepper for ORG's next unfinished move (start it
+# before the move, so the move's first step is seen too), with STEPS (space-separated) to kill in
+# within SECONDS.
 start_stepper() {
   local steps n
-  valid_uuid "$1"
+  [[ $1 =~ ^[A-Za-z0-9._-]+$ ]] || chaos_fail "unexpected organization: '$1'"
   [[ $3 =~ ^[0-9]+$ ]] || chaos_fail "unexpected stepper time: '$3'"
   # shellcheck disable=SC2086 # one quoted SQL literal per step
   steps=$(printf "'%s'," $2)
@@ -313,7 +325,7 @@ start_stepper() {
   exec 8> "$CHAOS_WORK/gate.fifo"
   echo "SELECT count(pg_advisory_lock($STEP_GATE_KEY + n)) FROM generate_series(1, $n) n;" >&8
   chaos_until 60 test -s "$CHAOS_WORK/gate.out" || chaos_fail "the stepper's gates are not locked"
-  catalog_session < "$CHAOS_WORK/stepper.fifo" > "$STEP_OUT" 2>&1 &
+  catalog_session < "$CHAOS_WORK/stepper.fifo" > "$STEP_OUT" 2>&1 8>&- &
   STEP_PID=$!
   exec 7> "$CHAOS_WORK/stepper.fifo"
   stepper_sql "$1" "${steps%,}" "$3" >&7
@@ -343,11 +355,11 @@ open_gate() {
 
 # stop_stepper: ends both sessions (the gates open as the gate session ends, and the stepper's
 # transaction rolls back as its session ends) and appends what the stepper printed to STEP_LOG.
+# Both ends are closed before either session is waited for.
 stop_stepper() {
-  exec 8>&-
-  wait "$STEP_GATE_PID" 2> /dev/null || true
-  exec 7>&-
+  exec 7>&- 8>&-
   wait "$STEP_PID" 2> /dev/null || true
+  wait "$STEP_GATE_PID" 2> /dev/null || true
   cat "$STEP_OUT" >> "${STEP_LOG:-/dev/null}"
 }
 
