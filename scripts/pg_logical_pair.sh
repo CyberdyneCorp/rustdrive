@@ -8,6 +8,7 @@
 #   scripts/pg_logical_pair.sh publisher stop     stop the publisher, keeping its data (the tests' control hook)
 #   scripts/pg_logical_pair.sh publisher start    start it again and wait until it accepts connections
 #   scripts/pg_logical_pair.sh subscriber stop|start   the same for the subscriber
+#   scripts/pg_logical_pair.sh publisher|subscriber crash   an immediate shutdown (crash recovery at the next start)
 #   scripts/pg_logical_pair.sh env [--export]     print the tests' variables, as KEY=VALUE lines for
 #                                                 $GITHUB_ENV or, with --export, as shell export lines
 #
@@ -140,11 +141,15 @@ server() { # publisher|subscriber stop|start
     stop)
       if [ "$MODE" = docker ]; then docker stop "$container" >/dev/null
       else "$(bin pg_ctl)" -D "$(native_dir "$name")" -m fast -w stop >/dev/null; fi ;;
+    crash)
+      # An immediate shutdown: no checkpoint, crash recovery at the next start.
+      if [ "$MODE" = docker ]; then docker kill --signal QUIT "$container" >/dev/null && docker wait "$container" >/dev/null
+      else "$(bin pg_ctl)" -D "$(native_dir "$name")" -m immediate -w stop >/dev/null; fi ;;
     start)
       if [ "$MODE" = docker ]; then docker start "$container" >/dev/null
       else "$(bin pg_ctl)" -D "$(native_dir "$name")" -l "$(native_dir "$name").log" -w start >/dev/null; fi
       wait_ready "$container" "$port" ;;
-    *) echo "usage: $0 $name stop|start" >&2; exit 2 ;;
+    *) echo "usage: $0 $name stop|crash|start" >&2; exit 2 ;;
   esac
 }
 
@@ -178,5 +183,5 @@ case "${1:-}" in
   down) down ;;
   publisher|subscriber) server "$1" "${2:-}" ;;
   env) print_env "${2:-}" ;;
-  *) echo "usage: $0 up|down|publisher|subscriber stop|start|env [--export]" >&2; exit 2 ;;
+  *) echo "usage: $0 up|down|publisher|subscriber stop|crash|start|env [--export]" >&2; exit 2 ;;
 esac

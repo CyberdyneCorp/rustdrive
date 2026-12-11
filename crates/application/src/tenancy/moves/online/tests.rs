@@ -37,7 +37,7 @@ use crate::ports::tenant_replicator::{
     Prerequisite, ReplicatedMove, ReplicationProgress, SourceWal, SyncState, TenantReplicator,
 };
 
-const GIB: u64 = 1024 * 1024 * 1024;
+pub(super) const GIB: u64 = 1024 * 1024 * 1024;
 
 pub(super) fn online_settings() -> MoveSettings {
     let mut s = settings();

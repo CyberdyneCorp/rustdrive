@@ -47,6 +47,10 @@ Every publication, subscription and replication slot an online move creates, inc
 - **WHEN** the destination's database is killed while an online move copies a tenant and the move then aborts
 - **THEN** within one cleanup period neither shard SHALL hold a publication, subscription or slot of the move
 
+#### Scenario: Subscriber restarted during the sync
+- **WHEN** the destination's database crashes while an online move copies a tenant and comes back, and a table copy then stops on a slot left from before the crash
+- **THEN** the move SHALL remove that slot and continue the copy rather than abort, and SHALL abort only when the copy keeps stopping after a bounded number of restarts or the sync outlasts its time limit
+
 #### Scenario: Catalog restored without the move
 - **WHEN** the catalog is restored from a backup that does not know a running online move
 - **THEN** the cleanup task SHALL remove that move's replication objects after an hour, and the tenant SHALL stay writable on its source

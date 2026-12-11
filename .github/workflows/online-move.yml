@@ -20,7 +20,9 @@ name: Online tenant move
 # writes during the sync, nothing of the other tenants, events moved_in, markers applied only
 # after every earlier change, teardown from either side with the other server stopped, a start
 # interrupted before the source records the subscription (no table-sync slot), a source
-# teardown without the right to drop slots, and the prerequisites probe naming each missing item.
+# teardown without the right to drop slots, the prerequisites probe naming each missing item,
+# and a table sync stopped by a stale table-sync slot or a subscriber crash completing once
+# restarted (task 8.4, L10).
 # crates/bin/rustdrive/tests/tenant_move_online.rs then moves a writing tenant online from a
 # shard on the publisher to one on the subscriber with `rustdrive admin tenant move --mode
 # online` (tasks 3.1 and 3.6): every write kept, events keep their numbers, a fence under 2 s,
@@ -124,7 +126,10 @@ jobs:
             teardown_from_either_side_with_the_other_stopped_leaves_nothing \
             a_start_interrupted_before_the_source_records_the_subscription_leaves_no_sync_slot \
             a_source_teardown_without_the_replication_privilege_names_the_failure \
-            the_probe_names_each_missing_prerequisite
+            the_probe_names_each_missing_prerequisite \
+            a_sync_stopped_by_a_stale_table_sync_slot_completes_after_enable \
+            enable_drops_the_stale_table_sync_slot_of_an_unfinished_table_first \
+            a_subscriber_crash_mid_sync_completes_with_bounded_restarts
       - name: Online moves of a writing tenant (tasks 3.1, 3.2, 3.6)
         run: |
           scripts/run_named_tests.sh \

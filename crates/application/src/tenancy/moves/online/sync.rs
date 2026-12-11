@@ -4,7 +4,7 @@
 
 use super::{Replication, unhealthy, unreachable};
 use crate::ports::tenant_moves::{MoveMode, MoveStep, StepChange, TenantMove};
-use crate::ports::tenant_replicator::ReplicatedMove;
+use crate::ports::tenant_replicator::{ReplicatedMove, ReplicationProgress};
 use crate::tenancy::moves::estimate::{self, Plan};
 use crate::tenancy::moves::machine::{Ctx, Outcome, StepError};
 
@@ -90,18 +90,73 @@ pub(super) async fn prepare(ctx: &Ctx<'_>, m: &TenantMove) -> Result<Outcome, St
     }))
 }
 
-/// `syncing`: deferred until every table is `ready`; aborts on any replication failure, or
-/// when a shard stays unreachable past `move.online.max_sync_hours` ([`unreachable`]).
+/// `syncing`: deferred until every table is `ready`. A table sync that a worker error
+/// stopped is restarted up to [`MAX_SYNC_RESTARTS`] times ([`restart_sync`]); any other
+/// replication failure aborts, and so does a shard unreachable past
+/// `move.online.max_sync_hours` ([`unreachable`]).
 pub(super) async fn syncing(ctx: &Ctx<'_>, m: &TenantMove) -> Result<Outcome, StepError> {
-    let progress = match ctx.deps.replicator.progress(&ReplicatedMove::of(m)).await {
+    let rm = ReplicatedMove::of(m);
+    let progress = match ctx.deps.replicator.progress(&rm).await {
         Ok(progress) => progress,
         Err(err) => return unreachable(ctx, m, err),
     };
-    if let Some(reason) = unhealthy(ctx, m, &progress) {
+    // The errors of a stopped sync are the restart's to judge; every other check holds.
+    let stopped = sync_stopped(&progress);
+    let checked = ReplicationProgress {
+        sync_errors: if stopped { 0 } else { progress.sync_errors },
+        ..progress.clone()
+    };
+    if let Some(reason) = unhealthy(ctx, m, &checked) {
         return Ok(Outcome::abort(reason));
+    }
+    if stopped {
+        return restart_sync(ctx, m, &rm, &progress).await;
     }
     if progress.all_ready() {
         return Ok(Outcome::To(StepChange::to(MoveStep::CatchingUp)));
     }
     Ok(Outcome::Defer(ctx.settings.online.recheck))
+}
+
+/// How often `syncing` restarts a stopped table sync before the move aborts (L10). A
+/// subscriber that crashed mid-sync costs one or two restarts (a table-sync worker meets its
+/// own slot left from before the crash and stops); an error that every attempt meets (a row
+/// the destination already holds, a missing privilege) uses them up within a few rechecks.
+pub(super) const MAX_SYNC_RESTARTS: u32 = 5;
+
+/// A worker error stopped the sync: `disable_on_error` disabled the subscription before every
+/// table was `ready`, without an apply error (which aborts). Nothing else disables it while
+/// the move syncs.
+fn sync_stopped(progress: &ReplicationProgress) -> bool {
+    !progress.enabled && !progress.all_ready() && progress.apply_errors == 0
+}
+
+/// Restarts a stopped table sync (L10): the replicator drops the table-sync slots the stopped
+/// workers left on the source and enables the subscription, whose workers copy the unfinished
+/// tables again. The restart and the error count at that moment are recorded, so the errors
+/// retried never count as failures later; past [`MAX_SYNC_RESTARTS`] the move aborts.
+async fn restart_sync(
+    ctx: &Ctx<'_>,
+    m: &TenantMove,
+    rm: &ReplicatedMove,
+    progress: &ReplicationProgress,
+) -> Result<Outcome, StepError> {
+    let mut state = Replication::of(m);
+    if state.sync_restarts >= MAX_SYNC_RESTARTS {
+        return Ok(Outcome::abort(format!(
+            "replication failed: the table sync stopped on an error again after \
+             {MAX_SYNC_RESTARTS} restarts ({} sync errors)",
+            progress.sync_errors
+        )));
+    }
+    if let Err(err) = ctx.deps.replicator.enable(rm).await {
+        return unreachable(ctx, m, err);
+    }
+    state.sync_restarts += 1;
+    state.excused_sync_errors = progress.sync_errors;
+    tracing::warn!(move_id = %m.id, tenant = %m.tenant, sync_errors = progress.sync_errors, restarts = state.sync_restarts, "a table sync of the online move stopped on an error; restarted it");
+    Ok(Outcome::To(StepChange {
+        replication: Some(state.to_value()),
+        ..StepChange::default()
+    }))
 }

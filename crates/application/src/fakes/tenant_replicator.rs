@@ -225,6 +225,16 @@ impl FakeTenantReplicator {
         }
     }
 
+    /// A table-sync worker of `m` failed: `disable_on_error` disabled the subscription and the
+    /// destination counts one more sync error.
+    pub fn stop_sync(&self, m: &ReplicatedMove) {
+        let mut state = self.state();
+        state.reported.sync_errors += 1;
+        if let Some(sub) = state.shard(&m.to).subscriptions.get_mut(&m.name()) {
+            sub.enabled = false;
+        }
+    }
+
     /// The tenant writes on the source: its WAL moves on.
     pub fn write(&self, m: &ReplicatedMove) {
         self.state().shard(&m.from).wal.0 += 0x100;
@@ -478,8 +488,19 @@ impl TenantReplicator for FakeTenantReplicator {
         Ok(())
     }
 
+    /// Enabling a disabled subscription whose tables are not all ready first drops the
+    /// table-sync slots its stopped workers left (the fake does not tell the tables apart).
     async fn enable(&self, m: &ReplicatedMove) -> Result<(), AppError> {
         let mut state = self.enter(ReplicatorOp::Enable)?;
+        let sub = state.subscription(m)?;
+        let unfinished = !sub.enabled && sub.tables.values().any(|s| *s != SyncState::Ready);
+        let prefix = format!("pg_{}_sync_", sub.oid);
+        if unfinished {
+            state
+                .reachable(&m.from)?
+                .slots
+                .retain(|slot| !slot.starts_with(&prefix));
+        }
         state.subscription(m)?.enabled = true;
         Ok(())
     }

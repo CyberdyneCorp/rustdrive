@@ -531,7 +531,10 @@ pub trait TenantReplicator: Send + Sync + fmt::Debug {
     /// subscription to catch up: [`Self::applied_through`] the marker first.
     async fn disable(&self, m: &ReplicatedMove) -> Result<(), AppError>;
 
-    /// Lets the subscription apply changes again (an unfence, L16).
+    /// Lets the subscription apply changes again: after an unfence (L16), or to restart a
+    /// table sync that a worker error stopped (L10). While it is disabled, the table-sync
+    /// slots its unfinished tables left on the source are dropped first, so their workers
+    /// start the copy over instead of failing on them.
     async fn enable(&self, m: &ReplicatedMove) -> Result<(), AppError>;
 
     /// Removes move `id`'s replication state on `shard`, which holds `side` of it (L11):

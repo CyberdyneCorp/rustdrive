@@ -170,7 +170,8 @@ after the source has recorded its OID, then, in one transaction, the destination
 table-sync slot can exist that the source's teardown could not name. `start` is idempotent: a
 resumed `preparing` finds the records, the publication and the subscription the first run made,
 enables the subscription if the destination has not recorded its OID yet, and otherwise leaves
-it as it is (one disabled since, by `disable_on_error` or the mover, stays disabled). The
+it as it is (one disabled since, by `disable_on_error` or the mover, stays disabled; `syncing`
+restarts a sync a worker error stopped, see below). The
 records go into `move_replication` on both shards under
 the shared schema lock, so a running `rustdrive migrate` makes them wait. The connection string
 is passed as a literal on a connection without statement logging; errors name the step and the
@@ -202,7 +203,13 @@ returns the message's position; the row is what makes the transaction reach the 
 (`pg_replication_origin_progress('pg_<oid>', true)`, flushed applies only): once it is reached,
 every earlier change of the tenant is on the destination. A disabled subscription never reaches
 it. `start_tracking` turns on the destination's applied-key log (`move_applied_keys`), read
-back by verification pass 2; `disable` and `enable` stop and resume the apply.
+back by verification pass 2; `disable` and `enable` stop and resume the apply. While the
+subscription is disabled, `enable` first drops on the source the idle table-sync slots of the
+tables still in `init` or `data`: a worker whose table is in `init` fails when its slot already
+exists (what a crash of the destination server mid-sync can leave), and either way such a table
+is copied again from a new slot. `syncing` uses it to restart a table sync that a worker error
+stopped (`disable_on_error`), at most 5 times per move; the errors it retried
+(`tenant_moves.replication.excused_sync_errors`) do not fail later steps.
 
 **Teardown**, per side, idempotent, working with the other shard down:
 
@@ -341,8 +348,11 @@ An online move fences only once the destination trails the source by at most
    destination applies slower than the source writes; a flat, high one usually a busy
    destination or an apply that stopped.
 3. `rustdrive_tenant_move_apply_errors_total{shard,kind}` rising: the subscription hit an error
-   and disabled itself (`disable_on_error`), and the move aborts. The destination server's log
-   names the cause.
+   and disabled itself (`disable_on_error`). An apply error or a conflict aborts the move. A
+   table-sync worker's error while the move syncs (`kind="sync"`, for example a stale
+   table-sync slot after the destination server crashed) is retried: the mover drops the
+   table-sync slots of the unfinished tables on the source and enables the subscription again,
+   up to 5 times per move, then aborts. The destination server's log names the cause.
 4. If the source simply writes faster than the destination applies, wait for a quieter period
    (the move keeps syncing until `move.online.max_sync_hours`), or abort it (`move-abort`) and
    move the tenant fenced (`--mode fenced`) in a maintenance window.
