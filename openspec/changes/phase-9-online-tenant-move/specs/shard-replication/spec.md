@@ -51,6 +51,14 @@ Every publication, subscription and replication slot an online move creates, inc
 - **WHEN** the destination's database crashes while an online move copies a tenant and comes back, and a table copy then stops on a slot left from before the crash
 - **THEN** the move SHALL remove that slot and continue the copy rather than abort, and SHALL abort only when the copy keeps stopping after a bounded number of restarts or the sync outlasts its time limit
 
+#### Scenario: Slot still held by the stopped copy
+- **WHEN** a table copy stopped while the source still holds its slot for the stopped connection
+- **THEN** the move SHALL release that slot before continuing, SHALL NOT count the attempt toward its restart limit, and SHALL never remove a slot that belongs to another move
+
+#### Scenario: Copied table whose slot is gone
+- **WHEN** a table's copy finished but its slot on the source is gone for several consecutive checks, so the copy can never finish
+- **THEN** the move SHALL abort naming the table rather than wait until the sync outlasts its time limit
+
 #### Scenario: Catalog restored without the move
 - **WHEN** the catalog is restored from a backup that does not know a running online move
 - **THEN** the cleanup task SHALL remove that move's replication objects after an hour, and the tenant SHALL stay writable on its source

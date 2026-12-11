@@ -113,18 +113,24 @@ The fence covers: the exclusive gate lock (it waits for in-flight transactions o
 
 The next upload into the same folder waited on the folder's row lock behind it. With 3 upload clients the gate was never free for one 500 ms wait, so 8 to 20 attempts in a row failed.
 
-We bound the holders rather than the wait: **no transaction holds the gate across blob-store work.** A simple upload now runs like a resumable or file-request upload:
+We bound the holders rather than the wait: **no transaction holds the gate across staging or copying a blob.** A simple upload now runs like a resumable or file-request upload:
 
 1. A short transaction checks the target and looks up the content's locator, so a refused upload stores nothing.
 2. With no transaction open, the content is encrypted, staged and copied to the upload's own blob key (`t/{tenant}/u{token}`, as resumable uploads name theirs), unless a blob of the tenant already holds it.
-3. A second short transaction checks the target again, inserts the blob (or takes the one a concurrent upload of the same content inserted), keeps the object under the object-key lock (one HEAD) and records the version.
+3. A second short transaction checks the target again, inserts the blob (or takes the one a concurrent upload of the same content inserted), keeps the object under the object-key lock (one HEAD) and records the version. That HEAD is the only blob-store call under the gate; if a sweep deleted the copy meanwhile (rare), the copy is made again from staging there.
 
 A copy the commit did not use is deleted after it. One left by a crash is an orphan that blob reconcile deletes after the grace period. If the content's blob was collected, or the folder became confidential between the two transactions, the content is staged again once. Older blobs keep their keyed object names. The regression tests take the fence's lock during every blob-store write of an upload against PostgreSQL (`tenant_uow.rs`) and check that no fake transaction is open then (`upload/tests/failures.rs`).
 
 Rejected:
 - **A longer `lock_timeout` or more waits.** These lengthen every fenced write's wait and would not bound a holder; the fence SLO and `max_fence_seconds` stay as they are.
 - **Letting the fence queue ahead of new gate takers.** It already does.
-- **Bounding purge and batch transactions.** The samples found none of them holding the gate (the purge removes one trashed item per transaction).
+
+**Known long holders, not bounded yet.** Some gated transactions grow with the data they delete, and nothing bounds them:
+- `empty_trash` removes every trash root of a drive in one transaction;
+- `delete_node` removes a subtree of any size in one transaction;
+- the trash purge (`TrashPurge::purge_one`) removes one expired trash root per transaction, with its whole subtree.
+
+A purge batch of about 4 s was seen once on kind. In the sampled runs no purge, batch job, webhook, audit or copy transaction held the gate for 500 ms; the mixed load trashes and purges small trees. A large delete during a fence costs that fence attempt (the move unfences and retries; after `max_fence_attempts` it aborts, and the tenant stays writable on its source). Bounding them is not a local change. `empty_trash` and `delete_node` are one audited event and one atomic change in the API contract. Splitting the purge of a subtree into batches lets a restore between batches bring back a partial tree. Task 8.5 bounds them, with an audited outcome per committed part and a test that a fence gets the gate while a large trash is purged.
 
 `online_move_under_load.sh` keeps `lock_failures_within_budget` (at most 2 lock failures), so a new long holder fails the nightly.
 
@@ -163,16 +169,21 @@ Transient table-sync errors (task 8.4, found by the subscriber-kill chaos scenar
 
 Decisions:
 
-1. **Make the state changes durable.** The subscription uses `synchronous_commit = local`, so each state change reaches the destination's disk before its slot is created or dropped. The second case cannot happen, and in the first a restarted worker finds `data` and drops its old slot itself. The cost is a local WAL flush per applied transaction on the destination, which group commit absorbs; the source never waits.
-2. **Restart a stopped table sync.** In `syncing`, a subscription disabled before every table is `ready`, with no apply error, is a table sync that a worker error stopped. The mover restarts it rather than aborting. `enable` first drops, on the source, the idle table-sync slots of the tables still in `init` or `data`. Their copy starts over with a new slot and snapshot either way; the slots of tables past the copy are kept, and their workers resume from them. `enable` then enables the subscription.
-3. **Excuse only the retried errors.** The move records each restart, and the sync error count at that moment, in `tenant_moves.replication` (`sync_restarts`, `excused_sync_errors`). The retried errors never fail a later step (pass 2 included), and any error beyond them still aborts.
-4. **Bound the restarts.** A persistent error (a row the destination already holds, a missing privilege) stops every attempt. After 5 restarts (`MAX_SYNC_RESTARTS`, a constant: a crash costs one or two) the move aborts, as it does past `move.online.max_sync_hours`. The other checks of `syncing` (a lost slot, retained WAL, the time limit) apply before a restart.
+1. **Make the state changes durable.** The subscription uses `synchronous_commit = local`, so each state change reaches the destination's disk before the worker's next step. In the first case a restarted worker then finds `data` and drops its old slot itself. This makes the second case rare, not impossible: PostgreSQL's table-sync worker writes `syncdone`, drops its slot on the source, and only then commits locally, so a subscriber crash between the drop and the commit still leaves the table in `finishedcopy` without a slot. The cost is a local WAL flush per applied transaction on the destination, which group commit absorbs; the source never waits.
+2. **Detect a copied table without its slot.** `progress` reports, for each table, whether its table-sync slot exists on the source and whether a walsender holds it. In `syncing`, while the subscription is enabled, a table in `finishedcopy` whose slot is missing is recorded (`slotless_since` in `tenant_moves.replication`). A worker that finishes normally shows this for a few milliseconds between its drop and its commit, so the move aborts only when it lasts 3 rechecks (`SLOTLESS_RECHECKS`), naming the tables. It does not wait silently until `max_sync_hours`. Restarting that table's copy instead is not possible without editing PostgreSQL's catalog; aborting before the fence is always safe.
+3. **Restart a stopped table sync.** In `syncing`, a subscription disabled before every table is `ready`, with no apply error, is a table sync that a worker error stopped. The mover restarts it rather than aborting. While the subscription is disabled no worker of it runs, so `enable` first terminates the walsenders still holding the table-sync slots of its unfinished tables. Then it drops the idle slots of the tables still in `init` or `data`, waiting up to 3 s for the terminated walsenders to exit. Their copy starts over with a new slot and snapshot either way; the slots of tables past the copy are kept, and their workers resume from them. `enable` then enables the subscription. The slots are named exactly (`pg_<suboid>_sync_<relid>_<sysid>`, the destination's `system_identifier` from `pg_control_system()`). Two destinations built from the same migrations can share subscription and relation OIDs, so a pattern without `<sysid>` could drop another move's slot from the same source.
+4. **Judge sync errors by the restarts.** With `disable_on_error` every sync error stops the sync. PostgreSQL commits the disable before the stopped worker's error count reaches the statistics, so a count read with the disable may still grow. `syncing` therefore never aborts on the count. When every table is `ready` it records the count in `tenant_moves.replication` (`excused_sync_errors`), next to `sync_restarts`. Those errors never fail a later step (pass 2 included), and any error beyond them still aborts.
+5. **Bound the restarts.** A persistent error (a row the destination already holds, a missing privilege) stops every attempt. After 5 counted restarts (`MAX_SYNC_RESTARTS`, a constant: a crash costs one or two) the move aborts, as it does past `move.online.max_sync_hours`. A restart is not counted while a walsender still holds a table-sync slot of an unfinished table. A subscriber lost without a TCP reset leaves its walsender holding the slot until `wal_sender_timeout` (60 s), and each new worker stops on the active slot, which is no failure of the sync. `enable` terminates that walsender anyway. The other checks of `syncing` (a lost slot, retained WAL, the time limit) apply before a restart.
+
+The source teardown still drops every `pg_<suboid>_sync_%` slot of the recorded subscription OID. The source does not know the destination's system identifier, and recording it would need a migration. A colliding move's sync slot dropped this way stops that move's sync: decisions 2 and 3 then restart it or abort it, never leave it waiting.
 
 `disable_on_error` stays: an apply error or a conflict still stops the subscription at once and aborts the move (L17).
 
 Tested on a real pair:
 - a worker meeting its stale slot stops the sync, and `enable` completes it;
 - `enable` drops such a slot before any worker meets it;
+- `enable` terminates a walsender still holding such a slot, then drops it;
+- `enable` leaves a slot with the same subscription and relation OIDs but another system identifier alone;
 - a subscriber crashed mid-sync (an immediate shutdown) completes within the restarts.
 
 WAL retention: online moves require `max_slot_wal_keep_size` to be set (not `-1`) on the source. The mover samples retained WAL (`pg_current_wal_lsn() - restart_lsn` of the move's slots) every 5 s and aborts at `move.online.max_retained_wal_fraction` (0.5) of it, long before PostgreSQL would invalidate the slot; a slot that is `lost` anyway aborts the move. The departed purge on a source refuses to run while a `move_replication` row of the tenant exists there, because the purge's `DELETE`s would replicate.
