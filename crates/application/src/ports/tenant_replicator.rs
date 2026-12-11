@@ -357,11 +357,37 @@ impl SyncState {
     }
 }
 
-/// One published table and its sync state.
+/// A table's table-sync slot on the source (`pg_<suboid>_sync_<relid>_<sysid>`, the
+/// subscriber's system identifier last): its worker creates it before the copy and drops it
+/// when the table reaches `sync`.
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq, PartialOrd, Ord, Hash)]
+pub enum SyncSlot {
+    /// No such slot: the table is `sync` or `ready`, or its worker has not created it yet.
+    #[default]
+    Absent,
+    /// The slot exists and no walsender uses it.
+    Idle,
+    /// A walsender holds the slot.
+    Active,
+}
+
+/// One published table, its sync state and its table-sync slot.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct TableSync {
     pub table: String,
     pub state: SyncState,
+    pub slot: SyncSlot,
+}
+
+impl TableSync {
+    /// A table in `state` without a table-sync slot.
+    pub fn new(table: impl Into<String>, state: SyncState) -> Self {
+        Self {
+            table: table.into(),
+            state,
+            slot: SyncSlot::Absent,
+        }
+    }
 }
 
 /// A running move's replication, as the steps and metrics read it (L7, L10, L18).
@@ -390,6 +416,26 @@ impl ReplicationProgress {
     /// Every published table is `ready` (the end of `syncing`).
     pub fn all_ready(&self) -> bool {
         !self.tables.is_empty() && self.tables.iter().all(|t| t.state == SyncState::Ready)
+    }
+
+    /// A walsender still holds the table-sync slot of a table not yet `ready`. While the
+    /// subscription is disabled no worker of it runs, so the holder is a stopped worker's
+    /// walsender that has not exited yet (a subscriber lost without a TCP reset keeps it until
+    /// `wal_sender_timeout`).
+    pub fn sync_slot_held(&self) -> bool {
+        self.tables
+            .iter()
+            .any(|t| t.state != SyncState::Ready && t.slot == SyncSlot::Active)
+    }
+
+    /// The tables copied (`finished`) whose table-sync slot is gone: their worker cannot
+    /// resume streaming from it, and PostgreSQL neither retries it nor counts an error.
+    pub fn copied_without_slot(&self) -> Vec<&str> {
+        self.tables
+            .iter()
+            .filter(|t| t.state == SyncState::Finished && t.slot == SyncSlot::Absent)
+            .map(|t| t.table.as_str())
+            .collect()
     }
 
     /// Why the move must abort (L7): a lost slot, an apply or sync error, or a conflict.
@@ -589,10 +635,7 @@ mod tests {
 
     #[test]
     fn progress_is_ready_only_with_every_table_ready() {
-        let table = |state| TableSync {
-            table: "nodes".into(),
-            state,
-        };
+        let table = |state| TableSync::new("nodes", state);
         let mut p = ReplicationProgress::default();
         assert!(!p.all_ready(), "no table yet");
         p.tables = vec![table(SyncState::Ready), table(SyncState::Sync)];
@@ -603,6 +646,31 @@ mod tests {
             assert_eq!(SyncState::from_code(code), Some(state));
         }
         assert_eq!(SyncState::from_code('x'), None);
+    }
+
+    #[test]
+    fn table_sync_slots_tell_a_held_slot_and_a_copy_without_its_slot() {
+        let table = |name: &str, state, slot| TableSync {
+            slot,
+            ..TableSync::new(name, state)
+        };
+        let mut p = ReplicationProgress {
+            tables: vec![
+                table("a", SyncState::Data, SyncSlot::Idle),
+                table("b", SyncState::Finished, SyncSlot::Idle),
+                table("c", SyncState::Ready, SyncSlot::Absent),
+            ],
+            ..ReplicationProgress::default()
+        };
+        assert!(!p.sync_slot_held());
+        assert_eq!(p.copied_without_slot(), Vec::<&str>::new());
+
+        p.tables[0].slot = SyncSlot::Active;
+        assert!(p.sync_slot_held());
+        p.tables[1].slot = SyncSlot::Absent;
+        assert_eq!(p.copied_without_slot(), ["b"]);
+        p.tables[1].state = SyncState::Sync;
+        assert_eq!(p.copied_without_slot(), Vec::<&str>::new(), "past the copy");
     }
 
     #[test]

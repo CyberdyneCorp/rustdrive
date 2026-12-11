@@ -27,8 +27,9 @@
 //! - a source teardown without the right to drop slots fails naming the step and SQLSTATE;
 //! - a table sync stopped by a worker meeting its own stale table-sync slot (task 8.4, L10)
 //!   completes once `enable` restarts it; `enable` drops such a slot of an unfinished table
-//!   before any worker meets it; after a subscriber crash mid-sync (its `crash` control) the
-//!   sync completes within a few restarts and the rows arrive whole;
+//!   before any worker meets it, terminating a walsender still holding it first, and leaves a
+//!   slot with the same OIDs of another subscriber alone; after a subscriber crash mid-sync
+//!   (its `crash` control) the sync completes within a few restarts and the rows arrive whole;
 //! - the probe passes on a prepared pair and names each prerequisite taken away (the server
 //!   version excepted: it cannot be changed under a running server, so only its report is
 //!   checked).
@@ -51,7 +52,7 @@ use rustdrive_application::ErrorCode;
 use rustdrive_application::ports::tenant_moves::MoveId;
 use rustdrive_application::ports::tenant_replicator::{
     AppliedOp, Lsn, ObjectKind, Prerequisite, ProbeReport, ReplicatedMove, ReplicationProgress,
-    ReplicationSide, TenantReplicator,
+    ReplicationSide, SyncSlot, TenantReplicator,
 };
 use rustdrive_domain::TenantId;
 use rustdrive_domain::shard::ShardId;
@@ -1545,7 +1546,9 @@ async fn wait_stopped(r: &PgTenantReplicator, m: &ReplicatedMove) -> Replication
     let deadline = Instant::now() + WAIT;
     loop {
         let p = r.progress(m).await.unwrap();
-        if !p.enabled {
+        // PostgreSQL commits the disable before the stopped worker's error reaches the
+        // statistics: wait for both.
+        if !p.enabled && p.sync_errors >= 1 {
             assert!(!p.all_ready() && p.apply_errors == 0, "{p:?}");
             return p;
         }
@@ -1589,5 +1592,109 @@ async fn assert_same_rows(source: &Shard, destination: &Shard, tenant: TenantId)
             digest(&destination.url, table, key, tenant).await,
             "{table}"
         );
+    }
+}
+
+/// Review of task 8.4: `enable` names the stale table-sync slots exactly, the subscriber's
+/// system identifier included, so a slot with the same subscription and relation OIDs from
+/// another subscriber (another move from the same source into a destination built from the
+/// same migrations) is left alone, and `progress` does not report it.
+#[tokio::test]
+async fn enable_leaves_another_subscribers_slot_with_the_same_oids_alone() {
+    let test = "enable_leaves_another_subscribers_slot_with_the_same_oids_alone";
+    let Some(pair) = Pair::or_skip(test) else {
+        return;
+    };
+    let _serial = SERIAL.lock().await;
+    let source = Shard::new(&pair.publisher).await;
+    let destination = Shard::new(&pair.subscriber).await;
+    let body = async {
+        let (r, m) = seeded(&pair, &source, &destination).await;
+        let slot = disabled_with_a_stale_slot(&r, &m, &source, &destination).await;
+        let (prefix, sysid) = slot.rsplit_once('_').unwrap();
+        let other = format!("{prefix}_{}", sysid.parse::<u64>().unwrap() + 1);
+        let create =
+            format!("SELECT pg_create_logical_replication_slot('{other}', 'pgoutput')::text");
+        let _: String = scalar(&source.url, &create).await;
+        let before = r.progress(&m).await.unwrap();
+        let groups = before.tables.iter().find(|t| t.table == "groups").unwrap();
+        assert_eq!(groups.slot, SyncSlot::Idle, "{before:?}");
+
+        r.enable(&m).await.unwrap();
+
+        assert_eq!(slot_count(&pair, &slot).await, 0, "{slot}");
+        assert_eq!(slot_count(&pair, &other).await, 1, "{other}");
+        wait_ready(&r, &m).await;
+        let drop = format!("SELECT pg_drop_replication_slot('{other}')::text");
+        let _: String = scalar(&source.url, &drop).await;
+        teardown_both(&r, &m).await;
+        assert_nothing_left(&r).await;
+    };
+    finally(body, async {
+        source.remove().await;
+        destination.remove().await;
+    })
+    .await;
+}
+
+/// Review of task 8.4: a subscriber lost without a TCP reset leaves the stopped worker's
+/// walsender holding its table-sync slot until `wal_sender_timeout`. `progress` reports the
+/// slot held, and `enable` terminates the walsender and drops the slot, so the sync
+/// completes. A decoy subscription on an empty publication holds the slot here.
+#[tokio::test]
+async fn enable_releases_a_stale_sync_slot_a_walsender_still_holds() {
+    let test = "enable_releases_a_stale_sync_slot_a_walsender_still_holds";
+    let Some(pair) = Pair::or_skip(test) else {
+        return;
+    };
+    let _serial = SERIAL.lock().await;
+    let source = Shard::new(&pair.publisher).await;
+    let destination = Shard::new(&pair.subscriber).await;
+    let body = async {
+        let (r, m) = seeded(&pair, &source, &destination).await;
+        let slot = disabled_with_a_stale_slot(&r, &m, &source, &destination).await;
+        exec(&source.url, "CREATE PUBLICATION lm_decoy").await;
+        let decoy = format!(
+            "CREATE SUBSCRIPTION lm_decoy CONNECTION '{}' PUBLICATION lm_decoy
+             WITH (create_slot = false, slot_name = '{slot}', copy_data = false)",
+            pair.replication_url(&source.name)
+        );
+        exec(&destination.url, &decoy).await;
+        let held = wait_held(&r, &m).await;
+        assert!(!held.enabled, "{held:?}");
+
+        r.enable(&m).await.unwrap();
+
+        assert_eq!(slot_count(&pair, &slot).await, 0, "{slot}");
+        wait_ready(&r, &m).await;
+        for sql in [
+            "ALTER SUBSCRIPTION lm_decoy DISABLE",
+            "ALTER SUBSCRIPTION lm_decoy SET (slot_name = NONE)",
+            "DROP SUBSCRIPTION lm_decoy",
+        ] {
+            exec(&destination.url, sql).await;
+        }
+        exec(&source.url, "DROP PUBLICATION lm_decoy").await;
+        assert_same_rows(&source, &destination, m.tenant).await;
+        teardown_both(&r, &m).await;
+        assert_nothing_left(&r).await;
+    };
+    finally(body, async {
+        source.remove().await;
+        destination.remove().await;
+    })
+    .await;
+}
+
+/// Waits until `progress` reports a table-sync slot of `m` held by a walsender.
+async fn wait_held(r: &PgTenantReplicator, m: &ReplicatedMove) -> ReplicationProgress {
+    let deadline = Instant::now() + WAIT;
+    loop {
+        let p = r.progress(m).await.unwrap();
+        if p.sync_slot_held() {
+            return p;
+        }
+        assert!(Instant::now() < deadline, "the slot was never held: {p:?}");
+        tokio::time::sleep(Duration::from_millis(200)).await;
     }
 }

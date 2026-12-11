@@ -3,11 +3,12 @@
 //! slots' lag and retained WAL on the source, the marker committed on the source and the
 //! destination's replication origin progress.
 
+use std::collections::HashMap;
 use std::time::Duration;
 
 use rustdrive_application::AppError;
 use rustdrive_application::ports::tenant_replicator::{
-    Lsn, ReplicatedMove, ReplicationProgress, SyncState, TableSync,
+    Lsn, ReplicatedMove, ReplicationProgress, SyncSlot, SyncState, TableSync,
 };
 use sqlx::postgres::types::Oid;
 use sqlx::{Connection, PgConnection};
@@ -49,11 +50,23 @@ pub async fn read(
     let name = m.name();
     let mut destination = r.conn(&m.to).await?;
     let sub = subscription(&mut destination, &name).await?;
-    let tables = tables(&mut destination, sub.oid).await?;
-    let source = slots(&mut *r.conn(&m.from).await?, &name, sub.oid.0).await?;
+    let mut tables = tables(&mut destination, sub.oid).await?;
+    let sysid = system_identifier(&mut destination).await?;
+    // Every table's: a slot left past its table's copy still retains WAL.
+    let names: Vec<String> = tables
+        .iter()
+        .map(|t| sync_slot_name(sub.oid.0, t.relid, sysid))
+        .collect();
+    let mut conn = r.conn(&m.from).await?;
+    let source = slots(&mut conn, &name, &names).await?;
+    let uses = sync_slot_uses(&mut conn, &names).await?;
+    for t in &mut tables {
+        let slot = sync_slot_name(sub.oid.0, t.relid, sysid);
+        t.sync.slot = uses.get(&slot).copied().unwrap_or(SyncSlot::Absent);
+    }
     let keep = u64::try_from(source.keep_mb).ok().map(|mb| mb << 20);
     Ok(ReplicationProgress {
-        tables,
+        tables: tables.into_iter().map(|t| t.sync).collect(),
         enabled: sub.enabled,
         lag_bytes: u64::try_from(source.lag_bytes).unwrap_or(0),
         lag: source
@@ -88,9 +101,17 @@ async fn subscription(conn: &mut PgConnection, name: &str) -> Result<Destination
     found.ok_or_else(|| AppError::conflict(format!("subscription {name} does not exist")))
 }
 
-async fn tables(conn: &mut PgConnection, oid: Oid) -> Result<Vec<TableSync>, AppError> {
-    let rows: Vec<(String, String)> = sqlx::query_as(
-        "SELECT c.relname::text, sr.srsubstate::text
+/// A subscribed table, its relation OID on the destination (it names the table-sync slot)
+/// and its sync state.
+pub struct SubscribedTable {
+    pub relid: u32,
+    pub sync: TableSync,
+}
+
+/// The tables of subscription `oid`, their table-sync slots not read yet.
+pub async fn tables(conn: &mut PgConnection, oid: Oid) -> Result<Vec<SubscribedTable>, AppError> {
+    let rows: Vec<(String, String, Oid)> = sqlx::query_as(
+        "SELECT c.relname::text, sr.srsubstate::text, sr.srrelid
          FROM pg_subscription_rel sr JOIN pg_class c ON c.oid = sr.srrelid
          WHERE sr.srsubid = $1 ORDER BY 1",
     )
@@ -99,27 +120,75 @@ async fn tables(conn: &mut PgConnection, oid: Oid) -> Result<Vec<TableSync>, App
     .await
     .map_err(|e| step_err("read the sync states", e))?;
     rows.into_iter()
-        .map(|(table, code)| {
+        .map(|(table, code, relid)| {
             let state = code
                 .chars()
                 .next()
                 .and_then(SyncState::from_code)
                 .ok_or_else(|| AppError::internal(format!("unknown sync state {code}")))?;
-            Ok(TableSync { table, state })
+            Ok(SubscribedTable {
+                relid: relid.0,
+                sync: TableSync::new(table, state),
+            })
         })
         .collect()
 }
 
-/// The `LIKE` pattern of the table-sync slots of subscription `oid`.
+/// The subscriber's system identifier: it ends the name of each table-sync slot on the
+/// source, so two subscribers with equal subscription and relation OIDs never share a name.
+pub async fn system_identifier(conn: &mut PgConnection) -> Result<u64, AppError> {
+    let id: i64 = sqlx::query_scalar("SELECT system_identifier FROM pg_control_system()")
+        .fetch_one(conn)
+        .await
+        .map_err(|e| step_err("read the system identifier", e))?;
+    // PostgreSQL keeps it unsigned and names the slots with its unsigned form.
+    Ok(id.cast_unsigned())
+}
+
+/// The table-sync slot of subscription `sub` for relation `rel` on a subscriber with system
+/// identifier `sysid` (PostgreSQL's `ReplicationSlotNameForTablesync`).
+pub fn sync_slot_name(sub: u32, rel: u32, sysid: u64) -> String {
+    format!("pg_{sub}_sync_{rel}_{sysid}")
+}
+
+/// The `LIKE` pattern of the table-sync slots of subscription `oid` (teardown: the source
+/// does not know the subscriber's system identifier).
 pub fn sync_slots(oid: u32) -> String {
     format!("pg\\_{oid}\\_sync\\_%")
 }
 
-async fn slots(conn: &mut PgConnection, name: &str, oid: u32) -> Result<Source, AppError> {
+/// How the source holds each of the slots `names` that exists.
+pub async fn sync_slot_uses(
+    conn: &mut PgConnection,
+    names: &[String],
+) -> Result<HashMap<String, SyncSlot>, AppError> {
+    let rows: Vec<(String, bool)> = sqlx::query_as(
+        "SELECT slot_name::text, active FROM pg_replication_slots
+         WHERE database = current_database() AND slot_name = ANY($1)",
+    )
+    .bind(names)
+    .fetch_all(conn)
+    .await
+    .map_err(|e| step_err("read the table-sync slots", e))?;
+    Ok(rows
+        .into_iter()
+        .map(|(name, active)| {
+            let slot = if active {
+                SyncSlot::Active
+            } else {
+                SyncSlot::Idle
+            };
+            (name, slot)
+        })
+        .collect())
+}
+
+/// The main slot `name` and the table-sync slots `sync` on the source.
+async fn slots(conn: &mut PgConnection, name: &str, sync: &[String]) -> Result<Source, AppError> {
     sqlx::query_as(
         "WITH slots AS (
              SELECT * FROM pg_replication_slots
-             WHERE database = current_database() AND (slot_name = $1 OR slot_name LIKE $2))
+             WHERE database = current_database() AND (slot_name = $1 OR slot_name = ANY($2)))
          SELECT
              EXISTS (SELECT 1 FROM slots WHERE slot_name = $1) AS main_slot,
              coalesce((SELECT greatest(pg_current_wal_lsn() - confirmed_flush_lsn, 0)::bigint
@@ -133,7 +202,7 @@ async fn slots(conn: &mut PgConnection, name: &str, oid: u32) -> Result<Source, 
               WHERE application_name = $1 LIMIT 1) AS lag_seconds",
     )
     .bind(name)
-    .bind(sync_slots(oid))
+    .bind(sync)
     .fetch_one(conn)
     .await
     .map_err(|e| step_err("read the slots", e))
@@ -200,6 +269,14 @@ pub async fn origin_progress(conn: &mut PgConnection, name: &str) -> Result<Opti
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn a_tables_sync_slot_ends_with_the_subscribers_system_identifier() {
+        assert_eq!(
+            sync_slot_name(16408, 16400, 7_412_345_678_901_234_567),
+            "pg_16408_sync_16400_7412345678901234567"
+        );
+    }
 
     #[test]
     fn sync_slots_match_only_their_subscription() {
