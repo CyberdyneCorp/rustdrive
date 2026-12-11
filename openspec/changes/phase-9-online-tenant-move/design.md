@@ -105,6 +105,29 @@ The online mode adds steps to phase 8's machine and keeps every phase-8 step it 
 
 The fence covers: the exclusive gate lock (it waits for in-flight transactions of the tenant and queues new ones behind it, so its timeout is short), the drain (fast because claims were paused before), the final catch-up (bounded by the lag threshold), the incremental verification (bounded by the rows changed since pass 1) and cut-over. `move.online.max_fence_seconds` (default 5) is a hard cap: if `draining`, `final_sync` or `verifying` would cross it, the mover unfences the source (residency back to `active`, catalog `active`), keeps the subscription running, and returns to `catching_up`; after `move.online.max_fence_attempts` (3) it aborts. Every call made under the fence runs within what is left of the cap (it is cancelled, and the source unfenced, when the cap runs out), so no single drain check, copy or checksum can overrun it. A fence lock not granted in its `fence_lock_attempts` waits also uses up a fence attempt: the move returns to `catching_up` unfenced, and the last allowed one aborts it (counted as `result="aborted"`). Unfencing before cut-over is always safe, because the source is still the owner.
 
+**What holds the gate (task 8.4).** The exclusive lock waits only for the tenant's transactions already in flight: PostgreSQL queues new shared requests behind a waiting exclusive one. Its wait is therefore bounded by the longest gated transaction, and the fence must never wait for slow work. On kind under the mixed load, sampling `pg_locks` every 100 ms during the move found only simple uploads holding the gate for long. Each upload held its transaction for up to 3.7 s, mostly idle in transaction, while it ran three blob-store calls inside it:
+
+1. it encrypted and staged the body (an S3 PUT);
+2. it copied the staged body to its blob key (a COPY);
+3. it checked the copy under the object-key lock (a HEAD).
+
+The next upload into the same folder waited on the folder's row lock behind it. With 3 upload clients the gate was never free for one 500 ms wait, so 8 to 20 attempts in a row failed.
+
+We bound the holders rather than the wait: **no transaction holds the gate across blob-store work.** A simple upload now runs like a resumable or file-request upload:
+
+1. A short transaction checks the target and looks up the content's locator, so a refused upload stores nothing.
+2. With no transaction open, the content is encrypted, staged and copied to the upload's own blob key (`t/{tenant}/u{token}`, as resumable uploads name theirs), unless a blob of the tenant already holds it.
+3. A second short transaction checks the target again, inserts the blob (or takes the one a concurrent upload of the same content inserted), keeps the object under the object-key lock (one HEAD) and records the version.
+
+A copy the commit did not use is deleted after it. One left by a crash is an orphan that blob reconcile deletes after the grace period. If the content's blob was collected, or the folder became confidential between the two transactions, the content is staged again once. Older blobs keep their keyed object names. The regression tests take the fence's lock during every blob-store write of an upload against PostgreSQL (`tenant_uow.rs`) and check that no fake transaction is open then (`upload/tests/failures.rs`).
+
+Rejected:
+- **A longer `lock_timeout` or more waits.** These lengthen every fenced write's wait and would not bound a holder; the fence SLO and `max_fence_seconds` stay as they are.
+- **Letting the fence queue ahead of new gate takers.** It already does.
+- **Bounding purge and batch transactions.** The samples found none of them holding the gate (the purge removes one trashed item per transaction).
+
+`online_move_under_load.sh` keeps `lock_failures_within_budget` (at most 2 lock failures), so a new long holder fails the nightly.
+
 The cap holds while the mover holding the move is alive. If that process dies under the fence, nothing unfences until another node claims the move after its lease expires (`move.lease`, 60 s by default). The successor keeps the recorded `fenced_at`, so the time already fenced counts against the cap, and on resume it unfences at once when the cap has passed. The worst case after a mover crash is therefore `max_fence_seconds + lease` (65 s with the defaults), counted in `rustdrive_tenant_fenced_seconds`. We keep the lease uniform rather than shortening it under the fence: a shorter lease while fenced would trade this rare bound for lease churn on every fence, and the fence SLO (p99 < 2 s) is measured with live movers.
 
 Before the fence (`syncing`, `catching_up`), a shard that cannot be reached does not abort the move at once: the move is deferred and checked again, and aborts once its replication has run longer than `move.online.max_sync_hours`, the time the move allows (the tenant writes on its source meanwhile). An abort tears down each side as soon as that shard is reachable, so a reachable source drops its publication and slots, and stops retaining WAL, while the destination is down; the destination is purged only after its own teardown.
