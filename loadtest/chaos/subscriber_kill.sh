@@ -79,7 +79,10 @@ main() {
   prepare_org "$org" s0
   start_move "$org" s1 "$out"
   kill_subscriber
-  await_rest "$MOVE_ID" "${CHAOS_MOVE_TIMEOUT:-1800}" "$out/steps.tsv" || chaos_log "the move did not rest"
+  if ! await_rest "$MOVE_ID" "${CHAOS_MOVE_TIMEOUT:-1800}" "$out/steps.tsv"; then
+    chaos_log "the move did not rest"
+    replication_state "$out/replication-state.tsv"
+  fi
   wait "$MOVE_PID" || true
   move_json "$org" > "$out/final.json"
   chaos_log "the move rested: $(jq -c . "$out/final.json")"

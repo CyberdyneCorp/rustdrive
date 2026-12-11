@@ -387,6 +387,26 @@ replication_objects() {
   done
 }
 
+# REPLICATION_STATE_SQL: what a shard server's move replication is doing, one labelled row each:
+# subscriptions, their tables' sync states, their workers, and the moves' slots.
+REPLICATION_STATE_SQL="SELECT 'subscription', subname::text, subenabled::text FROM pg_subscription
+UNION ALL SELECT 'table', srrelid::regclass::text, srsubstate::text FROM pg_subscription_rel
+UNION ALL SELECT 'worker', coalesce(relid::regclass::text, 'apply'), coalesce(received_lsn::text, '')
+  || ' ' || coalesce(last_msg_receipt_time::text, '') FROM pg_stat_subscription
+UNION ALL SELECT 'slot', slot_name::text, active::text || ' ' || coalesce(wal_status, '') || ' '
+  || coalesce(pg_size_pretty(pg_wal_lsn_diff(pg_current_wal_lsn(), restart_lsn)), '')
+  FROM pg_replication_slots WHERE slot_name LIKE 'rd\\_move\\_%' OR slot_name LIKE 'pg\\_%\\_sync\\_%'"
+
+# replication_state OUT: REPLICATION_STATE_SQL on both shards into OUT (`shard<TAB>row`), to
+# tell why a move did not rest.
+replication_state() {
+  local shard row
+  for shard in s0 s1; do
+    psql_in "$(shard_pod "$shard")" rustdrive <<< "$REPLICATION_STATE_SQL" 2>&1 |
+      while IFS= read -r row; do printf '%s\t%s\n' "$shard" "$row"; done
+  done > "$1" || true
+}
+
 # no_replication_objects OUT: whether both shards hold no replication object (written to OUT).
 no_replication_objects() {
   replication_objects > "$1"

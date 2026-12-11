@@ -132,7 +132,10 @@ main() {
   await_rest "$MOVE_ID" "${CHAOS_MOVE_TIMEOUT:-3600}" "$out/steps.tsv" 7>&- 8>&- &
   local watcher=$!
   kill_in_each_step
-  wait "$watcher" || chaos_log "the move did not rest"
+  if ! wait "$watcher"; then
+    chaos_log "the move did not rest"
+    replication_state "$out/replication-state.tsv"
+  fi
   wait "$MOVE_PID" || true
   move_json "$org" > "$out/final.json"
   chaos_log "the move rested: $(jq -c . "$out/final.json")"
