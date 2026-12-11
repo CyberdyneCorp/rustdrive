@@ -15,7 +15,12 @@
 #
 # - the move exited 0 and cut over online; the p99 of its fence attempts (entering `fencing` to
 #   leaving the fenced steps, from the timeline) is within the kind threshold (CHAOS_FENCE_LIMIT_S,
-#   5: move.online.max_fence_seconds), and the last attempt cut over;
+#   4 s, below move.online.max_fence_seconds, 5, the cap past which a move unfences); no attempt
+#   ran out of that cap; at most CHAOS_MAX_LOCK_FAILURES (2: what the default
+#   move.online.max_fence_attempts, 3, allows) found the gate lock not granted, although
+#   values.yaml allows 20 for the mover kills; the last attempt cut over;
+# - no ledger upload was refused with `tenant_moving` for longer than the threshold plus the
+#   ledger's retry pause (0.5 s): the fence as the client saw it;
 # - every upload the ledger saw acknowledged downloads with the same SHA-256;
 # - every ledger upload reached the webhook receiver exactly once per `webhook-id`;
 # - the cursor taken before the move pages through every ledger upload exactly once after it;
@@ -76,7 +81,8 @@ report() {
     "$CHAOS_OUT/webhooks.json" "$CHAOS_OUT/audit.tsv" "$CHAOS_EVENTS" "$out/" 2> /dev/null || true
   python3 -I "$verdict" online-move --status "$out/move-status.txt" \
     --exit-code "$(cat "$out/move-exit-code" 2> /dev/null || echo 1)" --timeline "$out/steps.tsv" \
-    --ledger-stats "$out/ledger-stats.json" --fence-limit "${CHAOS_FENCE_LIMIT_S:-5}" --out "$out/move.json" || true
+    --ledger-stats "$out/ledger-stats.json" --fence-limit "${CHAOS_FENCE_LIMIT_S:-4}" \
+    --max-lock-failures "${CHAOS_MAX_LOCK_FAILURES:-2}" --out "$out/move.json" || true
   python3 -I "$verdict" audit --results "$out/audit.tsv" --out "$out/audit.json" || true
   python3 -I "$verdict" timeline --events "$CHAOS_EVENTS" --out "$out/faults.json" || true
   python3 -I "$verdict" budget --k6 "$out/mixed.json" --ledger-stats "$out/ledger-stats.json" \

@@ -55,6 +55,7 @@ Decision IDs (L1–L22) are in [streams.md](streams.md) section 0.2; phase-8 dec
 - [ ] 8.1 Add `replicationUrlSecret` and `moveAdminUrlSecret` per shard to the Helm chart, mounted as `*_FILE` on worker pods only (L12); verify helm-unittest and that no ConfigMap holds a connection string
 - [ ] 8.2 Run both kind shard servers with `wal_level = logical`, `rustdrive_replication`, TLS from the test issuer and a NetworkPolicy between them, and document the prerequisites in `docs/ops/helm.md` and `docs/ops/scaling.md` (L19); verify `kind_up.sh` and `check-replication s0 s1` in the smoke test
 - [ ] 8.3 Add the online-move-under-load, subscriber-kill, slot-over-limit and mover-kill scenarios to `scale.yml` (L20) and the phase-9 section of `docs/ops/chaos.md`; verify one green nightly run with kind thresholds and zero replication objects left after each scenario
+- [ ] 8.4 Keep the online fence from starving under load (found by 8.3): on kind under the mixed scenario most fence attempts did not get the tenant's gate lock in their 3 waits of 500 ms (8 of 9 in one run, all 10 in another), because the tenant's write transactions hold the gate for seconds (a trash purge's batch took ~4 s), so with the default `move.online.max_fence_attempts` (3) the move aborts. Bound the gate holders (for example shorter purge and batch transactions) or let the fence queue ahead of new gate takers; verify `online_move_under_load.sh`'s `lock_failures_within_budget` (at most 2 lock failures) in the nightly
 
 ## 9. Exit gate
 

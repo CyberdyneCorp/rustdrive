@@ -6,7 +6,11 @@ object with `ok`:
 - `online_move` (online_move_under_load.sh): the online move exited 0 and cut over, in online
   mode; its fence attempts, read from the step timeline (`timeline`), each from entering
   `fencing` to leaving the fenced steps, have a p99 (nearest rank) within the kind threshold,
-  and the last one cut over.
+  none ran out of `move.online.max_fence_seconds` (it unfenced from `draining`, `final_sync` or
+  `verifying`), at most `max_lock_failures` never got the gate lock (left `fencing` straight
+  back for `catching_up`: fence starvation), and the last one cut over; the longest time one
+  ledger upload was refused with `tenant_moving` (`fenced_window_max`) is within the threshold
+  plus the ledger's retry pause.
 - `replication`: both shards answered and hold no replication object of an online move
   (publications, subscriptions, slots, origins, `move_replication` records).
 - `subscriber_kill` (subscriber_kill.sh): the destination's server was killed while the move
@@ -14,8 +18,10 @@ object with `ok`:
   catalog places the tenant where that outcome leaves it.
 - `slot_over_limit` (slot_over_limit.sh): with the subscriber stalled, the move aborted because
   its slots retained their share of `max_slot_wal_keep_size`, before any slot was `lost` (or
-  `unreserved`, the state before it); the slots never retained the whole limit and the source's
-  `pg_wal` stayed within `max_slot_wal_keep_size` + `max_wal_size`.
+  `unreserved`, the state before it); the slots never retained the whole limit, which is what
+  bounds the source's disk. `source_disk_bounded` (`pg_wal` within `max_slot_wal_keep_size` +
+  `max_wal_size`) is a sanity check only: on kind `max_wal_size` (1 GB) dominates it. The report
+  also gives `pg_wal`'s growth over the samples.
 - `mover_kill` (mover_kill_online.sh): the mover was killed in every online step asked for, and
   each time another node took the move over; the move then cut over onto its destination.
 """
@@ -36,9 +42,17 @@ SYNC_STEPS = ("syncing", "catching_up")
 LOST_STATES = ("unreserved", "lost")
 # The abort reason the retained-WAL check gives (application/src/tenancy/moves/online/mod.rs).
 RETAINED_WAL_REASON = "max_retained_wal_fraction"
-# Kind threshold of an online fence, in seconds: move.online.max_fence_seconds (5), past which
-# a move unfences. The reference cluster's target is a p99 under 2 s (tasks.md 9.3).
-KIND_FENCE_LIMIT_S = 5.0
+# Kind threshold of an online fence, in seconds. It stays below move.online.max_fence_seconds (5),
+# the cap past which a move unfences, or no fence could fail it: on kind, fences that cut over
+# took 1.8 to 3.0 s (the lock waits included), so 4 s leaves kind headroom and still catches a
+# fence creeping up to the cap. The reference cluster's target is a p99 under 2 s (tasks.md 9.3).
+KIND_FENCE_LIMIT_S = 4.0
+# Fence attempts that may find the gate lock not granted: with the default
+# move.online.max_fence_attempts (3), two failures and a third attempt that fences.
+MAX_LOCK_FAILURES = 2
+# The ledger's pause between retries of a fenced upload (ledger.py FENCE_PAUSE_S): the client
+# sees a fence end up to one pause late.
+LEDGER_FENCE_PAUSE_S = 0.5
 
 
 def parse_timeline(lines: list[str]) -> list[dict]:
@@ -53,21 +67,36 @@ def parse_timeline(lines: list[str]) -> list[dict]:
 
 def fence_attempts(rows: list[dict]) -> list[dict]:
     """Each fence attempt: when the move entered `fencing`, when it left the fenced steps (None
-    while it still was in them), and the step it left them for."""
+    while it still was in them), the fenced steps seen, the step it left them for, and how it
+    ended (`attempt_outcome`)."""
     attempts: list[dict] = []
     current = None
     for row in rows:
         fenced = row["step"] in FENCE_STEPS
         if fenced and current is None:
-            current = {"start_ms": row["ms"], "end_ms": None, "ended_in": None}
+            current = {"start_ms": row["ms"], "end_ms": None, "ended_in": None, "steps": []}
             attempts.append(current)
+        if fenced and row["step"] not in current["steps"]:
+            current["steps"].append(row["step"])
         elif not fenced and current is not None:
             current.update(end_ms=row["ms"], ended_in=row["step"])
             current = None
     for attempt in attempts:
         end = attempt["end_ms"]
         attempt["seconds"] = None if end is None else round((end - attempt["start_ms"]) / 1000, 3)
+        attempt["outcome"] = attempt_outcome(attempt)
     return attempts
+
+
+def attempt_outcome(attempt: dict) -> str | None:
+    """`cut_over`; `lock_not_granted` (back from `fencing` alone: the gate lock was not granted
+    in its waits); `unfenced` (back from a later fenced step: the fence budget ran out, or an
+    abort); None while the attempt is still fenced."""
+    if attempt["ended_in"] is None:
+        return None
+    if attempt["ended_in"] in CUT_OVER_STEPS:
+        return "cut_over"
+    return "lock_not_granted" if attempt["steps"] == ["fencing"] else "unfenced"
 
 
 def p99(values: list[float]) -> float | None:
@@ -88,20 +117,41 @@ def status_field(status: str, name: str) -> str | None:
     return None
 
 
-def online_move(status: str, exit_code: int, rows: list[dict], ledger: dict | None, limit: float) -> dict:
+def client_window(ledger: dict) -> float | None:
+    """The longest time one ledger upload was refused with `tenant_moving`: 0 when none was,
+    None when the ledger saw fenced answers but recorded no window."""
+    if not ledger.get("fenced"):
+        return 0.0
+    return ledger.get("fenced_window_max")
+
+
+def online_move(
+    status: str,
+    exit_code: int,
+    rows: list[dict],
+    ledger: dict | None,
+    limit: float,
+    max_lock_failures: int = MAX_LOCK_FAILURES,
+) -> dict:
     attempts = fence_attempts(rows)
     durations = [a["seconds"] for a in attempts if a["seconds"] is not None]
+    outcomes = [a["outcome"] for a in attempts]
+    lock_failures = outcomes.count("lock_not_granted")
     fence_p99 = p99(durations)
     ledger = ledger or {}
     first, last = ledger.get("fenced_first"), ledger.get("fenced_last")
+    window = client_window(ledger)
     step = status_field(status, "step")
     checks = {
         "exited_0": exit_code == 0,
         "cut_over": step in MOVED_STEPS,
         "online": status_field(status, "mode") == "online",
         "fenced": bool(attempts) and len(durations) == len(attempts),
-        "last_attempt_cut_over": bool(attempts) and attempts[-1]["ended_in"] in CUT_OVER_STEPS,
+        "last_attempt_cut_over": bool(attempts) and outcomes[-1] == "cut_over",
         "fence_p99_within_limit": fence_p99 is not None and fence_p99 <= limit,
+        "no_fence_ran_out": "unfenced" not in outcomes,
+        "lock_failures_within_budget": lock_failures <= max_lock_failures,
+        "client_fence_within_limit": window is not None and window <= limit + LEDGER_FENCE_PAUSE_S,
     }
     return {
         "step": step,
@@ -110,6 +160,9 @@ def online_move(status: str, exit_code: int, rows: list[dict], ledger: dict | No
         "fence_p99_s": fence_p99,
         "fence_max_s": max(durations, default=None),
         "fence_limit_s": limit,
+        "lock_failures": lock_failures,
+        "max_lock_failures": max_lock_failures,
+        "client_fence_window_s": window,
         "client_fenced_s": round(last - first, 3) if first and last else None,
         "fenced_answers": ledger.get("fenced", 0),
         "checks": checks,
@@ -155,6 +208,7 @@ def slot_over_limit(samples: list[dict], final: dict, limits: dict) -> dict:
     keep, max_wal = limits.get("keep_bytes", 0), limits.get("max_wal_bytes", 0)
     retained = max((s.get("retained", 0) for s in samples), default=0)
     pg_wal = max((s.get("pg_wal", 0) for s in samples), default=0)
+    growth = pg_wal - samples[0].get("pg_wal", 0) if samples else 0
     states = sorted({state for s in samples for state in s.get("statuses", []) if state})
     checks = {
         "aborted": final.get("step") == "aborted",
@@ -168,6 +222,7 @@ def slot_over_limit(samples: list[dict], final: dict, limits: dict) -> dict:
         "samples": len(samples),
         "peak_retained_bytes": retained,
         "peak_pg_wal_bytes": pg_wal,
+        "pg_wal_growth_bytes": growth,
         "slot_states": states,
         "limits": limits,
         "final": final,

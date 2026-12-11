@@ -8,7 +8,7 @@
     verdict.py shard-down --k6 SUMMARY.json --probe PROBE.jsonl --down-at T --up-at T --out S.json
     verdict.py move --status MOVE-STATUS.txt --exit-code N [--ledger-stats STATS.json] --out M.json
     verdict.py online-move --status MOVE-STATUS.txt --exit-code N --timeline STEPS.tsv
-               [--ledger-stats STATS.json] [--fence-limit 5] --out O.json
+               [--ledger-stats STATS.json] [--fence-limit 4] [--max-lock-failures 2] --out O.json
     verdict.py replication --objects OBJECTS.tsv --out R.json
     verdict.py subscriber-kill --kill KILL.json --final FINAL.json --out K.json
     verdict.py slot-over-limit --samples SAMPLES.jsonl --final FINAL.json --limits LIMITS.json --out S.json
@@ -287,6 +287,7 @@ def add_online_commands(commands) -> None:
     online.add_argument("--timeline", required=True)
     online.add_argument("--ledger-stats")
     online.add_argument("--fence-limit", type=float, default=verdict_online.KIND_FENCE_LIMIT_S)
+    online.add_argument("--max-lock-failures", type=int, default=verdict_online.MAX_LOCK_FAILURES)
     objects = commands.add_parser("replication")
     objects.add_argument("--objects", required=True)
     subscriber = commands.add_parser("subscriber-kill")
@@ -318,7 +319,12 @@ def online_verdict_for(args) -> dict:
     if args.command == "online-move":
         rows = verdict_online.parse_timeline(text_of(args.timeline).splitlines())
         return verdict_online.online_move(
-            text_of(args.status), args.exit_code, rows, read_json(args.ledger_stats), args.fence_limit
+            text_of(args.status),
+            args.exit_code,
+            rows,
+            read_json(args.ledger_stats),
+            args.fence_limit,
+            args.max_lock_failures,
         )
     if args.command == "replication":
         rows = [line.split("\t") for line in text_of(args.objects).splitlines() if line.strip()]

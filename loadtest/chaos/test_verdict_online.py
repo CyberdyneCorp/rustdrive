@@ -16,15 +16,14 @@ step: cleanup_pending
 fence attempts: 1
 """
 
-# A move that unfenced once (over budget) and cut over on its second fence.
+# A move whose first fence attempt did not get the gate lock and whose second cut over.
 TIMELINE = [
     "1000\tpreparing\tcli:1:a\t0",
     "1500\tsyncing\t\t0",
     "3000\tcatching_up\t\t0",
     "9000\tquiescing\tcli:1:a\t0",
-    "9100\tfencing\tcli:1:a\t1",
-    "9300\tdraining\tcli:1:a\t1",
-    "14200\tcatching_up\t\t1",
+    "9100\tfencing\tcli:1:a\t0",
+    "10700\tcatching_up\t\t1",
     "20000\tquiescing\tcli:1:a\t1",
     "20050\tfencing\tcli:1:a\t2",
     "20200\tfinal_sync\tcli:1:a\t2",
@@ -39,15 +38,35 @@ def rows(lines=None):
     return online.parse_timeline(lines if lines is not None else TIMELINE)
 
 
+# A first attempt that unfenced: the fence budget ran out in `draining`.
+CAP_OUT = TIMELINE[:5] + ["9300\tdraining\tcli:1:a\t1", "14200\tcatching_up\t\t1"] + TIMELINE[6:]
+LEDGER = {"fenced": 3, "fenced_first": 10.0, "fenced_last": 11.5, "fenced_window_max": 2.0}
+
+
+def lock_failures(n):
+    """A timeline whose first n attempts did not get the gate lock, then one that cut over."""
+    failed = []
+    for i in range(n):
+        start = 4000 + i * 3000
+        failed += [f"{start}\tfencing\tcli:1:a\t{i}", f"{start + 1500}\tcatching_up\t\t{i + 1}"]
+    return TIMELINE[:3] + failed + TIMELINE[6:]
+
+
 class FenceAttemptsTest(unittest.TestCase):
     def test_each_attempt_runs_from_fencing_to_leaving_the_fenced_steps(self):
         attempts = online.fence_attempts(rows())
-        self.assertEqual([a["seconds"] for a in attempts], [5.1, 1.2])
+        self.assertEqual([a["seconds"] for a in attempts], [1.6, 1.2])
         self.assertEqual([a["ended_in"] for a in attempts], ["catching_up", "post_verifying"])
+        self.assertEqual([a["outcome"] for a in attempts], ["lock_not_granted", "cut_over"])
+
+    def test_an_attempt_back_from_a_later_fenced_step_unfenced(self):
+        attempts = online.fence_attempts(rows(CAP_OUT))
+        self.assertEqual([a["outcome"] for a in attempts], ["unfenced", "cut_over"])
+        self.assertEqual((attempts[0]["steps"], attempts[0]["seconds"]), (["fencing", "draining"], 5.1))
 
     def test_an_attempt_still_fenced_has_no_duration(self):
-        attempts = online.fence_attempts(rows(TIMELINE[:6]))
-        self.assertEqual((attempts[0]["seconds"], attempts[0]["ended_in"]), (None, None))
+        attempts = online.fence_attempts(rows(TIMELINE[:5]))
+        self.assertEqual((attempts[0]["seconds"], attempts[0]["ended_in"], attempts[0]["outcome"]), (None, None, None))
 
     def test_malformed_lines_are_skipped(self):
         self.assertEqual(len(rows(["", "error: no connection", "12\tfencing"])), 1)
@@ -60,14 +79,43 @@ class FenceAttemptsTest(unittest.TestCase):
 
 class OnlineMoveTest(unittest.TestCase):
     def test_a_move_that_cut_over_within_the_limit_passes(self):
-        result = online.online_move(STATUS, 0, rows(), {"fenced": 3, "fenced_first": 10.0, "fenced_last": 11.5}, 5.2)
+        result = online.online_move(STATUS, 0, rows(), LEDGER, online.KIND_FENCE_LIMIT_S)
         self.assertTrue(result["ok"], result["checks"])
-        self.assertEqual((result["fence_p99_s"], result["fence_max_s"], result["client_fenced_s"]), (5.1, 5.1, 1.5))
+        self.assertEqual((result["fence_p99_s"], result["fence_max_s"], result["client_fenced_s"]), (1.6, 1.6, 1.5))
+        self.assertEqual((result["lock_failures"], result["client_fence_window_s"]), (1, 2.0))
+
+    def test_the_kind_threshold_is_below_the_fence_cap(self):
+        # move.online.max_fence_seconds (5) unfences a move: a threshold at the cap never fails.
+        self.assertLess(online.KIND_FENCE_LIMIT_S, 5.0)
 
     def test_a_fence_over_the_kind_threshold_fails(self):
-        result = online.online_move(STATUS, 0, rows(), None, online.KIND_FENCE_LIMIT_S)
+        result = online.online_move(STATUS, 0, rows(), LEDGER, 1.5)
         self.assertFalse(result["checks"]["fence_p99_within_limit"])
         self.assertFalse(result["ok"])
+
+    def test_a_fence_that_ran_out_of_its_budget_fails(self):
+        result = online.online_move(STATUS, 0, rows(CAP_OUT), LEDGER, 10)
+        self.assertFalse(result["checks"]["no_fence_ran_out"])
+        self.assertEqual(result["lock_failures"], 0)
+        self.assertFalse(result["ok"])
+
+    def test_more_lock_failures_than_the_default_budget_allows_fail(self):
+        within = online.online_move(STATUS, 0, rows(lock_failures(2)), LEDGER, 10)
+        self.assertTrue(within["ok"], within["checks"])
+        starved = online.online_move(STATUS, 0, rows(lock_failures(3)), LEDGER, 10)
+        self.assertEqual(starved["lock_failures"], 3)
+        self.assertFalse(starved["checks"]["lock_failures_within_budget"])
+        self.assertTrue(online.online_move(STATUS, 0, rows(lock_failures(3)), LEDGER, 10, max_lock_failures=3)["ok"])
+
+    def test_the_client_fence_window_is_bounded(self):
+        limit = online.KIND_FENCE_LIMIT_S
+        longest = dict(LEDGER, fenced_window_max=limit + online.LEDGER_FENCE_PAUSE_S + 0.1)
+        self.assertFalse(online.online_move(STATUS, 0, rows(), longest, limit)["checks"]["client_fence_within_limit"])
+        unrecorded = {"fenced": 3, "fenced_first": 10.0, "fenced_last": 11.5}
+        self.assertFalse(online.online_move(STATUS, 0, rows(), unrecorded, limit)["checks"]["client_fence_within_limit"])
+        never_fenced = online.online_move(STATUS, 0, rows(), {"fenced": 0}, limit)
+        self.assertTrue(never_fenced["checks"]["client_fence_within_limit"])
+        self.assertEqual(never_fenced["client_fence_window_s"], 0.0)
 
     def test_a_fenced_move_fails(self):
         result = online.online_move(STATUS.replace("mode: online", "mode: fenced"), 0, rows(), None, 10)
@@ -75,7 +123,7 @@ class OnlineMoveTest(unittest.TestCase):
 
     def test_no_fence_or_no_cut_over_fails(self):
         self.assertFalse(online.online_move(STATUS, 0, rows(TIMELINE[:3]), None, 10)["checks"]["fenced"])
-        unfenced = online.online_move(STATUS, 0, rows(TIMELINE[:8]), None, 10)
+        unfenced = online.online_move(STATUS, 0, rows(TIMELINE[:7]), None, 10)
         self.assertFalse(unfenced["checks"]["last_attempt_cut_over"])
         self.assertFalse(online.online_move(STATUS, 1, rows(), None, 10)["checks"]["exited_0"])
         aborted = online.online_move(STATUS.replace("cleanup_pending", "aborted"), 0, rows(), None, 10)
@@ -137,6 +185,11 @@ class SlotOverLimitTest(unittest.TestCase):
         result = online.slot_over_limit(samples(10 * MIB, 90 * MIB, 140 * MIB), SLOT_FINAL, LIMITS)
         self.assertTrue(result["ok"], result["checks"])
         self.assertEqual(result["peak_retained_bytes"], 140 * MIB)
+        self.assertEqual(result["pg_wal_growth_bytes"], 0)
+
+    def test_pg_wal_growth_is_reported_from_the_first_sample(self):
+        grown = [dict(s, pg_wal=(900 + 64 * i) * MIB) for i, s in enumerate(samples(10 * MIB, 90 * MIB))]
+        self.assertEqual(online.slot_over_limit(grown, SLOT_FINAL, LIMITS)["pg_wal_growth_bytes"], 64 * MIB)
 
     def test_a_lost_or_unreserved_slot_fails(self):
         for state in ("lost", "unreserved"):
@@ -200,7 +253,10 @@ class CommandLineTest(unittest.TestCase):
         args = ["online-move", "--status", str(work / "status.txt"), "--exit-code", "0",
                 "--timeline", str(work / "steps.tsv"), "--fence-limit", "6", "--out", str(work / "o.json")]
         self.assertEqual(self.run_verdict(args), 0)
-        self.assertEqual(json.loads((work / "o.json").read_text())["fence_p99_s"], 5.1)
+        self.assertEqual(json.loads((work / "o.json").read_text())["fence_p99_s"], 1.6)
+        self.assertEqual(self.run_verdict(args + ["--max-lock-failures", "0"]), 1)
+        self.assertEqual(self.run_verdict(args[:-4] + ["--out", str(work / "d.json")]), 0)
+        self.assertEqual(json.loads((work / "d.json").read_text())["fence_limit_s"], online.KIND_FENCE_LIMIT_S)
         missing = ["online-move", "--status", str(work / "absent"), "--exit-code", "0",
                    "--timeline", str(work / "absent"), "--out", str(work / "m.json")]
         self.assertEqual(self.run_verdict(missing), 1)

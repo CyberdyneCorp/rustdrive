@@ -31,10 +31,12 @@ config:
       client_id: chaos
   # Phase 9: a mover killed under the fence costs a fence attempt (the next node unfences once
   # the budget is spent), and mover_kill_online.sh kills it in five fenced steps (fencing to
-  # cutting_over). Under online_move_under_load.sh's mixed load, kind's write transactions hold the
-  # tenant's gate for seconds (a trash purge's batch takes ~4 s), so most attempts find the fence
-  # lock not granted in its 3 waits of 500 ms (8 of 9 in one run, all 10 in another); the
-  # settings' maximum gives the move 20 tries before it aborts.
+  # cutting_over), so the settings' maximum gives the move 20 tries before it aborts. The
+  # release is shared, so online_move_under_load.sh runs with it too, but its verdict still fails
+  # when more attempts found the gate lock not granted than the default budget (3) allows
+  # (CHAOS_MAX_LOCK_FAILURES, 2): under the mixed load kind's write transactions can hold the
+  # tenant's gate for seconds (a trash purge's batch took ~4 s), starving the fence (8 of 9
+  # attempts in one run, all 10 in another; tasks.md 8.4 tracks the fix).
   move:
     online:
       max_fence_attempts: 20
