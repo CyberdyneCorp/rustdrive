@@ -362,9 +362,12 @@ pub(super) struct Replication {
     pub quiesce_retried: bool,
     /// How often `syncing` restarted a table sync that a worker error stopped (L10).
     pub sync_restarts: u32,
-    /// The destination's sync error count when the last restart happened: errors up to it
-    /// were retried, not failures.
+    /// The destination's sync error count when `syncing` ended: `syncing` judges its errors
+    /// by its restarts, so only errors beyond it fail a later step.
     pub excused_sync_errors: u64,
+    /// Since when (unix seconds) a copied table of the enabled subscription has had no
+    /// table-sync slot on the source (L10): past a grace the move aborts.
+    pub slotless_since: Option<i64>,
     /// Verification pass 1's progress (L15).
     pub pass1: pass1::Pass1,
     /// The destination's snapshot exported at cut-over for pass 3.
@@ -402,6 +405,7 @@ impl Replication {
                 .get("excused_sync_errors")
                 .and_then(Value::as_u64)
                 .unwrap_or(0),
+            slotless_since: value.get("slotless_since").and_then(Value::as_i64),
             pass1: value.get("pass1").map(pass1::Pass1::of).unwrap_or_default(),
             snapshot: value.get("snapshot").and_then(post_verify::Snapshot::of),
         }
@@ -417,6 +421,7 @@ impl Replication {
             "quiesce_retried": self.quiesce_retried,
             "sync_restarts": self.sync_restarts,
             "excused_sync_errors": self.excused_sync_errors,
+            "slotless_since": self.slotless_since,
             "pass1": self.pass1.to_value(),
             "snapshot": self.snapshot.as_ref().map(post_verify::Snapshot::to_value),
         })
@@ -434,7 +439,7 @@ fn from_unix_ms(ms: i64) -> Option<Timestamp> {
 }
 
 /// Why replication `progress` must abort the move (L7, L10): an apply error, a sync error
-/// `syncing` did not retry ([`Replication::excused_sync_errors`]), a conflict, a lost slot,
+/// beyond those of `syncing` ([`Replication::excused_sync_errors`]), a conflict, a lost slot,
 /// retained WAL at its share of the source's limit (or no limit at all), or a replication
 /// older than `move.online.max_sync_hours`.
 pub(super) fn unhealthy(
