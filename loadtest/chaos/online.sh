@@ -46,6 +46,40 @@ other_shard() {
   esac
 }
 
+# restart_count POD: how often the kubelet restarted POD's `postgres` container.
+restart_count() {
+  kc get pod "$1" -o jsonpath='{.status.containerStatuses[?(@.name=="postgres")].restartCount}'
+}
+
+pod_ready() {
+  [ "$(kc get pod "$1" -o jsonpath='{.status.conditions[?(@.type=="Ready")].status}')" = True ]
+}
+
+# server_restarted POD BEFORE: POD's container restarted since it counted BEFORE restarts, and
+# the pod is ready again.
+server_restarted() {
+  local count
+  count=$(restart_count "$1" 2> /dev/null) || return 1
+  [[ $count =~ ^[0-9]+$ ]] && [ "$count" -gt "$2" ] && pod_ready "$1" 2> /dev/null
+}
+
+# crash_server POD: an immediate shutdown of POD's PostgreSQL, as on a crash: SIGQUIT to the
+# postmaster (PID 1 of the `postgres` container; the kernel drops a SIGKILL to a namespace's init
+# from inside it), which exits without a checkpoint, so the next start runs crash recovery. The
+# kubelet restarts the container in the same pod. Deleting the StatefulSet's pod instead could
+# start its replacement on the same volume while the old container still stops: two servers on
+# one data directory. Waits up to CHAOS_RECOVERY_SECONDS (300) for the restarted server to be
+# ready; status 1 when it is not.
+crash_server() {
+  local before
+  before=$(restart_count "$1")
+  [[ $before =~ ^[0-9]+$ ]] || chaos_fail "no restart count for the postgres container of $1"
+  chaos_log "crashing the server in $1 (SIGQUIT to its postmaster)"
+  # The exec can end in error as the container stops under it; the restart count tells.
+  kc exec "$1" -c postgres -- kill -QUIT 1 || chaos_log "the exec of the kill in $1 ended in error"
+  chaos_until "${CHAOS_RECOVERY_SECONDS:-300}" server_restarted "$1" "$before"
+}
+
 # psql_in POD DB [PSQL ARGS...]: psql in POD's server on DB, SQL on stdin; tuples only,
 # unaligned, tab-separated, stopping at the first error.
 psql_in() {
@@ -208,6 +242,12 @@ await_resumed() {
     FROM tenant_moves WHERE id = '$1'" "$4" resumed
 }
 
+# await_sync ID OUT: the move's timeline into OUT (appended) until it syncs (`syncing` or
+# `catching_up`) or rests, for up to CHAOS_SYNC_WAIT_SECONDS (900); status 1 when the time ran out.
+await_sync() {
+  watch_move "$1" "${CHAOS_SYNC_WAIT_SECONDS:-900}" "syncing|catching_up|$RESTED" >> "$2"
+}
+
 # await_rest ID SECONDS OUT: the move's timeline into OUT (appended) until it rests.
 await_rest() {
   watch_move "$1" "$2" "$RESTED" >> "$3"
@@ -300,6 +340,19 @@ END
 SQL
 }
 
+# stepper_steps STEPS: STEPS (space-separated online steps, ONLINE_STEPS) as comma-separated SQL
+# literals; fails on a word that is not an online step (it is spliced into the stepper's SQL, and
+# a misspelt step would only show up as `missed`).
+stepper_steps() {
+  local step literals=
+  for step in $1; do
+    [[ " $ONLINE_STEPS " == *" $step "* ]] || chaos_fail "not an online step: '$step'"
+    literals+="'$step',"
+  done
+  [ -n "$literals" ] || chaos_fail "no step to kill in"
+  echo "${literals%,}"
+}
+
 # start_stepper ORG STEPS SECONDS: starts the stepper for ORG's next unfinished move (start it
 # before the move, so the move's first step is seen too), with STEPS (space-separated) to kill in
 # within SECONDS.
@@ -307,8 +360,7 @@ start_stepper() {
   local steps n
   [[ $1 =~ ^[A-Za-z0-9._-]+$ ]] || chaos_fail "unexpected organization: '$1'"
   [[ $3 =~ ^[0-9]+$ ]] || chaos_fail "unexpected stepper time: '$3'"
-  # shellcheck disable=SC2086 # one quoted SQL literal per step
-  steps=$(printf "'%s'," $2)
+  steps=$(stepper_steps "$2") || exit 1
   # shellcheck disable=SC2086 # one word per step
   n=$(set -- $2 && echo $#)
   STEP_OUT=$CHAOS_WORK/stepper.out
@@ -323,7 +375,7 @@ start_stepper() {
   catalog_session < "$CHAOS_WORK/stepper.fifo" > "$STEP_OUT" 2>&1 8>&- &
   STEP_PID=$!
   exec 7> "$CHAOS_WORK/stepper.fifo"
-  stepper_sql "$1" "${steps%,}" "$3" >&7
+  stepper_sql "$1" "$steps" "$3" >&7
 }
 
 STEPPER_LINE='^(NOTICE: +(HIT|END)\||ERROR:)'

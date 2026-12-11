@@ -14,9 +14,9 @@
 #    records through one at a time, so even a step that lasts milliseconds is seen; once a node
 #    waits on the row in that step, the stepper keeps the row: the node stalls at its next record
 #    of the move and dies in the step, not after it;
-# 2. the pod running the move (the worker running the CLI, the worker whose `tenants.mover`
-#    singleton holds the lease: its lease owner starts with the pod name, or, while no node holds
-#    the lease, the node waiting on the row) is force-deleted, and the scenario waits until its
+# 2. the pod running the move, named by the lease owner the stepper saw (the worker running the
+#    CLI, or the worker whose `tenants.mover` singleton holds the lease: its lease owner starts
+#    with the pod name), is force-deleted (a Deployment's pod), and the scenario waits until its
 #    connections to the catalog are gone;
 # 3. the stepper goes on (the stalled statement terminated, as the dead node's would be), and
 #    another node must take the move over: hold its lease, or move it past the step, within
@@ -55,15 +55,13 @@ out=$CHAOS_OUT/mover_kill_online
 STEP_LOG=$out/stepper.log
 kill_wait=${CHAOS_KILL_WAIT_SECONDS:-2400}
 
-# holder_pod OWNER ADDRESS: the pod running the move: the CLI's worker, the pod a worker's ID
-# names (`<pod>:<pid>:<start>`, the worker's HOSTNAME being its pod name), or, while no node
-# holds the lease, the pod at ADDRESS (the node waiting on the move's row).
+# holder_pod OWNER: the pod running the move, from its lease owner (the stepper stops a move
+# only under a live lease): the CLI's worker, or the pod a worker's ID names
+# (`<pod>:<pid>:<start>`, the worker's HOSTNAME being its pod name).
 holder_pod() {
   case $1 in
     cli:*) echo "$MOVE_POD" ;;
-    ?*) echo "${1%%:*}" ;;
-    *) kc get pods -o json | jq -r --arg ip "$2" \
-      'first(.items[] | select(.status.podIP == $ip) | .metadata.name) // empty' ;;
+    *) echo "${1%%:*}" ;;
   esac
 }
 
@@ -71,20 +69,20 @@ no_connections_from() {
   [ "$(connections_from "$1")" = 0 ]
 }
 
-# kill_holder N STEP OWNER ADDRESS: kills the pod running the move while the stepper stalls it at
-# its Nth hit, lets the stepper go on and waits for another node to resume the move; appends the
-# kill to kills.jsonl.
+# kill_holder N STEP OWNER: kills the pod running the move while the stepper stalls it at its Nth
+# hit, lets the stepper go on and waits for another node to resume the move; appends the kill to
+# kills.jsonl.
 kill_holder() {
   local n=$1 step=$2 owner=$3 pod ip killed=false resumed=false resumed_by='' line start
-  pod=$(holder_pod "$owner" "$4")
+  pod=$(holder_pod "$owner")
   ip=$(kc get pod "$pod" -o jsonpath='{.status.podIP}' 2> /dev/null || true)
   if [ -n "$ip" ] && chaos_delete "$pod"; then
     chaos_until 60 no_connections_from "$ip" && killed=true
   fi
   open_gate "$n"
   start=$(date +%s)
-  chaos_log "killed $pod (${owner:-no lease owner}) in $step: $killed; waiting for another node"
-  if line=$(await_resumed "$MOVE_ID" "$step" "${owner:--}" "${CHAOS_RESUME_SECONDS:-300}" | tail -n 1); then
+  chaos_log "killed $pod ($owner) in $step: $killed; waiting for another node"
+  if line=$(await_resumed "$MOVE_ID" "$step" "$owner" "${CHAOS_RESUME_SECONDS:-300}" | tail -n 1); then
     resumed=true
     resumed_by=$(cut -f3 <<< "$line")
     [ -n "$resumed_by" ] || resumed_by="(lease released; step $(cut -f4 <<< "$line"))"
@@ -100,11 +98,11 @@ kill_holder() {
 # kill_in_each_step: kills the node running the move in each step of `targets` the stepper stops
 # it in, until none is left, the move rests or CHAOS_KILL_WAIT_SECONDS (2400) ran out.
 kill_in_each_step() {
-  local kind n step owner waiting
+  local kind n step owner
   while next_hit $((kill_wait + 60)); do
-    IFS='|' read -r kind n step owner waiting <<< "$STEP_LINE"
+    IFS='|' read -r kind n step owner _ <<< "$STEP_LINE"
     [ "$kind" = HIT ] || break
-    kill_holder "$n" "$step" "$owner" "${waiting%%,*}"
+    kill_holder "$n" "$step" "$owner"
   done
   chaos_log "the stepper ended: ${STEP_LINE:-no answer in time}"
   stop_stepper

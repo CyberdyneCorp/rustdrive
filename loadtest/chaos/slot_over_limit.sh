@@ -9,15 +9,16 @@
 # which ALTER SYSTEM cannot override). The organization `<RUSTDRIVE_KIND_ORG>-p9c`
 # (CHAOS_SLOT_ORG) is placed on s1 with CHAOS_ORG_SEED_SECONDS (15) of uploads and moves online
 # to s0 (`--force`: planned's WAL estimate would refuse nothing here, but the limit is small on
-# purpose). Once the move syncs, the subscription's workers on s0 are stopped (SIGSTOP), and s1
-# writes CHAOS_WAL_ROWS (100000) rows per round into a scratch table of its `postgres` database,
+# purpose). Once the move syncs (within CHAOS_SYNC_WAIT_SECONDS, 900), the subscription's
+# workers on s0 are stopped (SIGSTOP), and s1 writes CHAOS_WAL_ROWS (100000) rows per round into a scratch table of its `postgres` database,
 # a few MB of WAL each, sampling the move's slots (retained WAL, wal_status) and pg_wal's size
 # every round. As soon as the move aborts, or a slot is past its limit, the workers continue
 # (SIGCONT) so the abort can tear the subscription down. Then:
 #
 # - the move aborted because its slots retained move.online.max_retained_wal_fraction of the
 #   limit, before any slot was `unreserved` or `lost`; the slots never retained the whole limit,
-#   and s1's pg_wal stayed within max_slot_wal_keep_size + max_wal_size: the disk stays bounded;
+#   which bounds the disk the move costs the source (s1's pg_wal within max_slot_wal_keep_size +
+#   max_wal_size is a sanity check only: max_wal_size dominates it on kind);
 # - the tenant is still on s1, every upload of its ledger downloads intact;
 # - neither shard holds a replication object within CHAOS_JANITOR_SECONDS (660);
 # - `rustdrive admin audit verify` passes for every organization.
@@ -181,7 +182,7 @@ main() {
   chaos_until "${CHAOS_RECOVERY_SECONDS:-300}" chaos_cluster_recovered || chaos_fail "the release did not recover"
   limits_json > "$out/limits.json"
   start_move "$org" s0 "$out" --force
-  watch_move "$MOVE_ID" 900 "syncing|catching_up|$RESTED" >> "$out/steps.tsv" || true
+  await_sync "$MOVE_ID" "$out/steps.tsv" || true
   step=$(tail -n 1 "$out/steps.tsv" | cut -f2)
   if [[ $step =~ ^(syncing|catching_up)$ ]]; then
     overgrow

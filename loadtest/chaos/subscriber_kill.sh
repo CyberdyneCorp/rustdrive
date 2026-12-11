@@ -7,9 +7,10 @@
 # After `run.sh up`: the organization `<RUSTDRIVE_KIND_ORG>-p9a` (CHAOS_SUBSCRIBER_ORG) is placed
 # on shard s0 and gets CHAOS_ORG_SEED_SECONDS (15) of uploads (online.sh prepare_org); then it
 # moves online to s1 from a worker pod. Once the move syncs (`syncing` or `catching_up`: the
-# subscription copies or streams), shard s1's server pod (CHAOS_S1_POD, postgres-s1-0: the
-# destination, where the subscription lives) is force-deleted; its StatefulSet starts it again
-# on the same volume. Then:
+# subscription copies or streams; waited for up to CHAOS_SYNC_WAIT_SECONDS, 900), the server of
+# shard s1 (in CHAOS_S1_POD, postgres-s1-0: the destination, where the subscription lives) is
+# crashed in place (online.sh crash_server: an immediate shutdown, then the kubelet restarts the
+# container in the same pod on the same volume). Then:
 #
 # - the kill landed mid-sync and the server came back within CHAOS_RECOVERY_SECONDS (300);
 # - the move rests within CHAOS_MOVE_TIMEOUT (1800 s): it resumed and cut over, or aborted, and
@@ -39,24 +40,17 @@ trap 'rm -rf "$CHAOS_WORK"' EXIT
 org=${CHAOS_SUBSCRIBER_ORG:-$(chaos_org p9a)}
 out=$CHAOS_OUT/subscriber_kill
 
-s1_ready() {
-  [ -n "$(chaos_live_pods app.kubernetes.io/name=postgres-s1)" ]
-}
-
-# kill_subscriber: once the move syncs, force-deletes the destination's server pod and waits for
-# its return; writes kill.json.
+# kill_subscriber: once the move syncs, crashes the destination's server in its pod (online.sh
+# crash_server) and waits for its return; writes kill.json.
 kill_subscriber() {
-  local step=none back=false uid start
-  if watch_move "$MOVE_ID" 900 "syncing|catching_up|$RESTED" >> "$out/steps.tsv"; then
+  local step=none back=false start
+  if await_sync "$MOVE_ID" "$out/steps.tsv"; then
     step=$(tail -n 1 "$out/steps.tsv" | cut -f2)
   fi
   if [[ $step =~ ^(syncing|catching_up)$ ]]; then
-    uid=$(chaos_uid "$CHAOS_S1_POD")
     start=$(date +%s)
-    chaos_log "the move is $step: killing the subscriber's server $CHAOS_S1_POD"
-    chaos_delete "$CHAOS_S1_POD"
-    s1_back() { [ "$(chaos_uid "$CHAOS_S1_POD" 2> /dev/null)" != "$uid" ] && s1_ready; }
-    chaos_until "${CHAOS_RECOVERY_SECONDS:-300}" s1_back && back=true
+    chaos_log "the move is $step: killing the subscriber's server in $CHAOS_S1_POD"
+    crash_server "$CHAOS_S1_POD" && back=true
     chaos_event kill-subscriber "$back" pod "$CHAOS_S1_POD" step "$step" recovered_s "$(($(date +%s) - start))"
   else
     chaos_log "the move was never seen syncing (last step: $step)"
