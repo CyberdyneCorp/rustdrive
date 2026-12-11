@@ -42,9 +42,10 @@ name: Scale
 #   6. online_move_under_load: the s0 organization moves online to s1 under the mixed load: no
 #      lost upload, exactly-once webhooks, a change cursor taken before the move sees every
 #      upload once after it, audit verify, the error budget, fence p99 within the kind
-#      threshold (5 s);
-#   7. subscriber_kill: s1's PostgreSQL (the subscriber) is killed while an organization syncs
-#      to it: the move resumes and cuts over, or aborts;
+#      threshold (4 s, below the 5 s cap), no fence out of its cap, at most 2 fence attempts
+#      without the gate lock, and the client's longest fenced upload bounded;
+#   7. subscriber_kill: s1's PostgreSQL (the subscriber) is crashed in its pod while an
+#      organization syncs to it: the move resumes and cuts over, or aborts;
 #   8. mover_kill_online: the node running an online move is killed in each online step and
 #      another node resumes it, until it cuts over;
 #   9. slot_over_limit: s1 restarts with max_slot_wal_keep_size = 256MB, the subscriber is
@@ -450,9 +451,12 @@ jobs:
     if: github.event_name != 'pull_request' && inputs.suite != 'phase7' && inputs.suite != 'phase8'
     # 16 GB of memory: 5 rustdrive pods, 4 RustFS pods, 3 Postgres pods and k6 on one machine.
     runs-on: ubuntu-24.04
-    # About 75 minutes: the move under load (8 min), the mover killed in ten steps (one lease of
-    # 60 s each), the subscriber kill and the slot limit (two restarts of s1).
-    timeout-minutes: 150
+    # About 40 minutes when green: 20 of setup (image builds from the cache, kind, the seed), the
+    # move under load (6 min), the mover killed in ten steps (12 min) and a minute or two each
+    # for the subscriber kill and the slot limit. Each scenario step has its own timeout, and the
+    # scripts' own waits are capped below it (env), so a hang fails its step (the cluster state is
+    # still collected) instead of using up the job: 35 + 35 + 50 + 30 minutes and the setup.
+    timeout-minutes: 180
     steps:
       - name: Free disk space
         run: |
@@ -519,21 +523,39 @@ jobs:
           CHAOS_K6: ${{ github.workspace }}/.compat/tools/bin/k6
           CHAOS_RUSTDRIVE: ${{ github.workspace }}/.compat/scale/rustdrive
         run: loadtest/chaos/run.sh up
+      # Each scenario's waits (move, sync, kills; the janitor's 660 s) stay within its step's
+      # timeout, so a hang fails the step with its report instead of cancelling the job.
       - name: Online tenant move under load (online_move_under_load)
         id: online_move_under_load
         if: ${{ !cancelled() && steps.seed.outcome == 'success' }}
+        timeout-minutes: 35
+        env:
+          CHAOS_MOVE_TIMEOUT: "900"
         run: loadtest/chaos/online_move_under_load.sh
       - name: Subscriber killed mid-sync (subscriber_kill)
         id: subscriber_kill
         if: ${{ !cancelled() && steps.seed.outcome == 'success' }}
+        timeout-minutes: 35
+        env:
+          CHAOS_SYNC_WAIT_SECONDS: "300"
+          CHAOS_MOVE_TIMEOUT: "600"
         run: loadtest/chaos/subscriber_kill.sh
       - name: Mover killed in each online step (mover_kill_online)
         id: mover_kill_online
         if: ${{ !cancelled() && steps.seed.outcome == 'success' }}
+        timeout-minutes: 50
+        env:
+          CHAOS_KILL_WAIT_SECONDS: "1500"
+          CHAOS_MOVE_TIMEOUT: "1800"
         run: loadtest/chaos/mover_kill_online.sh
       - name: Slot over its limit (slot_over_limit)
         id: slot_over_limit
         if: ${{ !cancelled() && steps.seed.outcome == 'success' }}
+        timeout-minutes: 30
+        env:
+          CHAOS_SYNC_WAIT_SECONDS: "300"
+          CHAOS_SLOT_SECONDS: "300"
+          CHAOS_MOVE_TIMEOUT: "300"
         run: loadtest/chaos/slot_over_limit.sh
       - name: Summary
         if: always()
@@ -559,8 +581,9 @@ jobs:
           } >> "$GITHUB_STEP_SUMMARY"
           mkdir -p "$CHAOS_OUT"
           jq 'map_values(.outcome)' <<< "$OUTCOMES" > "$CHAOS_OUT/steps.json"
+      # Also on a cancelled run (the job's timeout): that is when the logs tell most.
       - name: Cluster state
-        if: failure()
+        if: failure() || cancelled()
         run: |
           mkdir -p "$CHAOS_OUT/cluster"
           kubectl get pods -A -o wide > "$CHAOS_OUT/cluster/pods.txt" 2>&1 || true
