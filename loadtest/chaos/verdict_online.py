@@ -4,9 +4,9 @@ verdict.py wires them as subcommands; each takes what a scenario script wrote an
 object with `ok`:
 
 - `online_move` (online_move_under_load.sh): the online move exited 0 and cut over, in online
-  mode; its fence attempts, read from the step timeline (`timeline`), each from entering
-  `fencing` to leaving the fenced steps, have a p99 (nearest rank) within the kind threshold,
-  none ran out of `move.online.max_fence_seconds` (it unfenced from `draining`, `final_sync` or
+  mode; its fence attempts that got the gate lock, read from the step timeline (`timeline`),
+  each from entering `fencing` to leaving the fenced steps, have a p99 (nearest rank) within
+  the kind threshold, none ran out of `move.online.max_fence_seconds` (it unfenced from `draining`, `final_sync` or
   `verifying`), at most `max_lock_failures` never got the gate lock (left `fencing` straight
   back for `catching_up`: fence starvation), and the last one cut over; the longest time one
   ledger upload was refused with `tenant_moving` (`fenced_window_max`) is within the threshold
@@ -134,7 +134,10 @@ def online_move(
     max_lock_failures: int = MAX_LOCK_FAILURES,
 ) -> dict:
     attempts = fence_attempts(rows)
-    durations = [a["seconds"] for a in attempts if a["seconds"] is not None]
+    # An attempt that never got the gate lock never fenced the tenant (the mover records no
+    # fenced time for it either); lock_failures_within_budget bounds those.
+    fences = [a for a in attempts if a["outcome"] != "lock_not_granted"]
+    durations = [a["seconds"] for a in fences if a["seconds"] is not None]
     outcomes = [a["outcome"] for a in attempts]
     lock_failures = outcomes.count("lock_not_granted")
     fence_p99 = p99(durations)
@@ -146,7 +149,7 @@ def online_move(
         "exited_0": exit_code == 0,
         "cut_over": step in MOVED_STEPS,
         "online": status_field(status, "mode") == "online",
-        "fenced": bool(attempts) and len(durations) == len(attempts),
+        "fenced": bool(fences) and len(durations) == len(fences),
         "last_attempt_cut_over": bool(attempts) and outcomes[-1] == "cut_over",
         "fence_p99_within_limit": fence_p99 is not None and fence_p99 <= limit,
         "no_fence_ran_out": "unfenced" not in outcomes,

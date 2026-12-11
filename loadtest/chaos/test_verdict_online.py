@@ -81,7 +81,8 @@ class OnlineMoveTest(unittest.TestCase):
     def test_a_move_that_cut_over_within_the_limit_passes(self):
         result = online.online_move(STATUS, 0, rows(), LEDGER, online.KIND_FENCE_LIMIT_S)
         self.assertTrue(result["ok"], result["checks"])
-        self.assertEqual((result["fence_p99_s"], result["fence_max_s"], result["client_fenced_s"]), (1.6, 1.6, 1.5))
+        # The attempt that never got the lock never fenced: only the fence that cut over counts.
+        self.assertEqual((result["fence_p99_s"], result["fence_max_s"], result["client_fenced_s"]), (1.2, 1.2, 1.5))
         self.assertEqual((result["lock_failures"], result["client_fence_window_s"]), (1, 2.0))
 
     def test_the_kind_threshold_is_below_the_fence_cap(self):
@@ -89,7 +90,7 @@ class OnlineMoveTest(unittest.TestCase):
         self.assertLess(online.KIND_FENCE_LIMIT_S, 5.0)
 
     def test_a_fence_over_the_kind_threshold_fails(self):
-        result = online.online_move(STATUS, 0, rows(), LEDGER, 1.5)
+        result = online.online_move(STATUS, 0, rows(), LEDGER, 1.0)
         self.assertFalse(result["checks"]["fence_p99_within_limit"])
         self.assertFalse(result["ok"])
 
@@ -106,6 +107,14 @@ class OnlineMoveTest(unittest.TestCase):
         self.assertEqual(starved["lock_failures"], 3)
         self.assertFalse(starved["checks"]["lock_failures_within_budget"])
         self.assertTrue(online.online_move(STATUS, 0, rows(lock_failures(3)), LEDGER, 10, max_lock_failures=3)["ok"])
+
+    def test_a_move_starved_of_the_lock_until_it_aborted_never_fenced(self):
+        # As a kind run: every attempt lock_not_granted, the last one's abort taking 7 s.
+        starved = lock_failures(3)[:-7] + ["30000\tfencing\tcli:1:a\t3", "37000\taborted\t\t3"]
+        result = online.online_move(STATUS.replace("cleanup_pending", "aborted"), 1, rows(starved), LEDGER, 10)
+        self.assertEqual((result["lock_failures"], result["fence_p99_s"]), (4, None))
+        self.assertFalse(result["checks"]["fenced"])
+        self.assertFalse(result["checks"]["lock_failures_within_budget"])
 
     def test_the_client_fence_window_is_bounded(self):
         limit = online.KIND_FENCE_LIMIT_S
@@ -253,7 +262,7 @@ class CommandLineTest(unittest.TestCase):
         args = ["online-move", "--status", str(work / "status.txt"), "--exit-code", "0",
                 "--timeline", str(work / "steps.tsv"), "--fence-limit", "6", "--out", str(work / "o.json")]
         self.assertEqual(self.run_verdict(args), 0)
-        self.assertEqual(json.loads((work / "o.json").read_text())["fence_p99_s"], 1.6)
+        self.assertEqual(json.loads((work / "o.json").read_text())["fence_p99_s"], 1.2)
         self.assertEqual(self.run_verdict(args + ["--max-lock-failures", "0"]), 1)
         self.assertEqual(self.run_verdict(args[:-4] + ["--out", str(work / "d.json")]), 0)
         self.assertEqual(json.loads((work / "d.json").read_text())["fence_limit_s"], online.KIND_FENCE_LIMIT_S)
