@@ -184,17 +184,18 @@ def shard_down(k6: dict | None, rows: list[dict], down_at: float, up_at: float, 
     }
 
 
-# `2026-12-09 23:52:06.9551 +00:00:00`: how `move-status` prints a time.
-STATUS_TIME = re.compile(r"(\d{4}-\d\d-\d\d) (\d\d:\d\d:\d\d)(?:\.(\d+))? ([+-]\d\d):(\d\d)(?::\d\d)?")
+# `2026-12-09 23:52:06.9551 +00:00:00`: how `move-status` prints a time; the hour is not
+# zero-padded (`2026-12-11 5:07:35.023545 +00:00:00`).
+STATUS_TIME = re.compile(r"(\d{4}-\d\d-\d\d) (\d{1,2})(:\d\d:\d\d)(?:\.(\d+))? ([+-]\d\d):(\d\d)(?::\d\d)?")
 
 
 def status_time(text: str) -> datetime | None:
     found = STATUS_TIME.search(text)
     if not found:
         return None
-    day, clock, fraction, hours, minutes = found.groups()
+    day, hour, rest, fraction, hours, minutes = found.groups()
     micros = (fraction or "0")[:6].ljust(6, "0")
-    return datetime.fromisoformat(f"{day}T{clock}.{micros}{hours}:{minutes}")
+    return datetime.fromisoformat(f"{day}T{hour.zfill(2)}{rest}.{micros}{hours}:{minutes}")
 
 
 def move(status: str, exit_code: int, ledger: dict | None) -> dict:
