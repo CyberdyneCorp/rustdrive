@@ -86,32 +86,28 @@ class LedgerTest(unittest.TestCase):
         stats.record(upload.answers, upload.fenced_at)
         self.assertEqual((stats.final_5xx, stats.fenced), (1, 5))
 
-    def test_the_fenced_window_runs_from_the_first_fenced_answer_to_the_accepting_one(self):
-        # Phase 9: the per-upload window bounds one online fence as the client saw it.
-        times = iter([10.0, 10.5, 11.0, 12.25])
+    def test_the_fenced_window_is_the_longest_upload_fence_and_a_pause(self):
+        # Phase 9: the per-upload window bounds one online fence as the client saw it: first to
+        # last fenced answer, then the pause before the attempt that got through.
+        times = iter([10.0, 10.5, 11.0])
         self.state.fail = [(503, "tenant_moving")] * 3
         upload = ledger.upload_one(self.api, "folder", "base", b"x", no_sleep, lambda: next(times))
-        self.assertEqual((upload.fenced_at, upload.fence_ended_at), ([10.0, 10.5, 11.0], 12.25))
+        self.assertEqual(upload.fenced_at, [10.0, 10.5, 11.0])
         stats = ledger.Stats()
-        stats.record(upload.answers, upload.fenced_at, upload.fence_ended_at)
-        stats.record(*self.fenced_upload([20.0], 20.5))
-        self.assertEqual((stats.acknowledged, stats.fenced, stats.fenced_window_max), (2, 4, 2.25))
-
-    def test_retries_after_the_fence_do_not_lengthen_the_window(self):
-        times = iter([10.0, 11.0, 99.0])
-        self.state.fail = [(503, "tenant_moving"), 503]
-        upload = ledger.upload_one(self.api, "folder", "base", b"x", no_sleep, lambda: next(times))
-        self.assertEqual((upload.answers[-1].status, upload.fence_ended_at), (201, 11.0))
+        stats.record(upload.answers, upload.fenced_at)
+        stats.record([Response(503), Response(201)], [20.0])
+        window = 1.0 + ledger.FENCE_PAUSE_S
+        self.assertEqual((stats.acknowledged, stats.fenced, stats.fenced_window_max), (2, 4, window))
 
     def test_an_upload_never_fenced_has_no_window(self):
-        upload = ledger.upload_one(self.api, "folder", "base", b"x", no_sleep, lambda: 1 / 0)
-        self.assertIsNone(upload.fence_ended_at)
         stats = ledger.Stats()
-        stats.record(upload.answers, upload.fenced_at, upload.fence_ended_at)
+        stats.record([Response(201)], [])
         self.assertEqual((stats.fenced, stats.fenced_window_max), (0, 0.0))
 
-    def fenced_upload(self, fenced_at, ended_at):
-        return [Response(503)] * len(fenced_at) + [Response(201)], fenced_at, ended_at
+    def test_the_ledger_pause_is_the_one_the_online_verdict_allows(self):
+        import verdict_online
+
+        self.assertEqual(ledger.FENCE_PAUSE_S, verdict_online.LEDGER_FENCE_PAUSE_S)
 
     def test_a_503_of_another_code_uses_up_the_attempts(self):
         self.state.fail = [(503, "shard_unavailable")] * ledger.UPLOAD_ATTEMPTS

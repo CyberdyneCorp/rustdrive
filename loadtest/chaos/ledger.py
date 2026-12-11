@@ -13,9 +13,10 @@ second upload of the same name would be a 409); retried attempts are counted apa
 5xx budget excludes them (verdict.py). A 503 `tenant_moving` (a tenant move fences the
 organization's writes, phase 8) is retried too, every FENCE_PAUSE_S for up to FENCE_WAIT_S,
 without using up the attempts: it is counted as retried and as `fenced`, with the times of the
-first and last fenced answer, the fence as the client saw it, and `fenced_window_max`, the
-longest time from one upload's first fenced answer to its first answer that was not fenced
-(phase 9's per-fence bound; transient retries after the fence do not count). `verify` downloads every ledger entry and compares its
+first and last fenced answer, the fence as the client saw it, and `fenced_window_max`: for the
+upload refused longest, its first to last fenced answer plus the pause before the attempt that
+followed (phase 9's per-fence bound; that attempt's own latency is not the fence). `verify`
+downloads every ledger entry and compares its
 SHA-256: an acknowledged upload that is gone or different is a lost upload.
 """
 
@@ -60,19 +61,14 @@ class Stats:
     fenced_last: float | None = None
     fenced_window_max: float = 0.0
 
-    def record(
-        self,
-        answers: list[Response],
-        fenced_at: list[float] | None = None,
-        fence_ended_at: float | None = None,
-    ) -> None:
+    def record(self, answers: list[Response], fenced_at: list[float] | None = None) -> None:
         self.requests += len(answers)
         self.retried += len(answers) - 1
         if fenced_at:
             self.fenced += len(fenced_at)
             self.fenced_first = self.fenced_first or fenced_at[0]
             self.fenced_last = fenced_at[-1]
-            window = (fence_ended_at or fenced_at[-1]) - fenced_at[0]
+            window = fenced_at[-1] - fenced_at[0] + FENCE_PAUSE_S
             self.fenced_window_max = max(self.fenced_window_max, round(window, 3))
         last = answers[-1].status
         if last == 201:
@@ -101,14 +97,12 @@ def fenced(answer: Response) -> bool:
 
 @dataclass
 class Upload:
-    """The answers of one upload's attempts, the last attempt's name, when each fenced answer
-    arrived, and when the first answer after them that was not fenced arrived (None when the
-    upload was never fenced or gave up fenced)."""
+    """The answers of one upload's attempts, the last attempt's name, and when each fenced
+    answer arrived."""
 
     answers: list[Response]
     name: str
     fenced_at: list[float]
-    fence_ended_at: float | None = None
 
 
 def upload_one(api: Api, folder: str, base: str, body: bytes, sleep=time.sleep, clock=time.time) -> Upload:
@@ -123,7 +117,6 @@ def upload_one(api: Api, folder: str, base: str, body: bytes, sleep=time.sleep, 
 
     answers: list[Response] = []
     failures = 0
-    ended = None
     while True:
         answers.append(attempt())
         if fenced(answers[-1]):
@@ -132,17 +125,13 @@ def upload_one(api: Api, folder: str, base: str, body: bytes, sleep=time.sleep, 
                 break
             sleep(FENCE_PAUSE_S)
             continue
-        if fenced_at and ended is None:
-            ended = clock()
         if not answers[-1].transient:
             break
         failures += 1
         if failures >= UPLOAD_ATTEMPTS:
             break
         sleep(RETRY_PAUSE_S * failures)
-    if fenced(answers[-1]):
-        ended = None
-    return Upload(answers, names[-1], fenced_at, ended)
+    return Upload(answers, names[-1], fenced_at)
 
 
 def ledger_entry(answer: Response, name: str, body: bytes) -> dict:
@@ -166,7 +155,7 @@ def run_uploads(api: Api, args, stop, sleep=time.sleep) -> Stats:
             sequence += 1
             body = os.urandom(args.size_kib * 1024)
             upload = upload_one(api, args.folder, f"chaos-{run}-{sequence}", body, sleep)
-            stats.record(upload.answers, upload.fenced_at, upload.fence_ended_at)
+            stats.record(upload.answers, upload.fenced_at)
             if upload.answers[-1].status == 201:
                 ledger.write(json.dumps(ledger_entry(upload.answers[-1], upload.name, body)) + "\n")
                 ledger.flush()
