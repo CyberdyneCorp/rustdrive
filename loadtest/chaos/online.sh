@@ -218,8 +218,8 @@ await_rest() {
 # it commits whenever a node waits on the row and locks the row again before that node's next
 # record (the waiting node holds the row's tuple lock, so it goes first), so no step passes
 # unseen, however short. Claims skip a locked row (`FOR UPDATE SKIP LOCKED`), so the stepper
-# leaves the row free while no lease is live (a node can take the move over) and for 20 ms after
-# each second nobody waited on it (the lease holder's own claim on its tick can pass).
+# leaves the row free while no lease is live, for a node to take the move over (the lease holder
+# itself only renews and records, which wait on the row).
 # When a node waits on the row while the row is in a step still to kill, that node is stalled at
 # its next record in the step: the stepper prints `HIT|n|step|lease_owner|addresses of the waiting
 # nodes` and keeps the row until gate n opens; then it terminates the statements still waiting on
@@ -246,7 +246,6 @@ DECLARE
   s text;
   owner text;
   until timestamptz;
-  held timestamptz;
   live boolean;
   waiting text;
   mid uuid;
@@ -276,13 +275,12 @@ BEGIN
     END IF;
     SELECT step, coalesce(lease_owner, ''), lease_until INTO s, owner, until
       FROM tenant_moves WHERE id = mid FOR UPDATE;
-    held := clock_timestamp();
     LOOP
       PERFORM pg_stat_clear_snapshot();
       SELECT string_agg(coalesce(host(client_addr), ''), ',') INTO waiting FROM pg_stat_activity
         WHERE pg_backend_pid() = ANY (pg_blocking_pids(pid));
       EXIT WHEN waiting IS NOT NULL OR owner = '' OR until IS NULL OR until <= clock_timestamp()
-        OR clock_timestamp() > held + interval '1 second' OR clock_timestamp() > deadline;
+        OR clock_timestamp() > deadline;
       PERFORM pg_sleep(0.005);
     END LOOP;
     IF waiting IS NOT NULL AND owner <> '' AND s = ANY (remaining) THEN
@@ -296,9 +294,6 @@ BEGIN
         WHERE pg_backend_pid() = ANY (pg_blocking_pids(pid));
     END IF;
     COMMIT;
-    IF waiting IS NULL THEN
-      PERFORM pg_sleep(0.02);
-    END IF;
   END LOOP;
 END
 \$\$;
