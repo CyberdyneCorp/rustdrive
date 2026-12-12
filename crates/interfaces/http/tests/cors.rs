@@ -133,3 +133,51 @@ async fn without_configured_origins_cors_is_off() {
         .unwrap();
     assert_eq!(header(&res, "access-control-allow-origin"), None);
 }
+
+/// The tus capabilities request: `OPTIONS /v1/uploads`, as the CLI sends it (no `Origin`).
+fn capabilities(origin: Option<&str>) -> Request<Body> {
+    let builder = Request::builder()
+        .method(Method::OPTIONS)
+        .uri("/v1/uploads")
+        .header("authorization", format!("Bearer {TOKEN}"));
+    let builder = match origin {
+        Some(origin) => builder.header("origin", origin),
+        None => builder,
+    };
+    builder.body(Body::empty()).unwrap()
+}
+
+/// Regression: with CORS on, tower-http answered every `OPTIONS` as a preflight, so the
+/// capabilities request never reached the router and `rustdrive cp` of a file over 8 MiB failed
+/// with "every chunk but the last must be a multiple of 5 MiB".
+#[tokio::test]
+async fn with_cors_on_the_tus_capabilities_request_reaches_the_router() {
+    let res = app(&[WEB]).oneshot(capabilities(None)).await.unwrap();
+    assert!(res.status().is_success(), "{}", res.status());
+    assert!(
+        header(&res, "rustdrive-chunk-multiple").is_some(),
+        "no chunk multiple: {:?}",
+        res.headers()
+    );
+    assert!(header(&res, "tus-version").is_some());
+    assert_eq!(header(&res, "access-control-allow-origin"), None);
+}
+
+#[tokio::test]
+async fn a_listed_origin_reads_the_tus_capabilities() {
+    let res = app(&[WEB]).oneshot(capabilities(Some(WEB))).await.unwrap();
+    assert!(res.status().is_success(), "{}", res.status());
+    assert!(header(&res, "rustdrive-chunk-multiple").is_some());
+    assert_eq!(header(&res, "access-control-allow-origin"), Some(WEB));
+    let exposed = header(&res, "access-control-expose-headers").unwrap();
+    assert!(exposed.contains("rustdrive-chunk-multiple"), "{exposed}");
+}
+
+#[tokio::test]
+async fn an_unlisted_origin_reads_no_cors_headers_on_the_capabilities() {
+    let res = app(&[WEB])
+        .oneshot(capabilities(Some("https://evil.example")))
+        .await
+        .unwrap();
+    assert_eq!(header(&res, "access-control-allow-origin"), None);
+}
