@@ -9,6 +9,11 @@ Rustdrive service client (whose graph holds the installed model), and removes th
 Every matrix cell starts its object IDs at a random point and every test deletes the
 relationships it wrote, so the dev graph is left as it was.
 
+The operator table (tui-console K11) runs on every pass but never on the graph: its permission,
+`drive.operator.read`, arrives in the token's `org_permissions` for the operator organization,
+so no matrix account needs it. deploy/pyloros/test_setup.py checks that setup.sh grants it to the
+`operator` role and to no other.
+
 Usage: python3 tests/pyloros/authz_matrix.py [--env-file PATH] [--pyloros-url URL] [--keep]
        [-- test binary arguments, e.g. --nocapture or a test name]
 Needs the operator's and the service client's credentials in the env file

@@ -54,6 +54,9 @@ ROLES = {
     "admin": "Rustdrive tenant administrator",
     "member": "Rustdrive member",
     "guest": "Rustdrive guest (only what is shared with them)",
+    # Granted only in the operator organization (operator.org_id): Rustdrive ignores the
+    # permission in any other organization, and the role maps to no product role.
+    "operator": "Rustdrive installation operator (read-only operator API; operator org only)",
 }
 
 # The service client's permission catalog and what each role grants (docs/authz.md). User tokens
@@ -66,10 +69,18 @@ PRODUCT_PERMISSIONS = {
     "drive.admin.groups": "Create groups and manage their members",
     "drive.admin.metadata_schemas": "Register metadata schemas",
 }
+# Installation-wide permissions (tui-console K11). They count only in the operator organization
+# and no product role implies them, so the tenant admin role never grants one.
+INSTALL_PERMISSIONS = {
+    "drive.operator.read": "Read the installation's operator view (operator organization only)",
+}
+# Everything the service client's catalog holds.
+PERMISSION_CATALOG = {**PRODUCT_PERMISSIONS, **INSTALL_PERMISSIONS}
 ROLE_PERMISSIONS = {
     "admin": sorted(PRODUCT_PERMISSIONS),
     "member": ["drive.create_shared"],
     "guest": [],
+    "operator": sorted(INSTALL_PERMISSIONS),
 }
 
 # The web app's dev server (npm run dev) and the compose `web` profile (deploy/web).
@@ -279,7 +290,7 @@ def keys(items: list) -> list[str]:
 
 
 def ensure_permissions(cli: Cyberauth, report: Report, service_client_id: str) -> None:
-    """Makes the catalog equal PRODUCT_PERMISSIONS: adds missing keys, deletes unknown ones.
+    """Makes the catalog equal PERMISSION_CATALOG: adds missing keys, deletes unknown ones.
 
     Pyloros cannot update a description, so a key whose description differs is deleted and
     created again. Deleting a key drops it from every role; ensure_role_permissions, which runs
@@ -287,10 +298,10 @@ def ensure_permissions(cli: Cyberauth, report: Report, service_client_id: str) -
     """
     listed = cli.run("clients", "permissions", "list", service_client_id)["permissions"]
     existing = {item["key"]: item.get("description") for item in listed}
-    for key in sorted(set(existing) - set(PRODUCT_PERMISSIONS)):
+    for key in sorted(set(existing) - set(PERMISSION_CATALOG)):
         cli.run("clients", "permissions", "delete", service_client_id, key, "--yes", parse=False)
         report.changed(f"permission {key} on rustdrive-service deleted (not in the product catalog)")
-    for key, description in PRODUCT_PERMISSIONS.items():
+    for key, description in PERMISSION_CATALOG.items():
         if existing.get(key) == description:
             report.unchanged(f"permission {key} on rustdrive-service")
             continue

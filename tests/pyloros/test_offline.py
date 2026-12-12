@@ -139,8 +139,15 @@ class RoleCatalog(unittest.TestCase):
     def test_roles_grant_only_catalog_permissions_in_sorted_order(self) -> None:
         self.assertEqual(set(setup.ROLE_PERMISSIONS), set(setup.ROLES))
         for role, granted in setup.ROLE_PERMISSIONS.items():
-            self.assertTrue(set(granted) <= set(setup.PRODUCT_PERMISSIONS), role)
+            self.assertTrue(set(granted) <= set(setup.PERMISSION_CATALOG), role)
             self.assertEqual(granted, sorted(granted), role)  # compared with Pyloros' sorted listing
+
+    def test_only_the_operator_role_grants_the_install_permission(self) -> None:
+        self.assertEqual(sorted(setup.INSTALL_PERMISSIONS), ["drive.operator.read"])
+        self.assertEqual(setup.ROLE_PERMISSIONS["operator"], ["drive.operator.read"])
+        for role, granted in setup.ROLE_PERMISSIONS.items():
+            if role != "operator":
+                self.assertFalse(set(granted) & set(setup.INSTALL_PERMISSIONS), role)
 
     def test_listing_keys_accepts_objects_and_strings(self) -> None:
         self.assertEqual(setup.keys([{"key": "b"}, "a"]), ["a", "b"])
@@ -161,7 +168,7 @@ class FakeCli:
 
 
 class PermissionCatalog(unittest.TestCase):
-    """setup.sh makes the client's permission catalog equal PRODUCT_PERMISSIONS."""
+    """setup.sh makes the client's permission catalog equal PERMISSION_CATALOG."""
 
     def ensure(self, catalog: dict[str, str]) -> tuple[FakeCli, setup.Report]:
         cli, report = FakeCli(catalog), setup.Report()
@@ -170,21 +177,21 @@ class PermissionCatalog(unittest.TestCase):
         return cli, report
 
     def test_an_exact_catalog_changes_nothing(self) -> None:
-        cli, report = self.ensure(setup.PRODUCT_PERMISSIONS)
+        cli, report = self.ensure(setup.PERMISSION_CATALOG)
         self.assertEqual(cli.calls, [])
         self.assertEqual(report.changes, [])
 
     def test_missing_keys_are_created(self) -> None:
         cli, _ = self.ensure({})
-        self.assertEqual(cli.calls, [("create", "svc", key) for key in setup.PRODUCT_PERMISSIONS])
+        self.assertEqual(cli.calls, [("create", "svc", key) for key in setup.PERMISSION_CATALOG])
 
     def test_unknown_keys_are_deleted(self) -> None:
-        cli, report = self.ensure({**setup.PRODUCT_PERMISSIONS, "drive.retired": "Gone"})
+        cli, report = self.ensure({**setup.PERMISSION_CATALOG, "drive.retired": "Gone"})
         self.assertEqual(cli.calls, [("delete", "svc", "drive.retired")])
         self.assertEqual(len(report.changes), 1)
 
     def test_a_changed_description_is_recreated(self) -> None:
-        cli, _ = self.ensure({**setup.PRODUCT_PERMISSIONS, "drive.admin.keys": "Old text"})
+        cli, _ = self.ensure({**setup.PERMISSION_CATALOG, "drive.admin.keys": "Old text"})
         self.assertEqual(cli.calls, [("delete", "svc", "drive.admin.keys"), ("create", "svc", "drive.admin.keys")])
 
 
