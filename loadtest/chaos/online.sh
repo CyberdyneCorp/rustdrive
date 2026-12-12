@@ -476,10 +476,11 @@ await_no_replication_objects() {
   chaos_log "replication objects after $(($(date +%s) - started)) s: $(awk -F'\t' '$3 != 0' "$1" | tr '\n' ' ')"
 }
 
-# audit_report OUT: audit verify for every organization (client.sh) into OUT/audit.tsv, judged.
+# audit_report OUT ORG: audit verify for every organization (client.sh) into OUT/audit.tsv, judged;
+# ORG, the organization the scenario moved, must be among them.
 audit_report() {
   : > "$CHAOS_OUT/audit.txt"
   audit_results > "$1/audit.tsv" || chaos_log "listing or verifying the tenants failed"
   cp "$CHAOS_OUT/audit.txt" "$1/" 2> /dev/null || true
-  python3 -I "$chaos_dir/verdict.py" audit --results "$1/audit.tsv" --out "$1/audit.json" || true
+  python3 -I "$chaos_dir/verdict.py" audit --results "$1/audit.tsv" --expect "$2" --out "$1/audit.json" || true
 }

@@ -140,7 +140,7 @@ class OnlineMoveTest(unittest.TestCase):
 
 
 class ReplicationTest(unittest.TestCase):
-    CLEAN = [[shard, kind, "0"] for shard in ("s0", "s1") for kind in ("publication", "slot", "origin")]
+    CLEAN = [[shard, kind, "0"] for shard in ("s0", "s1") for kind in online.REPLICATION_KINDS]
 
     def test_no_object_on_either_shard_passes(self):
         self.assertTrue(online.replication(self.CLEAN)["ok"])
@@ -151,9 +151,16 @@ class ReplicationTest(unittest.TestCase):
         self.assertEqual(result["left"], [{"shard": "s0", "kind": "slot", "count": 2}])
 
     def test_an_unreachable_shard_or_one_shard_alone_fails(self):
-        self.assertFalse(online.replication(self.CLEAN[:3])["ok"])
+        self.assertFalse(online.replication(self.CLEAN[:5])["ok"])
         self.assertFalse(online.replication(self.CLEAN + [["s1", "unreachable", "x"]])["ok"])
         self.assertFalse(online.replication([])["ok"])
+
+    def test_a_kind_not_counted_on_a_shard_fails_and_is_named(self):
+        for kind in online.REPLICATION_KINDS:
+            rows = [row for row in self.CLEAN if row != ["s1", kind, "0"]]
+            result = online.replication(rows)
+            self.assertFalse(result["ok"], kind)
+            self.assertEqual(result["uncounted"], [f"s1:{kind}"])
 
 
 FINAL_MOVED = {"step": "cleanup_pending", "from": "s0", "to": "s1", "shard": "s1", "error": ""}
@@ -272,8 +279,11 @@ class CommandLineTest(unittest.TestCase):
 
     def test_replication_and_mover_kill_from_files(self):
         work = Path(tempfile.mkdtemp())
-        (work / "objects.tsv").write_text("s0\tslot\t0\ns1\tslot\t0\n")
+        clean = "".join(f"{shard}\t{kind}\t0\n" for shard in ("s0", "s1") for kind in online.REPLICATION_KINDS)
+        (work / "objects.tsv").write_text(clean)
         self.assertEqual(self.run_verdict(["replication", "--objects", str(work / "objects.tsv"), "--out", "-"]), 0)
+        (work / "slots.tsv").write_text("s0\tslot\t0\ns1\tslot\t0\n")
+        self.assertEqual(self.run_verdict(["replication", "--objects", str(work / "slots.tsv"), "--out", "-"]), 1)
         (work / "kills.jsonl").write_text(json.dumps(kill("syncing")) + "\n")
         (work / "final.json").write_text(json.dumps(FINAL_MOVED))
         args = ["mover-kill", "--kills", str(work / "kills.jsonl"), "--steps", "syncing",

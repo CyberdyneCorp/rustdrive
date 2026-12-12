@@ -83,7 +83,7 @@ main() {
   chaos_until "${CHAOS_RECOVERY_SECONDS:-300}" chaos_cluster_recovered || chaos_log "the release did not recover"
   verify_org_ledger "$org" "$out/ledger-verify.json"
   await_no_replication_objects "$out/replication.tsv"
-  audit_report "$out"
+  audit_report "$out" "$org"
   cp "$CHAOS_EVENTS" "$out/" 2> /dev/null || true
   report
 }
