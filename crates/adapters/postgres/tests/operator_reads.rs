@@ -1,7 +1,8 @@
 //! The operator API's reads over Postgres (tui-console K21, "Postgres" row): `CatalogAdmin`
 //! as `OperatorCatalog` and `ShardAdmin` as `ShardReports` with a catalog and two shards, the
-//! operator use cases over them, keyset pages, and a marker seeded into every tenant-content
-//! field the reads come near (K14) that no answer carries.
+//! operator use cases over them, keyset pages, and a marker seeded into every text and JSON
+//! column of every tenant table on both shards, and into the catalog fields the reads come
+//! near (K14), that no answer carries.
 //!
 //! Needs `RUSTDRIVE_TEST_DATABASE_URL` (a superuser); skipped otherwise.
 #![allow(clippy::unwrap_used, clippy::expect_used, reason = "test code")]
@@ -29,6 +30,7 @@ use rustdrive_postgres::DbSettings;
 use rustdrive_postgres::catalog::admin::CatalogAdmin;
 use rustdrive_postgres::catalog::{CatalogDb, PgMoveStore, PgTenantDirectory};
 use rustdrive_postgres::shard_admin::ShardAdmin;
+use sqlx::{Connection, Executor, PgConnection};
 use uuid::Uuid;
 
 const MARKER: &str = "MARKER-5c1e-tenant-content";
@@ -241,7 +243,107 @@ async fn the_reports_cover_both_shards_and_one_tenant() {
     assert_eq!(detail.audit.unwrap().status.as_deref(), Some("ok"));
 }
 
-/// Every tenant-content field the operator reads come near holds the marker; no answer does.
+/// Text and JSON columns of the tenant tables (those with a `tenant_id` column, and `tenants`),
+/// read from the migrated schema so a new table or column is covered without a list to keep.
+const TENANT_TEXT_COLUMNS: &str = "
+    SELECT c.table_name::text, c.column_name::text, c.data_type::text, c.udt_name::text
+    FROM information_schema.columns c
+    JOIN information_schema.tables t
+      ON t.table_schema = c.table_schema AND t.table_name = c.table_name
+    WHERE c.table_schema = current_schema() AND t.table_type = 'BASE TABLE'
+      AND (c.data_type IN ('text', 'character varying', 'json', 'jsonb')
+           OR c.udt_name IN ('_text', '_varchar'))
+      AND (c.table_name = 'tenants' OR EXISTS (
+            SELECT 1 FROM information_schema.columns k
+            WHERE k.table_schema = c.table_schema AND k.table_name = c.table_name
+              AND k.column_name = 'tenant_id'))
+    ORDER BY 1, 2";
+
+/// The tenant tables' CHECK constraints, dropped so that even a column limited to codes takes
+/// the marker: what the schema allows today is not what an answer may echo tomorrow.
+const TENANT_CHECKS: &str = "
+    SELECT r.relname::text, c.conname::text
+    FROM pg_constraint c JOIN pg_class r ON r.oid = c.conrelid
+    WHERE c.contype = 'c' AND r.relnamespace = current_schema()::regnamespace
+      AND (r.relname = 'tenants' OR EXISTS (
+            SELECT 1 FROM pg_attribute a
+            WHERE a.attrelid = r.oid AND a.attname = 'tenant_id' AND NOT a.attisdropped))";
+
+/// Columns the reports read as codes or IDs Rustdrive writes, not tenant content: an answer
+/// names them by design (K12), or they select the rows it counts. Marking them would empty the
+/// answers and the test would pass for nothing.
+const REPORTED: [&str; 7] = [
+    "audit_verify_progress.status",
+    "blobs.state",
+    "jobs.kind",
+    "jobs.state",
+    "tenant_residency.state",
+    "tenants.org_id",
+    "tenants.short_id",
+];
+
+/// Columns the K14 scenario names; each must take the marker (a sample: every text column of
+/// every tenant table does, but [`REPORTED`]).
+const MUST_MARK: [&str; 14] = [
+    "audit_verify_progress.failure_reason",
+    "comments.body",
+    "groups.name",
+    "hook_components.name",
+    "jobs.last_error",
+    "jobs.payload",
+    "labels.name",
+    "metadata.doc",
+    "nodes.name",
+    "share_links.created_by",
+    "sites.slug",
+    "tenants.name",
+    "versions.label",
+    "webhook_subscriptions.target_url",
+];
+
+/// Writes a marker into every text and JSON column of every tenant table on `db` but
+/// [`REPORTED`] (each row a distinct value, so unique keys hold), with triggers, foreign-key
+/// checks and CHECK constraints off. Returns the `table.column` names marked.
+async fn mark_tenant_tables(db: &TestDb) -> BTreeSet<String> {
+    let mut conn = PgConnection::connect(&db.url).await.unwrap();
+    conn.execute("SET session_replication_role = replica")
+        .await
+        .unwrap();
+    let checks: Vec<(String, String)> = sqlx::query_as(TENANT_CHECKS)
+        .fetch_all(&mut conn)
+        .await
+        .unwrap();
+    for (table, check) in checks {
+        let sql = format!(r#"ALTER TABLE "{table}" DROP CONSTRAINT "{check}""#);
+        conn.execute(sqlx::AssertSqlSafe(sql)).await.unwrap();
+    }
+    let columns: Vec<(String, String, String, String)> = sqlx::query_as(TENANT_TEXT_COLUMNS)
+        .fetch_all(&mut conn)
+        .await
+        .unwrap();
+    let mut marked = BTreeSet::new();
+    for (table, column, data_type, udt) in columns {
+        let name = format!("{table}.{column}");
+        if REPORTED.contains(&name.as_str()) {
+            continue;
+        }
+        let text = format!("'{MARKER}-' || substr(md5(random()::text), 1, 8)");
+        let value = match (data_type.as_str(), udt.as_str()) {
+            ("jsonb", _) => format!("jsonb_build_object('m', {text})"),
+            ("json", _) => format!("json_build_object('m', {text})"),
+            (_, "_text" | "_varchar") => format!("ARRAY[{text}]"),
+            _ => text,
+        };
+        let sql = format!(r#"UPDATE "{table}" SET "{column}" = {value}"#);
+        if conn.execute(sqlx::AssertSqlSafe(sql)).await.is_ok() {
+            marked.insert(name);
+        }
+    }
+    marked
+}
+
+/// Every text and JSON column of every tenant table on both shards, and every catalog field
+/// the reads come near, holds the marker; no answer does.
 #[tokio::test]
 async fn seeded_tenant_content_never_appears_in_an_operator_answer() {
     let Some(w) = world().await else { return };
@@ -265,15 +367,16 @@ async fn seeded_tenant_content_never_appears_in_an_operator_answer() {
         .execute(pool)
         .await
         .unwrap();
-    let marked = [
-        "UPDATE audit_verify_progress SET status = 'failed', failed_seq = 1, failure_reason = 'hash'"
-            .to_owned(),
-        format!("UPDATE nodes SET name = '{MARKER}' || id"),
-    ];
     for db in &w.dbs[1..] {
-        for sql in &marked {
-            execute(db, sql).await;
+        let failed = "UPDATE audit_verify_progress \
+                      SET status = 'failed', failed_seq = 1, failure_reason = 'hash'";
+        execute(db, failed).await;
+        execute(db, "UPDATE jobs SET state = 'dead'").await;
+        let marked = mark_tenant_tables(db).await;
+        for column in MUST_MARK {
+            assert!(marked.contains(column), "{column} not marked: {marked:?}");
         }
+        assert!(marked.len() > 150, "only {} columns marked", marked.len());
     }
     let s = &w.services;
     let page = PageRequest::first(10);
@@ -305,4 +408,15 @@ async fn seeded_tenant_content_never_appears_in_an_operator_answer() {
         assert!(!answer.contains(MARKER), "{answer}");
     }
     assert!(answers[2].contains("site_slug: 1"), "the key is counted");
+    // The marked rows are still read: the answers above are not empty.
+    let usage = operator::usage(s, &op(), 20).await.unwrap();
+    assert!(usage.shards_failed.is_empty());
+    assert_eq!(usage.top.len(), 2);
+    assert!(usage.top.iter().all(|t| t.bytes > 0));
+    let jobs = operator::jobs(s, &op()).await.unwrap();
+    assert!(jobs.rows.iter().any(|r| r.dead > 0), "{jobs:?}");
+    let overview = operator::overview(s, &op()).await.unwrap();
+    assert_eq!(overview.audit.failed, 2);
+    let detail = operator::tenant(s, &op(), &org).await.unwrap();
+    assert_eq!(detail.audit.unwrap().status.as_deref(), Some("failed"));
 }
