@@ -124,13 +124,13 @@ Each task: a screen module in `screens/operator/`, its `OperatorRemote` methods 
   - the operator API in the sharding section.
 
   Update `docs/cli.md` for `login --admin`. Verify the docs link check.
-- [ ] E.3 Add `tui.yml`'s smoke job extension: serve `api,worker` with `operator.enabled = true`, the test issuer's operator org and permission, and seed a dead job; the e2e test opens Home, Admin → Jobs (requeue), and Operator → Shards and Tenants (K21). Verify the job is green.
+- [x] E.3 Add `tui.yml`'s smoke job extension: serve `api,worker` with `operator.enabled = true`, the test issuer's operator org and permission, and seed a dead job; the e2e test opens Home, Admin → Jobs (requeue), and Operator → Shards and Tenants (K21). Verify the job is green.
 - [x] E.4 Add README screenshots of the console to `docs/images/`: Home dark, Home light, Admin → Jobs, Operator → Moves, high contrast. Capture them from `rustdrive tui --demo` via Termite's SVG snapshot (`Snapshots::svg`), converted to PNG. Add the `ROADMAP.md` note for this change. Verify the README links.
 - [x] E.5 Update the stale `openspec/config.yaml` context lines on the TUI and CLI dependencies (resolved question 5). Verify `openspec validate --all --strict`.
 
 ## F. Exit gate
 
-- [ ] F.1 `cargo fmt`, `cargo clippy -D warnings`, `cargo test`, `npm run check`, and `openspec validate --all --strict` pass; `ci.yml`, `cli.yml`, `tui.yml` and `pyloros.yml` are green on the merge commit.
+- [x] F.1 `cargo fmt`, `cargo clippy -D warnings`, `cargo test`, `npm run check`, and `openspec validate --all --strict` pass; `ci.yml`, `cli.yml`, `tui.yml` and `pyloros.yml` are green on the merge commit.
 - [x] F.2 A security review of the operator API against K11 and K14:
   - the authz matrix rows;
   - the content allowlist and seeded-marker tests;
