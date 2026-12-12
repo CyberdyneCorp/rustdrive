@@ -265,7 +265,7 @@ pub enum Loaded {
     Recent(Vec<SearchHit>),
     Jobs(JobsHealth),
     Keys(KeysHealth),
-    Install(Overview),
+    Install(Box<Overview>),
 }
 
 impl Loaded {
@@ -390,7 +390,7 @@ fn store(state: &mut State, loaded: Loaded) {
             state.keys.poller.set_interval(every, state.now);
             state.keys.data = Some(keys);
         }
-        Loaded::Install(overview) => state.install.data = Some(overview),
+        Loaded::Install(overview) => state.install.data = Some(*overview),
     }
 }
 
@@ -403,7 +403,10 @@ pub async fn run(cmd: Cmd, remote: &dyn Remote) -> RootMsg {
         }
         TileId::Jobs => remote.jobs_health().await.map(Loaded::Jobs),
         TileId::Keys => remote.keys_health().await.map(Loaded::Keys),
-        TileId::Install => remote.overview().await.map(Loaded::Install),
+        TileId::Install => remote
+            .overview()
+            .await
+            .map(|o| Loaded::Install(Box::new(o))),
     };
     RootMsg::Home(Msg::Loaded {
         generation,

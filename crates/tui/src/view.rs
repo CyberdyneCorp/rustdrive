@@ -378,7 +378,14 @@ fn screen(state: &State, screen: ScreenId, p: &Palette) -> Node {
         ScreenId::Palette => palette::view(&state.palette),
         ScreenId::Audit => audit::view(&state.audit),
         ScreenId::Admin(screen) => admin::view(&state.admin, screen),
-        ScreenId::Operator(screen) => operator::view(&state.operator, screen),
+        ScreenId::Operator(screen) => {
+            let frame = operator::Frame {
+                p,
+                width: page_width(state),
+                height: page_height(state),
+            };
+            operator::view(&state.operator, screen, &frame)
+        }
     }
 }
 
@@ -386,6 +393,12 @@ fn screen(state: &State, screen: ScreenId, p: &Palette) -> Node {
 fn page_width(state: &State) -> u16 {
     let sidebar = if state.sidebar_shown() { 20 } else { 0 };
     state.size.columns.saturating_sub(sidebar + 2)
+}
+
+/// The rows the page gets: the window less the top bar, the section tabs, the sub-tabs, the
+/// notice and the hints.
+fn page_height(state: &State) -> u16 {
+    state.size.rows.saturating_sub(6)
 }
 
 /// A page the caller would see with the admin scope: why it is locked, and how to unlock it.

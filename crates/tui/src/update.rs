@@ -56,7 +56,7 @@ fn step(state: &mut State, msg: Msg) -> Vec<Cmd> {
         Msg::Palette(msg) => palette::update(&mut state.palette, msg),
         Msg::Audit(msg) => audit::update(&mut state.audit, msg),
         Msg::Admin(msg) => admin::update(&mut state.admin, msg),
-        Msg::Operator(msg) => operator::update(&mut state.operator, msg),
+        Msg::Operator(msg) => on_operator(state, msg),
     }
 }
 
@@ -85,6 +85,25 @@ fn on_tick(state: &mut State, now: Duration) -> Vec<Cmd> {
         _ => None,
     };
     cmds.extend(operator::tick(&mut state.operator, operator_page, now));
+    cmds
+}
+
+/// Hands `msg` to the operator screens. A 404 from an operator list means the server's
+/// operator API is off (K18): the Operator section hides, as if `GET /v1/me` had not listed the
+/// permission, and says why once. Hiding is the closed side: nothing is offered that was not.
+fn on_operator(state: &mut State, msg: operator::Msg) -> Vec<Cmd> {
+    let cmds = operator::update(&mut state.operator, msg);
+    if state.operator.take_switched_off() {
+        state.caps.install.remove(operator::PERMISSION);
+        if state.route.section == Section::Operator {
+            state.modal = None;
+            state.route = Route::new(Section::Home);
+        }
+        state.notice = Some(Notice {
+            level: Level::Info,
+            text: "Operator: the server's operator API is off.".to_owned(),
+        });
+    }
     cmds
 }
 
@@ -314,8 +333,13 @@ fn step_tab(state: &mut State, forward: bool) -> Vec<Cmd> {
     go(state, route)
 }
 
-/// A palette entry naming a sub-tab, such as `:transfers`.
+/// A palette entry naming a sub-tab, such as `:transfers`, or a screen opening one of its
+/// modals (an operator detail).
 fn show_screen(state: &mut State, screen: ScreenId) -> Vec<Cmd> {
+    if matches!(screen, ScreenId::Operator(s) if s.is_modal()) {
+        open_modal(state, screen);
+        return shown(state, screen);
+    }
     let usable =
         Route::to(screen).filter(|route| route.section.usable(&state.caps).contains(&route.tab));
     match usable {

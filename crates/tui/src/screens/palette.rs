@@ -212,7 +212,14 @@ mod tests {
 
     #[test]
     fn it_lists_every_action_of_the_table() {
-        let state = open(&[keys::AUDIT_PERMISSION]);
+        let mut state = State::default();
+        let caps = Capabilities {
+            permissions: [keys::AUDIT_PERMISSION.to_owned()].into(),
+            scopes: [crate::caps::ADMIN_SCOPE.to_owned()].into(),
+            install: [crate::screens::operator::PERMISSION.to_owned()].into(),
+            ..Capabilities::default()
+        };
+        update(&mut state, Msg::Open { caps });
         assert_eq!(state.entries().len(), keys::bindings().count());
     }
 
@@ -297,7 +304,7 @@ mod tests {
         assert_eq!(keys_of(find(Action::AuditVerify)), "(palette)");
         assert_eq!(
             scope_of(find(Action::Down)),
-            "Browser, Transfers, Activity, Search, Commands, Home"
+            "Browser, Transfers, Activity, Search, Commands, Home, Tenants, Moves, Jobs"
         );
         assert_eq!(
             scope_of(find(Action::Submit)),

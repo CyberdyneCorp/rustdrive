@@ -1,13 +1,13 @@
 termite snapshot v1 80x24
 -- text
 | ◆ rustdrive  console                                  admin   ◐ light   ? help |
-| 1 Home  2 Files  3 Activity                                                    |
+| 1 Home  2 Files  3 Activity  5 Operator                                        |
 |╸━━━━━━╺━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━|
 | ╭  Jobs  ────────────────╮╭  Keys  ────────────────╮╭  Install  ─────────────╮ |
 | │ ! 3 dead               ││ KEK v4 · xchacha20pol… ││ ●●○ 2/3 shards ready   │ |
 | │ 12 queued · oldest 42… ││ ◐ rotating v3→v4 · 18… ││ 38 tenants · 1 moving  │ |
-| │                        ││                        ││ 14 queued · 2 dead jo… │ |
-| │                        ││                        ││ █████░░░░░░░░░ 37% of… │ |
+| │                        ││                        ││ 152 queued · 2 dead j… │ |
+| │                        ││                        ││ █████░░░░░░░░░ 38% of… │ |
 | ╰────────────────────────╯╰────────────────────────╯╰────────────────────────╯ |
 | ╭  Alerts · 3  ──────────────────────────────────────────────────────────────╮ |
 | │ › ✖ Jobs      3 dead jobs  ⏎ open                                          │ |
@@ -26,12 +26,12 @@ termite snapshot v1 80x24
 | j down   k up   g g top   G bottom   l open   q quit   Esc back                |
 -- styles
 |ABBBBBBBBBBBCCCCCCCCCAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAADDDDDDDEEEEEEEEEEEEEEEEEEA|
-|FFFFFFFFGGGGGGGGGGGGGGGGGGGGGHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHH|
+|FFFFFFFFGGGGGGGGGGGGGGGGGGGGGGGGGGGGGGGGGHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHH|
 |IJJJJJJIIIIIIIIIIIIIIIIIIIIIIIIIIIIIIIIIIIIIIIIIIIIIIIIIIIIIIIIIIIIIIIIIIIIIIIII|
 |HKLLLLLLLLKKKKKKKKKKKKKKKKKKLLLLLLLLKKKKKKKKKKKKKKKKKKLLLLLLLLLLLKKKKKKKKKKKKKKH|
 |HKMNNNOOOOOMMMMMMMMMMMMMMMKKMLLLLLLOOOOOOOOOOOOOOOPMKKMQQROOOOOOOOOOOOOOOOOMMMKH|
 |HKMLLOOOOOOOOOOOOOOOOOOOPMKKMSSSSSSSSSSOOOOOOOOOOOPMKKMLLOOOOOOOOOOOOOOOOOOOMMKH|
-|HKMMMMMMMMMMMMMMMMMMMMMMMMKKMMMMMMMMMMMMMMMMMMMMMMMMKKMLLOOOOOOOOOONOOOOOOOOPMKH|
+|HKMMMMMMMMMMMMMMMMMMMMMMMMKKMMMMMMMMMMMMMMMMMMMMMMMMKKMLLLOOOOOOOOOONOOOOOOOPMKH|
 |HKMMMMMMMMMMMMMMMMMMMMMMMMKKMMMMMMMMMMMMMMMMMMMMMMMMKKMTTTTTKKKKKKKKKOOOOOOOPMKH|
 |HKKKKKKKKKKKKKKKKKKKKKKKKKKKKKKKKKKKKKKKKKKKKKKKKKKKKKKKKKKKKKKKKKKKKKKKKKKKKKKH|
 |HUVLLLLLLLLLLLLVUUUUUUUUUUUUUUUUUUUUUUUUUUUUUUUUUUUUUUUUUUUUUUUUUUUUUUUUUUUUUUUH|
