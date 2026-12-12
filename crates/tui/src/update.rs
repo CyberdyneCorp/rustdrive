@@ -240,10 +240,16 @@ fn refresh_now(state: &mut State) -> Vec<Cmd> {
 fn open_alert(state: &mut State) -> Vec<Cmd> {
     let alerts = home::alerts(state);
     let index = state.home.cursor.min(alerts.len().saturating_sub(1));
-    match alerts.get(index) {
-        Some(alert) => on_action(state, alert.opens),
-        None => Vec::new(),
+    let Some(alert) = alerts.get(index) else {
+        return Vec::new();
+    };
+    let mut cmds = on_action(state, alert.opens);
+    if let Some(then) = alert.then
+        && state.active() != ScreenId::Home
+    {
+        cmds.extend(deliver(state, state.active(), Delivery::Action(then)));
     }
+    cmds
 }
 
 /// `GET /v1/me` answered: keep the caller's capabilities (C8, K8). On the login page that is

@@ -11,6 +11,7 @@ use std::time::Duration;
 
 use rustdrive_tui::caps::ADMIN_SCOPE;
 use rustdrive_tui::keys::{Action, Key};
+use rustdrive_tui::remote::admin::types::JobState;
 use rustdrive_tui::remote::fake::{Call, FakeRemote};
 use rustdrive_tui::remote::{AuditReport, RemoteError};
 use rustdrive_tui::runtime::Runtime;
@@ -136,7 +137,7 @@ fn an_admin_sees_jobs_and_keys_and_their_alerts() {
     let mut runtime = start(&fake, &tokio, wide(), Theme::Light);
     let text = runtime.screen_text().unwrap();
     assert!(text.contains("3 dead"), "{text}");
-    assert!(text.contains("KEK v4"), "{text}");
+    assert!(text.contains("KEK v3"), "{text}");
     assert!(text.contains("3 dead jobs"), "the alert: {text}");
     assert!(!text.contains("Install"), "{text}");
     snapshot(&mut runtime, "admin_light");
@@ -190,7 +191,7 @@ fn a_failing_tile_shows_its_own_error_and_an_alert() {
     assert!(text.contains("! service unavailable · retrying"), "{text}");
     assert!(text.contains("Jobs: service unavailable"), "{text}");
     // The other tiles load regardless.
-    assert!(text.contains("KEK v4"), "{text}");
+    assert!(text.contains("KEK v3"), "{text}");
     assert!(runtime.state().home.jobs.error.is_some());
     let alerts = home::alerts(runtime.state());
     assert!(
@@ -209,17 +210,17 @@ fn enter_on_the_dead_jobs_alert_opens_admin_jobs() {
     let first = home::alerts(runtime.state()).remove(0);
     assert_eq!((first.source, first.text.as_str()), ("Jobs", "3 dead jobs"));
     runtime.press(Key::Enter).unwrap();
-    runtime.settle(SETTLE).unwrap();
+    // Admin → Jobs keeps polling while shown, so step until it has its rows instead of
+    // settling.
+    runtime.step(std::time::Duration::from_millis(50)).unwrap();
     let jobs = admin::TABS.iter().find(|tab| tab.title == "Jobs");
-    if let Some(tab) = jobs {
-        assert_eq!(runtime.state().page(), tab.screen);
-    } else {
-        // Until the Admin section has screens, Enter says so instead of claiming the admin
-        // has no admin rights.
-        let notice = runtime.state().notice.clone().expect("a notice");
-        assert_eq!(notice.text, "Admin: no screens here in this build yet.");
-        assert_eq!(runtime.state().page(), ScreenId::Home);
-    }
+    assert_eq!(Some(runtime.state().page()), jobs.map(|tab| tab.screen));
+    let query = &runtime.state().admin.jobs.filter;
+    assert_eq!(
+        query.state,
+        Some(JobState::Dead),
+        "Jobs opens filtered to dead jobs"
+    );
 }
 
 #[test]

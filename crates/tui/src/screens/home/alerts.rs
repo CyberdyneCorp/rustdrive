@@ -14,6 +14,8 @@ pub struct Alert {
     pub source: &'static str,
     pub text: String,
     pub opens: Action,
+    /// What the opened screen is then asked to do, such as filtering Jobs to dead jobs.
+    pub then: Option<Action>,
 }
 
 fn alert(level: Level, source: &'static str, text: String, opens: Action) -> Alert {
@@ -22,6 +24,7 @@ fn alert(level: Level, source: &'static str, text: String, opens: Action) -> Ale
         source,
         text,
         opens,
+        then: None,
     }
 }
 
@@ -49,7 +52,9 @@ pub fn alerts(state: &crate::State) -> Vec<Alert> {
     {
         let more = if jobs.dead_more { "+" } else { "" };
         let text = format!("{}{more} dead job{}", jobs.dead, plural(jobs.dead));
-        alerts.push(alert(Level::Error, "Jobs", text, admin_tab("Jobs")));
+        let mut dead = alert(Level::Error, "Jobs", text, admin_tab("Jobs"));
+        dead.then = Some(Action::Admin(crate::screens::admin::Action::ShowDeadJobs));
+        alerts.push(dead);
     }
     if let Some(rotation) = home.keys.data.as_ref().and_then(|k| k.rotation.as_ref())
         && rotation.state == RotationState::Failed
