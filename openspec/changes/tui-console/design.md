@@ -426,6 +426,20 @@ All endpoints are `GET` and need `rustdrive:admin` plus `drive.operator.read` in
 - **Sharing the session.** The CLI and TUI share one stored session (phase 4c), so signing in with `--admin` in either gives both the admin scope.
 - **Mobile and remote use.** Nothing changes: the device flow already works over SSH.
 
+## Deviations during implementation
+
+What was built differs from the decisions above in these points. The spec deltas and tasks follow what was built.
+
+| Decision | Planned | Built, and why |
+| --- | --- | --- |
+| K9 Egress | An `Editor` with one host per line, and a diff before saving | A staged table: `a` adds a host (checked inline), `x` removes or restores one, the table marks the difference with the stored list, and `w` shows the diff again before saving on `y`. Each host is validated as it is added, and the review is the same diff |
+| K9 Hooks | The test payload in a JSON `Editor` (`EditorSyntax::Json`) | A single-line body field in the test form, parsed as JSON on submit when the sample's MIME type is JSON; an invalid body keeps the form open with the parser's message |
+| K11.8 | `AppState.operator: Option<Arc<OperatorServices>>` | `router_with_operator(..., Option<Arc<OperatorServices>>)` mounts the operator routes only with `Some`, and passes the services as an `axum::Extension` layered on those routes alone; `AppState` has no operator field. `RequireOperator` reads the extension first and answers 404 without it, then checks the scope and the install permission. A tenant route cannot reach the services through its state |
+| K11.9 | The log line names the operator organization | It does not: `RequestContext` does not carry it, and it is one constant of the node's configuration, the same on every line |
+| K13 / A.10 | Every `rustdrive admin` operator read on the use cases | `shard list` and `tenant list\|show` use them. `tenant move-status` stays on `TenantMoves::status`: it prints the raw verification and the full move record, which K14 filters out of the use cases on purpose. `report usage\|jobs\|audit` stay on `ShardAdmin` (now the `ShardReports` implementation) through `tenancy::reports::fan_out`, so their output stays byte for byte the same |
+| K8 | "A member sees no Admin" (task B.3) | The Admin section shows for any caller who can use at least one of its screens. Access keys needs only `rustdrive:read`, and Webhooks and Sites need their own permissions, so a member sees Admin with those screens and none of the admin-grant ones. `docs/tui.md` says so |
+| K5 Home | Jobs and Install tiles both count jobs | They count different scopes: the Jobs tile reads this organization's queue (`/v1/admin/jobs`), the Install tile the whole install's (`/v1/operator/overview`). The tile is titled "Jobs · this organization" and the Install tile's count reads "dead (install)", so the two cannot be read as disagreeing |
+
 ## Risks / Trade-offs
 
 | Risk | Mitigation |

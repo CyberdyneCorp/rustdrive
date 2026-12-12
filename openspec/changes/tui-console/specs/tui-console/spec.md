@@ -1,14 +1,18 @@
 ## ADDED Requirements
 
 ### Requirement: Console sections
-The TUI SHALL organise its screens in five sections reachable from every screen with keys `1` to `5`: Home, Files, Activity, Admin and Operator. Sections with several screens SHALL show sub-tabs that `[` and `]` cycle. A section the caller can use nothing of SHALL be hidden, and its key SHALL show a notice saying why.
+The TUI SHALL organise its screens in five sections reachable from every screen with keys `1` to `5`: Home, Files, Activity, Admin and Operator. Sections with several screens SHALL show sub-tabs that `[` and `]` cycle. A section SHALL be shown when the caller can use at least one of its screens, offering only those screens. A section the caller can use nothing of SHALL be hidden, and its key SHALL show a notice saying why.
 
 #### Scenario: Switch section
 - **WHEN** a signed-in admin presses `4`
 - **THEN** the Admin section SHALL open on its first sub-tab and the tab strip SHALL mark Admin as active
 
 #### Scenario: Member without admin rights
-- **WHEN** a member without any admin permission or role presses `4`
+- **WHEN** a member without any admin permission or role, signed in with the default scopes, presses `4`
+- **THEN** the Admin section SHALL open on Access keys, the one Admin screen that needs only the `rustdrive:read` scope, and SHALL not offer Jobs, Keys, Groups, Audit, Egress, Hooks, Credits, IPFS or Buckets
+
+#### Scenario: Nothing in the section is usable
+- **WHEN** a caller who can use none of the Admin screens presses `4`
 - **THEN** no Admin screen SHALL open and a notice SHALL say the account has no admin rights
 
 ### Requirement: Palette, help and mouse everywhere
@@ -29,7 +33,7 @@ Home SHALL be the first screen after sign-in. It SHALL show:
 - change-feed activity per minute since start;
 - alerts.
 
-Admins SHALL also see a jobs-health and keys tile; operators an install tile. Each tile SHALL load and fail on its own.
+Admins SHALL also see a jobs-health and keys tile; operators an install tile. The jobs-health tile SHALL say it counts this organization's jobs and the install tile that its job counts are the install's. Each tile SHALL load and fail on its own.
 
 #### Scenario: Member's home
 - **WHEN** a member signs in
@@ -96,9 +100,9 @@ For callers with `drive.admin.audit`, Admin → Audit SHALL:
 
 ### Requirement: Automation and storage administration
 Admin SHALL offer screens for the following, each shown only with the permission or role its endpoints require:
-- the egress allowlist, with a diff before saving;
+- the egress allowlist, edited as a staged table of hosts, with a diff to review before saving;
 - webhooks with their deliveries and replay;
-- hooks with runs, tests and bindings;
+- hooks with runs, tests and bindings, a test's payload checked to be JSON before it is sent;
 - credits, read-only;
 - IPFS remote pinning;
 - bucket aliases;
