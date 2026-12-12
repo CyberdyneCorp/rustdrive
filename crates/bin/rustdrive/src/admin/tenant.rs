@@ -80,6 +80,11 @@ fn row(p: &Placement) -> String {
 /// Placements per page of the operator use case (tui-console K13), by organization.
 const LIST_PAGE: u16 = 500;
 
+/// Moves `tenant show` lists, newest first: the most `OperatorCatalog::moves_of` returns. The
+/// command listed every move before; a tenant is moved a handful of times, so the cap never
+/// shortens a real listing.
+const SHOW_MOVES: u16 = u16::MAX;
+
 /// Every placement, a page at a time through the operator use case (tui-console K13).
 async fn list(catalog: &CatalogDb) -> anyhow::Result<()> {
     let services = crate::wiring::operator::cli_services(catalog, Vec::new());
@@ -105,7 +110,7 @@ async fn list(catalog: &CatalogDb) -> anyhow::Result<()> {
 async fn show(catalog: &CatalogDb, org: &OrgId) -> anyhow::Result<()> {
     let services = crate::wiring::operator::cli_services(catalog, Vec::new());
     let op = crate::wiring::operator::cli_operator();
-    let (placement, moves) = match operator::placement(&services, &op, org, u16::MAX).await {
+    let (placement, moves) = match operator::placement(&services, &op, org, SHOW_MOVES).await {
         Err(err) if err.code() == ErrorCode::NotFound => {
             bail!("no placement for organization {}", org.as_str())
         }

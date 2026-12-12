@@ -16,6 +16,7 @@ use crate::error::AppError;
 use crate::ports::operator_catalog::{MoveListing, MoveSummary};
 use crate::ports::page::PageRequest;
 use crate::ports::tenant_moves::{MoveId, TenantMove};
+use crate::tenancy::moves::ReplicationCounts;
 
 /// One page of moves, newest first.
 pub async fn moves(
@@ -74,8 +75,8 @@ pub async fn move_detail(
 }
 
 fn detail(s: &OperatorServices, m: TenantMove, org: Option<OrgId>) -> MoveDetail {
-    let online = m.mode == MoveMode::Online;
-    let replication = m.replication.as_ref().filter(|_| online);
+    let recorded = m.mode == MoveMode::Online && m.replication.is_some();
+    let progress = recorded.then(|| ReplicationCounts::of(&m));
     MoveDetail {
         generated_at: s.clock.now(),
         fenced_at: m.fenced_at,
@@ -83,8 +84,8 @@ fn detail(s: &OperatorServices, m: TenantMove, org: Option<OrgId>) -> MoveDetail
         lease_held: m.lease_owner.is_some(),
         started_by: bounded(&m.started_by),
         verification: m.verification.as_ref().and_then(verification_summary),
-        sync_restarts: replication.map(sync_restarts),
-        pass1_chunks: replication.map(pass1_chunks),
+        sync_restarts: progress.map(|p| p.sync_restarts),
+        pass1_chunks: progress.map(|p| p.pass1_chunks),
         view: view_of_move(m, org),
     }
 }
@@ -98,22 +99,6 @@ pub(super) fn verification_summary(report: &Value) -> Option<VerificationSummary
         tables_checked: tables.len() as u64,
         tables_differing: differing as u64,
     })
-}
-
-fn sync_restarts(replication: &Value) -> u32 {
-    replication
-        .get("sync_restarts")
-        .and_then(Value::as_u64)
-        .and_then(|n| u32::try_from(n).ok())
-        .unwrap_or(0)
-}
-
-fn pass1_chunks(replication: &Value) -> u64 {
-    replication
-        .get("pass1")
-        .and_then(|p| p.get("chunks"))
-        .and_then(Value::as_u64)
-        .unwrap_or(0)
 }
 
 fn view_of_move(m: TenantMove, org: Option<OrgId>) -> MoveView {
