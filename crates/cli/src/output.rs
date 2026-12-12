@@ -99,9 +99,12 @@ impl Output {
         writeln!(io.out, "{text}").map_err(|e| write_failed(&e))
     }
 
-    /// The transfer progress bar on `io`'s stderr: drawn only when styling allows it.
+    /// The transfer progress bar on `io`'s stderr: drawn only when styling allows it, and
+    /// fitted to the terminal's width.
     pub fn progress<'a>(self, io: &'a mut Io<'_>) -> Progress<'a> {
-        Progress::new(self.styling.progress, &mut *io.err)
+        let shown = self.styling.progress;
+        let columns = shown.then(pretty::progress::terminal_columns).flatten();
+        Progress::new(shown, &mut *io.err).fit(columns)
     }
 
     /// Reports `failure` on stderr and returns its exit code.

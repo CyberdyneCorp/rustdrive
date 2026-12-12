@@ -5003,6 +5003,7 @@ dependencies = [
  "axum",
  "base64 0.22.1",
  "clap",
+ "crossterm",
  "hex",
  "reqwest",
  "rustdrive-application",

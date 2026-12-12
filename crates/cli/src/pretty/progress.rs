@@ -5,17 +5,29 @@
 use std::io::Write;
 use std::time::{Duration, Instant};
 
-use super::render;
+use super::render::{self, PROGRESS_WIDTH};
 use super::text::{Span, human_size};
 
 /// The least time between two redraws.
 const INTERVAL: Duration = Duration::from_millis(100);
 /// Clears from the cursor to the end of the line.
 const CLEAR_LINE: &str = "\x1b[K";
+/// The narrowest bar worth drawing: a short track and its percentage.
+const MIN_BAR: usize = 12;
+
+/// The columns of the terminal the process runs on, when it has one.
+pub fn terminal_columns() -> Option<usize> {
+    crossterm::terminal::size()
+        .ok()
+        .map(|(columns, _)| usize::from(columns))
+        .filter(|columns| *columns > 0)
+}
 
 /// A progress bar on one stream, or nothing.
 pub struct Progress<'a> {
     out: Option<&'a mut dyn Write>,
+    /// The terminal's width; `None` when unknown, and the bar takes its widest form.
+    columns: Option<usize>,
     total: u64,
     started: Instant,
     last_draw: Option<Instant>,
@@ -35,10 +47,18 @@ impl<'a> Progress<'a> {
     pub fn new(shown: bool, out: &'a mut dyn Write) -> Self {
         Self {
             out: shown.then_some(out),
+            columns: None,
             total: 0,
             started: Instant::now(),
             last_draw: None,
         }
+    }
+
+    /// Fits the bar in a terminal `columns` wide, so the `\r` redraw never wraps.
+    #[must_use]
+    pub fn fit(mut self, columns: Option<usize>) -> Self {
+        self.columns = columns;
+        self
     }
 
     /// The transfer's size in bytes.
@@ -56,7 +76,7 @@ impl<'a> Progress<'a> {
         let Some(out) = self.out.as_deref_mut().filter(|_| due) else {
             return;
         };
-        let Some(line) = line(done, self.total, now - self.started) else {
+        let Some(line) = line(done, self.total, now - self.started, self.columns) else {
             return;
         };
         // A progress bar that cannot be drawn is not worth failing the transfer.
@@ -74,9 +94,9 @@ impl Drop for Progress<'_> {
     }
 }
 
-/// `━━━━╺━━━━  42%  12.0 MiB / 28.5 MiB  3.1 MiB/s`.
-fn line(done: u64, total: u64, elapsed: Duration) -> Option<String> {
-    let bar = render::progress(done, total)?;
+/// `━━━━╺━━━━  42%  12.0 MiB / 28.5 MiB  3.1 MiB/s`, narrowed to fit `columns`; `None` when
+/// not even the narrowest bar fits.
+fn line(done: u64, total: u64, elapsed: Duration, columns: Option<usize>) -> Option<String> {
     let rate = rate(done, elapsed);
     let text = format!(
         " {} / {}  {}/s",
@@ -84,8 +104,29 @@ fn line(done: u64, total: u64, elapsed: Duration) -> Option<String> {
         human_size(total),
         human_size(rate)
     );
+    let (bar_width, with_text) = layout(columns, text.chars().count())?;
+    let bar = render::progress(done, total, bar_width)?;
+    if !with_text {
+        return Some(bar);
+    }
     let text = render::lines(&[vec![Span::muted(text)]])?;
     Some(format!("{bar}{text}"))
+}
+
+/// The bar's width and whether the text follows it, in a terminal `columns` wide. The last
+/// column stays free: writing it makes some terminals wrap.
+fn layout(columns: Option<usize>, text_width: usize) -> Option<(usize, bool)> {
+    let Some(columns) = columns else {
+        return Some((PROGRESS_WIDTH, true));
+    };
+    let room = columns.saturating_sub(1);
+    if room >= MIN_BAR + text_width {
+        Some(((room - text_width).min(PROGRESS_WIDTH), true))
+    } else if room >= MIN_BAR {
+        Some((room.min(PROGRESS_WIDTH), false))
+    } else {
+        None
+    }
 }
 
 /// Bytes a second so far.
@@ -99,6 +140,7 @@ fn rate(done: u64, elapsed: Duration) -> u64 {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::pretty::strip;
 
     fn text(bytes: &[u8]) -> String {
         String::from_utf8_lossy(bytes).into_owned()
@@ -122,6 +164,40 @@ mod tests {
         assert!(printed.contains("75%"), "{printed:?}");
         assert!(printed.contains("3.0 KiB / 4.0 KiB"), "{printed:?}");
         assert!(printed.ends_with("\r\x1b[K"), "{printed:?}");
+    }
+
+    /// Review fix: a bar wider than the terminal wrapped, and `\r` stopped redrawing in place.
+    #[test]
+    fn the_bar_fits_the_terminal_and_leaves_its_last_column_free() {
+        let elapsed = Duration::from_secs(1);
+        let unknown = strip(&line(1024, 4096, elapsed, None).unwrap());
+        let text = " 1.0 KiB / 4.0 KiB  1.0 KiB/s";
+        assert!(unknown.ends_with(text), "{unknown}");
+        assert_eq!(
+            unknown.chars().count(),
+            PROGRESS_WIDTH + text.len(),
+            "{unknown}"
+        );
+        for columns in [80, 60, 50, 30, 13] {
+            let drawn = strip(&line(1024, 4096, elapsed, Some(columns)).unwrap());
+            assert!(drawn.chars().count() < columns, "{columns}: {drawn:?}");
+            assert!(drawn.contains("25%"), "{columns}: {drawn:?}");
+        }
+        assert!(strip(&line(1024, 4096, elapsed, Some(60)).unwrap()).contains("1.0 KiB / 4.0 KiB"));
+        assert_eq!(line(1024, 4096, elapsed, Some(12)), None);
+    }
+
+    #[test]
+    fn a_fitted_bar_draws_within_the_terminal() {
+        let mut err = Vec::new();
+        {
+            let mut progress = Progress::new(true, &mut err).fit(Some(40));
+            progress.set_length(4096);
+            progress.set_position(1024);
+        }
+        let printed = strip(&text(&err));
+        let drawn = printed.trim_start_matches('\r').split('\r').next().unwrap();
+        assert!(drawn.chars().count() < 40, "{printed:?}");
     }
 
     #[test]

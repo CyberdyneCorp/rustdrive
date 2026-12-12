@@ -30,8 +30,8 @@ const COLUMN_GAP: u16 = 2;
 const ROOT: u64 = 1;
 /// A panel's border and padding: one cell and one space on each side.
 const PANEL_FRAME: usize = 4;
-/// The progress bar's track and percentage.
-const PROGRESS_WIDTH: usize = 40;
+/// The widest progress bar: its track and percentage.
+pub const PROGRESS_WIDTH: usize = 40;
 
 /// Panels: a rounded border with the title in it.
 const STYLESHEET: &str = "
@@ -135,15 +135,16 @@ pub fn panel(title: &str, fields: &[(&str, Span)]) -> Option<String> {
     render(inner + PANEL_FRAME, rows.len() + 2, panel)
 }
 
-/// Termite's progress bar for `done` of `total` bytes, with its percentage.
-pub fn progress(done: u64, total: u64) -> Option<String> {
+/// Termite's progress bar for `done` of `total` bytes, with its percentage, `width` cells
+/// wide.
+pub fn progress(done: u64, total: u64, width: usize) -> Option<String> {
     #[expect(
         clippy::cast_precision_loss,
         reason = "a fraction of a bar; nobody sees the lost bytes"
     )]
     let (done, total) = (done as f64, total as f64);
     let bar = ProgressBar::new(done.min(total), Some(total)).with_slots(true, true, false);
-    render(PROGRESS_WIDTH, 1, Node::progress_bar(ROOT, bar))
+    render(width, 1, Node::progress_bar(ROOT, bar))
 }
 
 /// One headless frame of `root`, `width` x `rows`, as styled text.
@@ -395,7 +396,7 @@ mod tests {
 
     #[test]
     fn the_progress_bar_is_termites() {
-        let bar = strip(&progress(1, 4).unwrap());
+        let bar = strip(&progress(1, 4, PROGRESS_WIDTH).unwrap());
         assert!(bar.ends_with(" 25%"), "{bar}");
         assert!(bar.starts_with('━'), "{bar}");
     }
