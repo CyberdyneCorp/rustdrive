@@ -366,3 +366,302 @@ pub struct OperatorJobs {
     pub rows: Vec<ShardJobs>,
     pub shards_failed: Vec<ShardFailed>,
 }
+
+#[cfg(test)]
+mod tests {
+    use serde::de::DeserializeOwned;
+    use serde_json::{Value, json};
+
+    use super::*;
+
+    fn at() -> OffsetDateTime {
+        OffsetDateTime::UNIX_EPOCH
+    }
+
+    fn failed() -> Vec<ShardFailed> {
+        vec![ShardFailed {
+            shard: "s1".into(),
+            reason: "timeout".into(),
+        }]
+    }
+
+    /// An online move in `catching_up`.
+    fn a_move() -> OperatorMove {
+        OperatorMove {
+            id: Uuid::from_u128(7),
+            tenant_id: Uuid::from_u128(1),
+            org_id: Some("acme".into()),
+            from: "s0".into(),
+            to: "s1".into(),
+            mode: "online".into(),
+            verify_mode: "incremental".into(),
+            step: "catching_up".into(),
+            steps: vec!["planned".into(), "syncing".into(), "catching_up".into()],
+            step_index: Some(2),
+            started_at: at(),
+            step_started_at: at(),
+            finished_at: None,
+            fence_attempts: 0,
+            estimate_seconds: Some(30),
+            abort_requested: false,
+            error: None,
+        }
+    }
+
+    /// The JSON of `value`, after checking it reads back unchanged.
+    fn round_trip<T>(value: &T) -> Value
+    where
+        T: Serialize + DeserializeOwned + PartialEq + std::fmt::Debug,
+    {
+        let json = serde_json::to_value(value).unwrap();
+        let back: T = serde_json::from_value(json.clone()).unwrap();
+        assert_eq!(&back, value);
+        json
+    }
+
+    /// Every field name in `json` is camelCase. `byStep` is a map keyed by step names.
+    fn assert_camel_case(json: &Value) {
+        match json {
+            Value::Object(fields) => {
+                for (name, value) in fields {
+                    assert!(!name.contains('_'), "{name} is not camelCase");
+                    if name != "byStep" {
+                        assert_camel_case(value);
+                    }
+                }
+            }
+            Value::Array(items) => items.iter().for_each(assert_camel_case),
+            _ => {}
+        }
+    }
+
+    fn check<T>(value: &T) -> Value
+    where
+        T: Serialize + DeserializeOwned + PartialEq + std::fmt::Debug,
+    {
+        let json = round_trip(value);
+        assert_camel_case(&json);
+        json
+    }
+
+    #[test]
+    fn the_overview_round_trips_in_camel_case() {
+        let overview = OperatorOverview {
+            generated_at: at(),
+            shards: ShardCounts::default(),
+            tenants: TenantCounts::default(),
+            moves: MoveCounts {
+                unfinished: 1,
+                by_step: BTreeMap::from([("catching_up".to_owned(), 1)]),
+            },
+            jobs: JobTotals {
+                oldest_due_seconds: Some(4),
+                ..JobTotals::default()
+            },
+            audit: AuditTotals::default(),
+            usage: UsageTotals::default(),
+            node: NodeFigures {
+                version: "1.0.0".into(),
+                roles: vec!["api".into()],
+                started_at: at(),
+                upload_bytes: 1,
+                download_bytes: 2,
+            },
+            shards_failed: failed(),
+        };
+        let json = check(&overview);
+        assert_eq!(json["moves"]["byStep"], json!({"catching_up": 1}));
+        assert_eq!(json["jobs"]["oldestDueSeconds"], 4);
+        assert_eq!(
+            json["shardsFailed"][0],
+            json!({"shard": "s1", "reason": "timeout"})
+        );
+        assert_eq!(json["node"]["startedAt"], "1970-01-01T00:00:00Z");
+    }
+
+    #[test]
+    fn shards_and_tenants_round_trip_in_camel_case() {
+        let shards = OperatorShardList {
+            generated_at: at(),
+            shards: vec![OperatorShard {
+                id: "s0".into(),
+                state: "active".into(),
+                accepts_tenants: true,
+                weight: 1,
+                tenants: 3,
+                ready: Some(false),
+                reason: Some("probe_timeout".into()),
+            }],
+        };
+        assert_eq!(check(&shards)["shards"][0]["acceptsTenants"], true);
+        let tenant = OperatorTenant {
+            tenant_id: Uuid::from_u128(1),
+            org_id: "acme".into(),
+            shard: "s0".into(),
+            epoch: 2,
+            state: "active".into(),
+            bytes: None,
+            blobs: None,
+            quota_bytes: None,
+            routing_keys: RoutingKeyCounts {
+                share_link: 1,
+                ..RoutingKeyCounts::default()
+            },
+        };
+        let page = OperatorTenantPage {
+            generated_at: at(),
+            tenants: vec![tenant],
+            next_page_token: Some("t".into()),
+            shards_failed: failed(),
+        };
+        let json = check(&page);
+        assert_eq!(json["nextPageToken"], "t");
+        assert_eq!(json["tenants"][0]["routingKeys"]["shareLink"], 1);
+        assert_eq!(json["tenants"][0]["bytes"], Value::Null, "unknown, not 0");
+        let detail = OperatorTenantDetail {
+            generated_at: at(),
+            tenant_id: Uuid::from_u128(1),
+            org_id: "acme".into(),
+            short_id: "000000000001".into(),
+            shard: "s0".into(),
+            epoch: 2,
+            state: "moving".into(),
+            bytes: Some(10),
+            blobs: Some(1),
+            quota_bytes: None,
+            audit: Some(OperatorAuditState {
+                head_seq: Some(9),
+                verified_seq: 8,
+                verified_at: Some(at()),
+                status: Some("failed".into()),
+                failed_seq: Some(9),
+            }),
+            moves: vec![a_move()],
+            shards_failed: Vec::new(),
+        };
+        let json = check(&detail);
+        assert_eq!(json["audit"]["failedSeq"], 9);
+        assert_eq!(json["moves"][0]["stepIndex"], 2);
+    }
+
+    #[test]
+    fn moves_round_trip_with_their_steps_and_index() {
+        let page = OperatorMovePage {
+            generated_at: at(),
+            moves: vec![a_move()],
+            next_page_token: None,
+        };
+        let json = check(&page);
+        assert!(
+            json.get("nextPageToken").is_none(),
+            "omitted on the last page"
+        );
+        let m = &json["moves"][0];
+        assert_eq!(m["steps"], json!(["planned", "syncing", "catching_up"]));
+        assert_eq!(
+            (m["step"].clone(), m["stepIndex"].clone()),
+            (json!("catching_up"), json!(2))
+        );
+        assert_eq!(m["verifyMode"], "incremental");
+        assert_eq!(m["finishedAt"], Value::Null);
+    }
+
+    #[test]
+    fn a_move_detail_nests_the_move_and_carries_counts_only() {
+        let detail = OperatorMoveDetail {
+            generated_at: at(),
+            tenant_move: a_move(),
+            fenced_at: None,
+            force: false,
+            lease_held: true,
+            started_by: "cli:ops".into(),
+            verification: Some(VerificationSummary {
+                tables_checked: 54,
+                tables_differing: 1,
+            }),
+            sync_restarts: Some(2),
+            pass1_chunks: Some(17),
+        };
+        let json = check(&detail);
+        assert_eq!(json["move"]["id"], Uuid::from_u128(7).to_string());
+        assert_eq!(
+            json["verification"],
+            json!({"tablesChecked": 54, "tablesDiffering": 1})
+        );
+        assert_eq!(
+            (json["syncRestarts"].clone(), json["pass1Chunks"].clone()),
+            (json!(2), json!(17))
+        );
+        assert_eq!(json["leaseHeld"], true);
+        let names: Vec<&str> = json
+            .as_object()
+            .unwrap()
+            .keys()
+            .map(String::as_str)
+            .collect();
+        assert_eq!(
+            names,
+            [
+                "fencedAt",
+                "force",
+                "generatedAt",
+                "leaseHeld",
+                "move",
+                "pass1Chunks",
+                "startedBy",
+                "syncRestarts",
+                "verification",
+            ],
+            "no replication or verification record"
+        );
+    }
+
+    #[test]
+    fn usage_and_jobs_round_trip_in_camel_case() {
+        let usage = OperatorUsage {
+            generated_at: at(),
+            shards: vec![ShardUsage {
+                shard: "s0".into(),
+                bytes: 10,
+                blobs: 1,
+                tenants: 1,
+            }],
+            top: vec![TopTenant {
+                tenant_id: Uuid::from_u128(1),
+                org_id: "acme".into(),
+                shard: "s0".into(),
+                bytes: 10,
+                blobs: 1,
+                quota_bytes: Some(100),
+            }],
+            shards_failed: failed(),
+        };
+        assert_eq!(check(&usage)["top"][0]["quotaBytes"], 100);
+        let jobs = OperatorJobs {
+            generated_at: at(),
+            rows: vec![ShardJobs {
+                shard: "s0".into(),
+                kind: "thumbnail".into(),
+                queued: 1,
+                running: 0,
+                dead: 2,
+                oldest_due_seconds: None,
+            }],
+            shards_failed: Vec::new(),
+        };
+        assert_eq!(check(&jobs)["rows"][0]["oldestDueSeconds"], Value::Null);
+    }
+
+    #[test]
+    fn queries_read_camel_case_parameters() {
+        let q: OperatorTenantsQuery =
+            serde_json::from_value(json!({"shard": "s0", "pageSize": 5, "pageToken": "t"}))
+                .unwrap();
+        assert_eq!((q.page_size, q.page_token.as_deref()), (Some(5), Some("t")));
+        let q: OperatorMovesQuery =
+            serde_json::from_value(json!({"state": "all", "pageSize": 2})).unwrap();
+        assert_eq!((q.state.as_deref(), q.page_size), (Some("all"), Some(2)));
+        let q: OperatorUsageQuery = serde_json::from_value(json!({"top": 3})).unwrap();
+        assert_eq!(q.top, Some(3));
+    }
+}
