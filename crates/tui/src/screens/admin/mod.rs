@@ -1,23 +1,45 @@
 //! The Admin section (`4`, decision K9): one module per tenant-admin screen, `screens/admin/
-//! <name>.rs`, each with the shape of every screen (`State`, `Msg`, `Cmd`, `update`, `run`,
-//! `view`; see [`crate::screens`]). This file is the section's only link to the root, so screens
-//! are added here and nowhere else:
+//! <name>.rs`. This file is the section's only link to the root, so screens are added here and
+//! nowhere else:
 //!
 //! 1. a [`Screen`] variant, listed in [`Screen::ALL`] and in the `match`es of its methods;
 //! 2. its sub-tab in [`TABS`], with the [`crate::caps::Need`] that shows it;
 //! 3. its bindings: a `pub const BINDINGS: &[Binding]` in the screen's module, listed in
 //!    [`BINDINGS`] (actions of its own are [`Action`] variants, wrapped as
 //!    [`crate::keys::Action::Admin`]);
-//! 4. a field in [`State`] (and its `forget` in [`State::forget`]), a variant in [`Msg`] and
-//!    in [`Cmd`], and an arm in [`update`], [`deliver`], [`shown`], [`run`] and [`view`].
+//! 4. a field in [`State`], a variant in [`Msg`] and in [`Cmd`], and an arm in the
+//!    [`panel!`] dispatch and in [`run`].
 //!
-//! Its remote calls are [`crate::remote::AdminRemote`] methods (`remote/admin/`).
+//! Each screen implements [`Panel`]. What they share is in [`kit`]: the table, loading and
+//! polling state, the dialog (the section's one modal: [`Screen::Confirm`], [`Screen::Form`] and
+//! [`Screen::Detail`]), colors and formats. Remote calls are [`crate::remote::AdminRemote`]
+//! methods (`remote/admin/`). Admin data stays in memory (K9).
+
+pub mod access_keys;
+pub mod audit;
+pub mod buckets;
+pub mod credits;
+pub mod egress;
+pub mod groups;
+pub mod hooks;
+pub mod ipfs;
+pub mod jobs;
+pub mod keys;
+pub mod kit;
+pub mod sites;
+pub mod webhooks;
+
+use std::time::Duration;
 
 use termite::Node;
 
+use self::kit::Shared;
+use self::kit::dialog::{Dialog, IDLE_TICKS, Intent, Outcome, TICK};
+use self::kit::style::Tone;
 use super::{AREA_SCREEN_KEYS, Delivery, ScreenId};
+use crate::caps::Need;
 use crate::cmd::Cmd as RootCmd;
-use crate::keys::Binding;
+use crate::keys::{Action as RootAction, Binding, Key, Scope, bind, bind_needing};
 use crate::msg::Msg as RootMsg;
 use crate::nav::SubTab;
 use crate::remote::Remote;
@@ -27,99 +49,651 @@ const KEYS: u64 = 1_000_000;
 
 /// Every admin screen: sub-tabs, and the modals they open.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
-pub enum Screen {}
+pub enum Screen {
+    Jobs,
+    Keys,
+    Groups,
+    Audit,
+    Egress,
+    Webhooks,
+    Hooks,
+    Credits,
+    Ipfs,
+    Buckets,
+    AccessKeys,
+    Sites,
+    /// A `y`/`n` confirmation naming its target.
+    Confirm,
+    /// A form, or a typed confirmation.
+    Form,
+    /// Read-only detail, or a secret shown once.
+    Detail,
+}
 
 impl Screen {
-    pub const ALL: [Self; 0] = [];
+    pub const ALL: [Self; 15] = [
+        Self::Jobs,
+        Self::Keys,
+        Self::Groups,
+        Self::Audit,
+        Self::Egress,
+        Self::Webhooks,
+        Self::Hooks,
+        Self::Credits,
+        Self::Ipfs,
+        Self::Buckets,
+        Self::AccessKeys,
+        Self::Sites,
+        Self::Confirm,
+        Self::Form,
+        Self::Detail,
+    ];
 
     pub fn title(self) -> &'static str {
-        match self {}
+        match self {
+            Self::Jobs => "Jobs",
+            Self::Keys => "Keys",
+            Self::Groups => "Groups",
+            Self::Audit => "Audit",
+            Self::Egress => "Egress",
+            Self::Webhooks => "Webhooks",
+            Self::Hooks => "Hooks",
+            Self::Credits => "Credits",
+            Self::Ipfs => "IPFS",
+            Self::Buckets => "Buckets",
+            Self::AccessKeys => "Access keys",
+            Self::Sites => "Sites",
+            Self::Confirm => "Confirm",
+            Self::Form => "Edit",
+            Self::Detail => "Details",
+        }
     }
 
     /// Screens with a table, where the shared list keys (`j`/`k`, `g g`/`G`) apply.
     pub fn is_list(self) -> bool {
-        match self {}
+        !matches!(
+            self,
+            Self::Keys | Self::Ipfs | Self::Confirm | Self::Form | Self::Detail
+        )
     }
 
     /// Screens with a form, where `Enter`, `Tab` and `Backspace` edit it.
     pub fn is_form(self) -> bool {
-        match self {}
+        self == Self::Form
     }
 
     /// Screens where plain characters are text, not key bindings.
     pub fn takes_text(self) -> bool {
-        match self {}
+        self == Self::Form
     }
 
     pub fn is_modal(self) -> bool {
-        match self {}
+        matches!(self, Self::Confirm | Self::Form | Self::Detail)
     }
 
     pub fn key_base(self) -> u64 {
         let index = Self::ALL.iter().position(|s| *s == self).unwrap_or(0);
         KEYS + index as u64 * AREA_SCREEN_KEYS
     }
+
+    pub const fn id(self) -> ScreenId {
+        ScreenId::Admin(self)
+    }
+}
+
+/// Permissions and roles the admin screens need (the server enforces them all).
+pub mod needs {
+    use crate::caps::Need;
+
+    pub const JOBS: Need = Need::Permission("drive.admin.jobs");
+    pub const KEYS: Need = Need::Permission("drive.admin.keys");
+    pub const GROUPS: Need = Need::Permission("drive.admin.groups");
+    pub const AUDIT: Need = Need::Permission("drive.admin.audit");
+    pub const WEBHOOKS: Need = Need::Permission("drive.webhooks.manage");
+    pub const HOOKS: Need = Need::Permission("drive.admin.hooks");
+    pub const SITES: Need = Need::Permission("drive.site.publish");
+    /// Egress, credits, remote pinning, bucket aliases and anchoring check the tenant admin
+    /// role, not a permission (K8).
+    pub const ADMIN_ROLE: Need = Need::Role("admin");
+    /// Access keys: any caller who can write; guests cannot.
+    pub const WRITE: Need = Need::Scope("rustdrive:write");
 }
 
 /// The section's sub-tabs, in order.
-pub const TABS: &[SubTab] = &[];
+pub const TABS: &[SubTab] = &[
+    SubTab::needing("Jobs", Screen::Jobs.id(), needs::JOBS),
+    SubTab::needing("Keys", Screen::Keys.id(), needs::KEYS),
+    SubTab::needing("Groups", Screen::Groups.id(), needs::GROUPS),
+    SubTab::needing("Audit", Screen::Audit.id(), needs::AUDIT),
+    SubTab::needing("Egress", Screen::Egress.id(), needs::ADMIN_ROLE),
+    SubTab::needing("Webhooks", Screen::Webhooks.id(), needs::WEBHOOKS),
+    SubTab::needing("Hooks", Screen::Hooks.id(), needs::HOOKS),
+    SubTab::needing("Credits", Screen::Credits.id(), needs::ADMIN_ROLE),
+    SubTab::needing("IPFS", Screen::Ipfs.id(), needs::ADMIN_ROLE),
+    SubTab::needing("Buckets", Screen::Buckets.id(), needs::ADMIN_ROLE),
+    SubTab::needing("Access keys", Screen::AccessKeys.id(), needs::WRITE),
+    SubTab::needing("Sites", Screen::Sites.id(), needs::SITES),
+];
+
+/// Admin list screens with the shared reload, sort and filter keys.
+const LISTS: &[ScreenId] = &[
+    Screen::Groups.id(),
+    Screen::Audit.id(),
+    Screen::Egress.id(),
+    Screen::Webhooks.id(),
+    Screen::Hooks.id(),
+    Screen::Credits.id(),
+    Screen::Buckets.id(),
+    Screen::AccessKeys.id(),
+    Screen::Sites.id(),
+];
+
+/// Every admin screen that reloads with `r`.
+const RELOADING: &[ScreenId] = &[
+    Screen::Jobs.id(),
+    Screen::Keys.id(),
+    Screen::Groups.id(),
+    Screen::Audit.id(),
+    Screen::Egress.id(),
+    Screen::Webhooks.id(),
+    Screen::Hooks.id(),
+    Screen::Credits.id(),
+    Screen::Ipfs.id(),
+    Screen::Buckets.id(),
+    Screen::AccessKeys.id(),
+    Screen::Sites.id(),
+];
+
+/// The keys every admin screen shares, and the dialog's.
+pub const SHARED: &[Binding] = &[
+    bind(
+        RootAction::Admin(Action::Reload),
+        "Reload",
+        &[&[Key::Char('r')]],
+        Scope::Screens(RELOADING),
+    ),
+    bind(
+        RootAction::Admin(Action::Sort),
+        "Sort by the next column",
+        &[&[Key::Char('s')]],
+        Scope::Screens(LISTS),
+    ),
+    bind(
+        RootAction::Admin(Action::Filter),
+        "Filter the rows",
+        &[&[Key::Char('f')]],
+        Scope::Screens(LISTS),
+    ),
+    bind(
+        RootAction::Admin(Action::Confirm),
+        "Confirm",
+        &[&[Key::Char('y')]],
+        Scope::Screens(&[Screen::Confirm.id()]),
+    ),
+    bind(
+        RootAction::Admin(Action::Close),
+        "Cancel or close",
+        &[&[Key::Esc], &[Key::Char('n')]],
+        Scope::Screens(&[Screen::Confirm.id()]),
+    ),
+    bind(
+        RootAction::Admin(Action::Close),
+        "Cancel or close",
+        &[&[Key::Esc]],
+        Scope::Screens(&[Screen::Form.id(), Screen::Detail.id()]),
+    ),
+    bind(
+        RootAction::Admin(Action::Copy),
+        "Copy the secret",
+        &[&[Key::Char('c')]],
+        Scope::Screens(&[Screen::Detail.id()]),
+    ),
+];
 
 /// Each admin screen's bindings, after the shell's in the palette and `docs/tui.md`.
-pub const BINDINGS: &[&[Binding]] = &[];
+pub const BINDINGS: &[&[Binding]] = &[
+    SHARED,
+    jobs::BINDINGS,
+    keys::BINDINGS,
+    groups::BINDINGS,
+    audit::BINDINGS,
+    egress::BINDINGS,
+    webhooks::BINDINGS,
+    hooks::BINDINGS,
+    ipfs::BINDINGS,
+    buckets::BINDINGS,
+    access_keys::BINDINGS,
+    sites::BINDINGS,
+];
+
+/// A binding of one admin screen, offered with `need`.
+pub(crate) const fn screen_key(
+    action: Action,
+    label: &'static str,
+    keys: &'static [&'static [Key]],
+    screens: &'static [ScreenId],
+    need: Need,
+) -> Binding {
+    bind_needing(
+        RootAction::Admin(action),
+        label,
+        keys,
+        Scope::Screens(screens),
+        need,
+    )
+}
 
 /// Actions only admin screens handle.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
-pub enum Action {}
+pub enum Action {
+    Reload,
+    Sort,
+    Filter,
+    /// `Enter`: open the selected row's detail.
+    Open,
+    /// `Tab`: the other table of a split screen.
+    SwitchPane,
+    Add,
+    Edit,
+    Remove,
+    Save,
+    Requeue,
+    /// Jobs: the next state filter.
+    StateFilter,
+    KindFilter,
+    Rotate,
+    ShredTenant,
+    ShredBlob,
+    Verify,
+    VerifyFrom,
+    Jump,
+    Export,
+    Anchoring,
+    Replay,
+    Test,
+    Upload,
+    ToggleEnabled,
+    ToggleFailOpen,
+    Confirm,
+    Close,
+    Copy,
+    /// Home's dead-jobs alert: Jobs filtered to dead jobs.
+    ShowDeadJobs,
+    /// A refresh timer of `screen`'s chain `generation` fired (see [`kit::poll`]).
+    Poll(Screen, u64),
+    /// A typed confirmation's 60 s timer of `generation` ran out.
+    Expire(u64),
+}
 
-/// One sub-state per admin screen.
+/// One sub-state per admin screen, and what they share.
 #[derive(Debug, Clone, Default, PartialEq, Eq)]
-pub struct State {}
+pub struct State {
+    pub shared: Shared,
+    pub jobs: jobs::State,
+    pub keys: keys::State,
+    pub groups: groups::State,
+    pub audit: audit::State,
+    pub egress: egress::State,
+    pub webhooks: webhooks::State,
+    pub hooks: hooks::State,
+    pub credits: credits::State,
+    pub ipfs: ipfs::State,
+    pub buckets: buckets::State,
+    pub access_keys: access_keys::State,
+    pub sites: sites::State,
+}
 
 impl State {
     /// Drops what the ended session loaded, keeping each screen's request counter moving so
     /// no reply still in flight lands in the next session.
-    pub fn forget(&mut self) {}
+    pub fn forget(&mut self) {
+        self.shared = Shared::default();
+        for screen in Screen::ALL {
+            if let Some(panel) = self.panel(screen) {
+                panel.forget();
+            }
+        }
+    }
+
+    fn panel(&mut self, screen: Screen) -> Option<&mut dyn Panel> {
+        Some(match screen {
+            Screen::Jobs => &mut self.jobs,
+            Screen::Keys => &mut self.keys,
+            Screen::Groups => &mut self.groups,
+            Screen::Audit => &mut self.audit,
+            Screen::Egress => &mut self.egress,
+            Screen::Webhooks => &mut self.webhooks,
+            Screen::Hooks => &mut self.hooks,
+            Screen::Credits => &mut self.credits,
+            Screen::Ipfs => &mut self.ipfs,
+            Screen::Buckets => &mut self.buckets,
+            Screen::AccessKeys => &mut self.access_keys,
+            Screen::Sites => &mut self.sites,
+            Screen::Confirm | Screen::Form | Screen::Detail => return None,
+        })
+    }
+
+    fn panel_ref(&self, screen: Screen) -> Option<&dyn Panel> {
+        Some(match screen {
+            Screen::Jobs => &self.jobs,
+            Screen::Keys => &self.keys,
+            Screen::Groups => &self.groups,
+            Screen::Audit => &self.audit,
+            Screen::Egress => &self.egress,
+            Screen::Webhooks => &self.webhooks,
+            Screen::Hooks => &self.hooks,
+            Screen::Credits => &self.credits,
+            Screen::Ipfs => &self.ipfs,
+            Screen::Buckets => &self.buckets,
+            Screen::AccessKeys => &self.access_keys,
+            Screen::Sites => &self.sites,
+            Screen::Confirm | Screen::Form | Screen::Detail => return None,
+        })
+    }
+
+    /// Alerts from what the admin screens have loaded (K5): never invented, each naming its
+    /// source and the screen that shows it. Home lists them.
+    pub fn alerts(&self) -> Vec<Alert> {
+        let mut alerts = self.jobs.alerts();
+        alerts.extend(self.keys.alerts());
+        alerts.extend(self.audit.alerts());
+        alerts.extend(self.webhooks.alerts());
+        alerts
+    }
+}
+
+/// One alert for Home: what is wrong, from which screen, and the action that opens it.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct Alert {
+    pub source: Screen,
+    pub text: String,
+    /// The root actions that open the screen, in order.
+    pub open: Vec<RootAction>,
+}
+
+/// What every admin screen does. `shared` is the section's dialog and status line.
+pub trait Panel {
+    /// The screen became visible: load it, and start polling where it polls.
+    fn shown(&mut self, shared: &mut Shared) -> Vec<RootCmd>;
+    /// A key or palette action on the screen.
+    fn on_action(&mut self, shared: &mut Shared, action: RootAction) -> Vec<RootCmd>;
+    /// The screen's dialog was submitted with `values`.
+    fn submit(
+        &mut self,
+        _shared: &mut Shared,
+        _intent: Intent,
+        _values: Vec<String>,
+    ) -> Vec<RootCmd> {
+        Vec::new()
+    }
+    /// A timer of the screen's polling chain fired while it is visible.
+    fn poll(&mut self, _generation: u64) -> Vec<RootCmd> {
+        Vec::new()
+    }
+    /// A command stopped without an answer; the root has shown why.
+    /// The screen is visible again after its dialog closed: a polled screen starts a new chain
+    /// (the dialog hid it, so the old one ended), unless a 403 stopped it.
+    fn resumed(&mut self) -> Vec<RootCmd> {
+        Vec::new()
+    }
+
+    fn interrupted(&mut self);
+    fn forget(&mut self);
+    fn view(&self, shared: &Shared) -> Node;
 }
 
 #[derive(Debug, Clone, PartialEq, Eq)]
-pub enum Msg {}
+pub enum Msg {
+    Jobs(jobs::Msg),
+    Keys(keys::Msg),
+    Groups(groups::Msg),
+    Audit(audit::Msg),
+    Egress(egress::Msg),
+    Webhooks(webhooks::Msg),
+    Hooks(hooks::Msg),
+    Credits(credits::Msg),
+    Ipfs(ipfs::Msg),
+    Buckets(buckets::Msg),
+    AccessKeys(access_keys::Msg),
+    Sites(sites::Msg),
+}
 
 #[derive(Debug, Clone, PartialEq, Eq)]
-pub enum Cmd {}
+pub enum Cmd {
+    Jobs(jobs::Cmd),
+    Keys(keys::Cmd),
+    Groups(groups::Cmd),
+    Audit(audit::Cmd),
+    Egress(egress::Cmd),
+    Webhooks(webhooks::Cmd),
+    Hooks(hooks::Cmd),
+    Credits(credits::Cmd),
+    Ipfs(ipfs::Cmd),
+    Buckets(buckets::Cmd),
+    AccessKeys(access_keys::Cmd),
+    Sites(sites::Cmd),
+    /// Sleep, then fire `screen`'s polling timer of chain `generation`.
+    Wait {
+        screen: Screen,
+        generation: u64,
+        after: Duration,
+    },
+    /// Sleep [`TICK`], then tick the typed confirmation timer `generation`.
+    Expire {
+        generation: u64,
+    },
+}
 
 impl Cmd {
     /// The screen that receives this command's failure (a [`ScreenId::Admin`]).
     pub fn screen(&self) -> ScreenId {
-        match *self {}
+        ScreenId::Admin(match self {
+            Self::Jobs(_) => Screen::Jobs,
+            Self::Keys(_) => Screen::Keys,
+            Self::Groups(_) => Screen::Groups,
+            Self::Audit(_) => Screen::Audit,
+            Self::Egress(_) => Screen::Egress,
+            Self::Webhooks(_) => Screen::Webhooks,
+            Self::Hooks(_) => Screen::Hooks,
+            Self::Credits(_) => Screen::Credits,
+            Self::Ipfs(_) => Screen::Ipfs,
+            Self::Buckets(_) => Screen::Buckets,
+            Self::AccessKeys(_) => Screen::AccessKeys,
+            Self::Sites(_) => Screen::Sites,
+            Self::Wait { screen, .. } => *screen,
+            Self::Expire { .. } => Screen::Form,
+        })
     }
 }
 
-#[expect(
-    clippy::needless_pass_by_value,
-    reason = "no admin message yet; the signature is the one every screen shares"
-)]
-pub fn update(_state: &mut State, msg: Msg) -> Vec<RootCmd> {
-    match msg {}
+/// A polling timer for `screen`, when `wait` says there is a next refresh.
+pub(crate) fn wait(screen: Screen, generation: u64, after: Option<Duration>) -> Vec<RootCmd> {
+    after
+        .map(|after| {
+            RootCmd::Admin(Cmd::Wait {
+                screen,
+                generation,
+                after,
+            })
+        })
+        .into_iter()
+        .collect()
+}
+
+pub fn update(state: &mut State, msg: Msg) -> Vec<RootCmd> {
+    let shared = &mut state.shared;
+    match msg {
+        Msg::Jobs(msg) => jobs::update(&mut state.jobs, shared, msg),
+        Msg::Keys(msg) => keys::update(&mut state.keys, shared, msg),
+        Msg::Groups(msg) => groups::update(&mut state.groups, shared, msg),
+        Msg::Audit(msg) => audit::update(&mut state.audit, shared, msg),
+        Msg::Egress(msg) => egress::update(&mut state.egress, shared, msg),
+        Msg::Webhooks(msg) => webhooks::update(&mut state.webhooks, shared, msg),
+        Msg::Hooks(msg) => hooks::update(&mut state.hooks, shared, msg),
+        Msg::Credits(msg) => credits::update(&mut state.credits, shared, msg),
+        Msg::Ipfs(msg) => ipfs::update(&mut state.ipfs, shared, msg),
+        Msg::Buckets(msg) => buckets::update(&mut state.buckets, shared, msg),
+        Msg::AccessKeys(msg) => access_keys::update(&mut state.access_keys, shared, msg),
+        Msg::Sites(msg) => sites::update(&mut state.sites, shared, msg),
+    }
 }
 
 /// Hands a key or palette action, or a failure, to `screen`.
-pub fn deliver(_state: &mut State, screen: Screen, _delivery: Delivery) -> Vec<RootCmd> {
-    match screen {}
+pub fn deliver(state: &mut State, screen: Screen, delivery: Delivery) -> Vec<RootCmd> {
+    match delivery {
+        Delivery::Failed(_reported) => {
+            if let Some(panel) = state.panel(screen) {
+                panel.interrupted();
+            }
+            Vec::new()
+        }
+        Delivery::Action(action) if screen.is_modal() => on_dialog(state, action),
+        Delivery::Action(RootAction::Admin(Action::Poll(target, generation))) => {
+            match state.panel(screen) {
+                Some(panel) if target == screen => panel.poll(generation),
+                _ => Vec::new(),
+            }
+        }
+        Delivery::Action(action) => with_panel(state, screen, |panel, shared| {
+            panel.on_action(shared, action)
+        }),
+    }
+}
+
+/// Runs `step` on `screen`'s panel with the shared state beside it.
+fn with_panel(
+    state: &mut State,
+    screen: Screen,
+    step: impl FnOnce(&mut dyn Panel, &mut Shared) -> Vec<RootCmd>,
+) -> Vec<RootCmd> {
+    let mut shared = std::mem::take(&mut state.shared);
+    let cmds = state
+        .panel(screen)
+        .map(|panel| step(panel, &mut shared))
+        .unwrap_or_default();
+    state.shared = shared;
+    cmds
+}
+
+/// A key on the open dialog.
+fn on_dialog(state: &mut State, action: RootAction) -> Vec<RootCmd> {
+    if let RootAction::Admin(Action::Expire(generation)) = action {
+        return expire(state, generation);
+    }
+    let Some(dialog) = state.shared.dialog.as_mut() else {
+        // The root's modal outlived the dialog: close it.
+        return vec![RootCmd::Action(RootAction::Back)];
+    };
+    let owner = dialog.owner;
+    match dialog.on_action(action) {
+        Outcome::Nothing => Vec::new(),
+        Outcome::Copy(secret) => {
+            state
+                .shared
+                .flash(owner, Tone::Ok, "Copied to the clipboard.");
+            vec![RootCmd::Copy(secret)]
+        }
+        Outcome::Close => {
+            let mut cmds = state.shared.close();
+            cmds.extend(resume(state, owner));
+            cmds
+        }
+        Outcome::Submit(values) => {
+            let intent = dialog.intent.clone();
+            with_panel(state, owner, |panel, shared| {
+                panel.submit(shared, intent, values)
+            })
+        }
+    }
+}
+
+/// A dialog closed over `owner`: its polling chain, ended while the dialog had the keys,
+/// starts again.
+fn resume(state: &mut State, owner: Screen) -> Vec<RootCmd> {
+    with_panel(state, owner, |panel, _| panel.resumed())
+}
+
+/// A tick of the typed confirmation timer `generation`: after [`IDLE_TICKS`] ticks without
+/// input the confirmation closes and sends nothing. The chain ends with its dialog, or once the
+/// request is sent.
+fn expire(state: &mut State, generation: u64) -> Vec<RootCmd> {
+    let busy = state.shared.dialog.as_ref().is_some_and(|d| d.busy);
+    let current = state.shared.dialog.as_mut().and_then(Dialog::form_mut);
+    let Some(form) = current.filter(|f| f.expect.is_some() && f.generation == generation) else {
+        return Vec::new();
+    };
+    if busy {
+        return Vec::new();
+    }
+    form.idle += 1;
+    if form.idle < IDLE_TICKS {
+        return vec![RootCmd::Admin(Cmd::Expire { generation })];
+    }
+    let owner = state
+        .shared
+        .dialog
+        .as_ref()
+        .map_or(Screen::Keys, |d| d.owner);
+    let mut cmds = state.shared.close();
+    state.shared.flash(
+        owner,
+        Tone::Warn,
+        "Cancelled after 60 s without input; nothing was sent.",
+    );
+    cmds.extend(resume(state, owner));
+    cmds
+}
+
+/// The root closed the modal itself (a section key, or another modal over it): the dialog is
+/// gone too, with any secret it held.
+pub fn closed(state: &mut State) {
+    state.shared.dialog = None;
 }
 
 /// `screen` became visible: start loading or polling it.
-pub fn shown(_state: &mut State, screen: Screen) -> Vec<RootCmd> {
-    match screen {}
+pub fn shown(state: &mut State, screen: Screen) -> Vec<RootCmd> {
+    with_panel(state, screen, |panel, shared| panel.shown(shared))
 }
 
-#[expect(
-    clippy::unused_async,
-    reason = "no admin screen yet; the signature is the one every screen shares"
-)]
-pub async fn run(cmd: Cmd, _remote: &dyn Remote) -> RootMsg {
-    match cmd {}
+pub async fn run(cmd: Cmd, remote: &dyn Remote) -> RootMsg {
+    let msg = match cmd {
+        Cmd::Jobs(cmd) => Msg::Jobs(jobs::run(cmd, remote).await),
+        Cmd::Keys(cmd) => Msg::Keys(keys::run(cmd, remote).await),
+        Cmd::Groups(cmd) => Msg::Groups(groups::run(cmd, remote).await),
+        Cmd::Audit(cmd) => Msg::Audit(audit::run(cmd, remote).await),
+        Cmd::Egress(cmd) => Msg::Egress(egress::run(cmd, remote).await),
+        Cmd::Webhooks(cmd) => Msg::Webhooks(webhooks::run(cmd, remote).await),
+        Cmd::Hooks(cmd) => Msg::Hooks(hooks::run(cmd, remote).await),
+        Cmd::Credits(cmd) => Msg::Credits(credits::run(cmd, remote).await),
+        Cmd::Ipfs(cmd) => Msg::Ipfs(ipfs::run(cmd, remote).await),
+        Cmd::Buckets(cmd) => Msg::Buckets(buckets::run(cmd, remote).await),
+        Cmd::AccessKeys(cmd) => Msg::AccessKeys(access_keys::run(cmd, remote).await),
+        Cmd::Sites(cmd) => Msg::Sites(sites::run(cmd, remote).await),
+        Cmd::Wait {
+            screen,
+            generation,
+            after,
+        } => {
+            tokio::time::sleep(after).await;
+            return RootMsg::Action(RootAction::Admin(Action::Poll(screen, generation)));
+        }
+        Cmd::Expire { generation } => {
+            tokio::time::sleep(TICK).await;
+            return RootMsg::Action(RootAction::Admin(Action::Expire(generation)));
+        }
+    };
+    RootMsg::Admin(msg)
 }
 
-pub fn view(_state: &State, screen: Screen) -> Node {
-    match screen {}
+pub fn view(state: &State, screen: Screen) -> Node {
+    if let Some(panel) = state.panel_ref(screen) {
+        return panel.view(&state.shared);
+    }
+    match &state.shared.dialog {
+        Some(dialog) => dialog.view(screen.key_base()),
+        None => Node::label(screen.key_base(), ""),
+    }
 }
+
+#[cfg(test)]
+mod tests;

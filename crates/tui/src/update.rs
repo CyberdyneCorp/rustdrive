@@ -17,6 +17,7 @@ use crate::state::{Level, Notice, State};
 /// Applies `msg` and returns the remote work it needs. [`Cmd::Action`]s and [`Cmd::Fail`]s that
 /// screens return are applied here at once, so the result holds only commands for the runner.
 pub fn update(state: &mut State, msg: Msg) -> Vec<Cmd> {
+    let modal = state.modal;
     let mut out = Vec::new();
     for cmd in step(state, msg) {
         match cmd {
@@ -25,7 +26,17 @@ pub fn update(state: &mut State, msg: Msg) -> Vec<Cmd> {
             other => out.push(other),
         }
     }
+    admin_modal_closed(state, modal);
     out
+}
+
+/// The Admin section keeps its dialog beside the root's modal: when the modal it showed is
+/// closed or replaced by something else, the dialog goes too.
+fn admin_modal_closed(state: &mut State, before: Option<ScreenId>) {
+    let is_admin = |modal: Option<ScreenId>| matches!(modal, Some(ScreenId::Admin(_)));
+    if is_admin(before) && !is_admin(state.modal) {
+        admin::closed(&mut state.admin);
+    }
 }
 
 fn step(state: &mut State, msg: Msg) -> Vec<Cmd> {
@@ -203,8 +214,13 @@ fn step_tab(state: &mut State, forward: bool) -> Vec<Cmd> {
     go(state, route)
 }
 
-/// A palette entry naming a sub-tab, such as `:transfers`.
+/// A palette entry naming a sub-tab, such as `:transfers`, or a section's modal its screen
+/// opens (an admin dialog).
 fn show_screen(state: &mut State, screen: ScreenId) -> Vec<Cmd> {
+    if matches!(screen, ScreenId::Admin(_)) && screen.is_modal() {
+        open_modal(state, screen);
+        return Vec::new();
+    }
     let usable =
         Route::to(screen).filter(|route| route.section.usable(&state.caps).contains(&route.tab));
     match usable {
@@ -649,6 +665,8 @@ mod tests {
         fresh.share.request = 1;
         fresh.search.request = 1;
         fresh.audit.request = 1;
+        // The admin screens move their request counters on, as the browser does.
+        fresh.admin.forget();
         assert_eq!(state, fresh, "nothing of the old session is kept");
         assert!(notice.is_some());
         // The listing asked for before the session ended is stale for the next one.
