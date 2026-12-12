@@ -73,6 +73,11 @@ mod online_moves;
 
 pub use online_moves::OnlineMoveConfig;
 
+// tui-console: the read-only operator API (K7, K11).
+mod operator;
+
+pub use operator::OperatorConfig;
+
 pub use shards::{
     CatalogConfig, MoveConfig, ShardConfig, ShardConnection, TenancyConfig, WorkerConfig,
 };
@@ -131,6 +136,7 @@ pub struct Config {
     pub tenancy: TenancyConfig,
     #[serde(rename = "move")]
     pub moves: MoveConfig,
+    pub operator: OperatorConfig,
 }
 
 #[derive(Debug, Deserialize, Serialize)]
@@ -995,6 +1001,7 @@ impl Config {
         self.ensure_phase7_settings()?;
         self.ensure_phase8_settings()?;
         self.ensure_phase9_settings()?;
+        self.operator.ensure_valid()?;
         self.ensure_resource_settings(roles)
     }
 

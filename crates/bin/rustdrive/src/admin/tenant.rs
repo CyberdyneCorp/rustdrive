@@ -4,13 +4,16 @@
 
 use std::sync::Arc;
 
-use anyhow::{anyhow, bail};
+use anyhow::bail;
 use clap::Subcommand;
+use rustdrive_application::ErrorCode;
+use rustdrive_application::operator;
 use rustdrive_application::ports::id_gen::UuidV7Ids;
+use rustdrive_application::ports::operator_catalog::{MoveSummary, PlacementFilter};
+use rustdrive_application::ports::page::PageRequest;
 use rustdrive_application::ports::tenant_directory::TenantDirectory as _;
 use rustdrive_domain::OrgId;
 use rustdrive_domain::shard::{Placement, PlacementPolicy, ShardState};
-use rustdrive_postgres::catalog::admin::{CatalogAdmin, MoveRecord};
 use rustdrive_postgres::catalog::{CatalogDb, PgTenantDirectory};
 use time::format_description::well_known::Rfc3339;
 
@@ -74,31 +77,46 @@ fn row(p: &Placement) -> String {
     )
 }
 
+/// Placements per page of the operator use case (tui-console K13), by organization.
+const LIST_PAGE: u16 = 500;
+
+/// Every placement, a page at a time through the operator use case (tui-console K13).
 async fn list(catalog: &CatalogDb) -> anyhow::Result<()> {
+    let services = crate::wiring::operator::cli_services(catalog, Vec::new());
+    let op = crate::wiring::operator::cli_operator();
     let [org, tenant, shard, epoch, state] = HEADER;
     say(&format!(
         "{org:<32}  {tenant:<36}  {shard:<16}  {epoch:>5}  {state}"
     ));
-    for placement in CatalogAdmin::new(catalog).placements().await? {
-        say(&row(&placement));
+    let mut page = PageRequest::first(LIST_PAGE);
+    loop {
+        let found =
+            operator::placements(&services, &op, &PlacementFilter::default(), &page).await?;
+        for placement in &found.items {
+            say(&row(placement));
+        }
+        match found.next {
+            Some(next) => page = PageRequest::after(next, LIST_PAGE),
+            None => return Ok(()),
+        }
     }
-    Ok(())
 }
 
 async fn show(catalog: &CatalogDb, org: &OrgId) -> anyhow::Result<()> {
-    let placement = directory(catalog)
-        .by_org(org)
-        .await?
-        .ok_or_else(|| anyhow!("no placement for organization {}", org.as_str()))?;
+    let services = crate::wiring::operator::cli_services(catalog, Vec::new());
+    let op = crate::wiring::operator::cli_operator();
+    let (placement, moves) = match operator::placement(&services, &op, org, u16::MAX).await {
+        Err(err) if err.code() == ErrorCode::NotFound => {
+            bail!("no placement for organization {}", org.as_str())
+        }
+        found => found?,
+    };
     say(&format!("organization {}", placement.org.as_str()));
     say(&format!("tenant       {}", placement.tenant));
     say(&format!("shard        {}", placement.shard));
     say(&format!("epoch        {}", placement.epoch.0));
     say(&format!("state        {}", placement.state));
     say(&format!("prefix       t/{}/", placement.short_id));
-    let moves = CatalogAdmin::new(catalog)
-        .moves_of(placement.tenant)
-        .await?;
     if moves.is_empty() {
         say("moves        none");
     }
@@ -108,7 +126,7 @@ async fn show(catalog: &CatalogDb, org: &OrgId) -> anyhow::Result<()> {
     Ok(())
 }
 
-fn describe_move(m: &MoveRecord) -> String {
+fn describe_move(m: &MoveSummary) -> String {
     let at = |t: time::OffsetDateTime| t.format(&Rfc3339).unwrap_or_else(|_| t.to_string());
     let finished = m.finished_at.map_or_else(|| "unfinished".to_owned(), at);
     let error = m
@@ -163,8 +181,11 @@ async fn place(catalog: &CatalogDb, org: &OrgId, shard: &str) -> anyhow::Result<
 #[cfg(test)]
 mod tests {
     use clap::Parser;
+    use rustdrive_application::ports::tenant_moves::MoveId;
     use rustdrive_domain::TenantId;
-    use rustdrive_domain::shard::{PlacementEpoch, PlacementState, ShardId};
+    use rustdrive_domain::shard::{
+        MoveMode, MoveStep, PlacementEpoch, PlacementState, ShardId, VerifyMode,
+    };
     use uuid::Uuid;
 
     use super::*;
@@ -204,13 +225,21 @@ mod tests {
 
     #[test]
     fn a_move_is_described_with_its_step_and_error() {
-        let record = MoveRecord {
-            id: Uuid::nil(),
-            from: "s0".into(),
-            to: "s1".into(),
-            step: "aborted".into(),
+        let record = MoveSummary {
+            id: MoveId(Uuid::nil()),
+            tenant: TenantId::from_uuid(Uuid::nil()),
+            org: None,
+            from: ShardId::parse("s0").unwrap(),
+            to: ShardId::parse("s1").unwrap(),
+            mode: MoveMode::Fenced,
+            verify_mode: VerifyMode::Full,
+            step: MoveStep::Aborted,
             started_at: time::OffsetDateTime::UNIX_EPOCH,
+            step_started_at: time::OffsetDateTime::UNIX_EPOCH,
             finished_at: None,
+            fence_attempts: 0,
+            estimate_seconds: None,
+            abort_requested: false,
             error: Some("drain timed out".into()),
         };
         let line = describe_move(&record);
