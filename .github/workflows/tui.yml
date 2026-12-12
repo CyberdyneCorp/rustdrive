@@ -1,10 +1,10 @@
 name: TUI
 
-# Phase 4c (decision D-4c.7 C5). `ci.yml` already runs the TUI's update and replay tests, since
-# crates/tui is a workspace member. This workflow holds what it cannot: release builds of the
-# binary without and with the `tui` feature, each checked for the presence of the subcommand and
-# linted by clippy (ci.yml lints default features only), and the end-to-end smoke test against
-# a served node.
+# Phase 4c (decision D-4c.7 C5) and tui-console (K19, K20). `ci.yml` already runs the TUI's
+# update and replay tests, since crates/tui is a workspace member. This workflow holds what it
+# cannot: a release build of the binary (the TUI is in every build since K20), checked for the
+# subcommand, linted, and timed by the frame-budget test, which only enforces its 8 ms budget in
+# a release build; and the end-to-end smoke test against a served node.
 
 on:
   pull_request:
@@ -25,44 +25,28 @@ env:
 
 jobs:
   release-build:
-    name: release build (${{ matrix.name }})
+    name: release build
     runs-on: ubuntu-24.04
     timeout-minutes: 45
-    strategy:
-      fail-fast: false
-      matrix:
-        include:
-          - name: default features
-            features: ""
-            expect_tui: "false"
-          - name: features tui
-            features: tui
-            expect_tui: "true"
-    env:
-      FEATURES: ${{ matrix.features }}
-      EXPECT_TUI: ${{ matrix.expect_tui }}
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
       - uses: ./.github/actions/setup-rust
       - name: Release build of rustdrive
-        run: cargo build --locked --release -p rustdrive --features "$FEATURES"
-      - name: rustdrive --help lists tui exactly when the feature is on
+        run: cargo build --locked --release -p rustdrive
+      - name: rustdrive --help lists tui
         run: |
           help="$(target/release/rustdrive --help)"
           printf '%s\n' "$help"
-          if printf '%s\n' "$help" | grep -Eq '^[[:space:]]+tui[[:space:]]'; then
-            listed=true
-          else
-            listed=false
-          fi
-          if [ "$listed" != "$EXPECT_TUI" ]; then
-            echo "::error::rustdrive --help lists tui: $listed, expected $EXPECT_TUI (features: '$FEATURES')"
+          if ! printf '%s\n' "$help" | grep -Eq '^[[:space:]]+tui[[:space:]]'; then
+            echo "::error::rustdrive --help does not list tui"
             exit 1
           fi
-      - name: Clippy on the binary with these features
-        run: cargo clippy --locked -p rustdrive --all-targets --features "$FEATURES" -- -D warnings
-      - name: The binary's tui_feature test
-        run: cargo test --locked --release -p rustdrive --features "$FEATURES" --test tui_feature
+      - name: Clippy on the binary
+        run: cargo clippy --locked -p rustdrive --all-targets -- -D warnings
+      - name: The binary's tui_command test
+        run: cargo test --locked --release -p rustdrive --test tui_command
+      - name: Frame budget (8 ms per frame at 200x60 in release)
+        run: cargo test --locked --release -p rustdrive-tui --test frame_budget -- --nocapture
 
   smoke:
     # Task 3.2: the TUI's end-to-end smoke test (crates/tui/tests/e2e_smoke.rs) against a served
@@ -147,26 +131,3 @@ jobs:
         run: |
           tail -n 200 "$E2E_WORK/server.log" "$E2E_WORK/issuer.log" || true
           docker logs blob
-
-  termite-free:
-    # Task 1.4 (D-4c.2), narrowed by visual-refresh V5: decision D10 was reversed, so the CLI and
-    # with it every `rustdrive` build link Termite to style their output. The `tui` feature still
-    # gates the full-screen client: the default build resolves no `rustdrive-tui`. That Termite
-    # stays out of the server crates and rustdrive-client is `cli.yml` job `termite-free`.
-    name: default build leaves out the TUI
-    runs-on: ubuntu-24.04
-    timeout-minutes: 15
-    steps:
-      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
-      - uses: ./.github/actions/setup-rust
-      - name: cargo tree shows rustdrive-tui only under the tui feature
-        run: |
-          if cargo tree --locked -p rustdrive -e normal,build --prefix none | grep -q '^rustdrive-tui '; then
-            echo "::error::the default rustdrive build pulls in rustdrive-tui"
-            exit 1
-          fi
-          echo "the default rustdrive build has no rustdrive-tui"
-          if ! cargo tree --locked -p rustdrive --features tui -e normal --prefix none | grep -q '^rustdrive-tui '; then
-            echo "::error::the check is blind: rustdrive --features tui does not show rustdrive-tui"
-            exit 1
-          fi

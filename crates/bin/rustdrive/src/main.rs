@@ -66,7 +66,6 @@ enum Command {
     /// Print the version.
     Version,
     /// Interactive terminal UI.
-    #[cfg(feature = "tui")]
     Tui(rustdrive_tui::TuiArgs),
     /// The client commands: `login`, `ls`, `cp`, `share` and the rest (phase 4b C11).
     #[command(flatten)]
@@ -85,7 +84,6 @@ fn main() -> ExitCode {
             return ExitCode::SUCCESS;
         }
         // A client: it reads no server config.
-        #[cfg(feature = "tui")]
         Command::Tui(args) => {
             let (server, org) = (cli.client.server.as_deref(), cli.client.org.as_deref());
             return match rustdrive_tui::launch(&args, server, org) {
@@ -154,9 +152,7 @@ async fn run(config: Config, command: Command) -> anyhow::Result<()> {
             migrate(&config).await
         }
         Command::Admin(command) => admin::run(&config, command).await,
-        Command::Openapi | Command::Version | Command::Client(_) => Ok(()),
-        #[cfg(feature = "tui")]
-        Command::Tui(_) => Ok(()),
+        Command::Openapi | Command::Version | Command::Client(_) | Command::Tui(_) => Ok(()),
     }
 }
 

@@ -10,12 +10,6 @@ publish.workspace = true
 [lints]
 workspace = true
 
-[features]
-# `rustdrive tui` (decision D-4c.3). Off by default so server images and CLI-only builds carry
-# no full-screen client; release CLI builds enable it. Termite itself is in every build since
-# visual-refresh (D10 reversed): the client commands style their output with it.
-tui = ["dep:rustdrive-tui"]
-
 [dependencies]
 anyhow.workspace = true
 async-trait.workspace = true
@@ -42,7 +36,9 @@ rustdrive-rustfs.workspace = true
 rustdrive-s3.workspace = true
 rustdrive-sites.workspace = true
 rustdrive-webdav.workspace = true
-rustdrive-tui = { workspace = true, optional = true }
+# `rustdrive tui`, in every build (tui-console K20): Termite is linked anyway through
+# rustdrive-cli since visual-refresh V5, so a feature only hid the subcommand.
+rustdrive-tui.workspace = true
 secrecy = { workspace = true, features = ["serde"] }
 serde = { workspace = true, features = ["derive"] }
 serde_json.workspace = true
