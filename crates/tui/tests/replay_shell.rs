@@ -142,6 +142,10 @@ fn the_help_overlay_lists_the_keys_and_any_key_closes_it() {
     assert!(runtime.state().help);
     assert!(text.contains("Next theme"), "{text}");
     assert!(text.contains("Toggle the sidebar"), "{text}");
+    // A member's help on Files names no admin action (K17).
+    assert!(!text.contains("Verify the audit log"), "{text}");
+    assert!(!text.contains("drive.admin"), "{text}");
+    assert!(text.contains("Nothing on this screen."), "{text}");
     snapshot(&mut runtime, "help");
     runtime.press(Key::Char('j')).unwrap();
     assert!(!runtime.state().help);
@@ -247,7 +251,8 @@ fn an_idle_console_redraws_nothing() {
     runtime.advance(Duration::from_millis(300)).unwrap();
     runtime.settle(SETTLE).unwrap();
     let submits = runtime.submits();
-    runtime.advance(Duration::from_secs(3)).unwrap();
+    // Long enough to cross several 5 s throughput buckets of Home's sparklines.
+    runtime.advance(Duration::from_secs(12)).unwrap();
     assert_eq!(
         runtime.submits(),
         submits,

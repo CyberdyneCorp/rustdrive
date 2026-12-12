@@ -10,12 +10,13 @@ use std::sync::Arc;
 use std::time::Duration;
 
 use rustdrive_tui::caps::ADMIN_SCOPE;
-use rustdrive_tui::keys::Key;
+use rustdrive_tui::keys::{Action, Key};
 use rustdrive_tui::remote::fake::{Call, FakeRemote};
 use rustdrive_tui::remote::{AuditReport, RemoteError};
 use rustdrive_tui::runtime::Runtime;
 use rustdrive_tui::screens::ScreenId;
-use rustdrive_tui::screens::home::TileId;
+use rustdrive_tui::screens::admin;
+use rustdrive_tui::screens::home::{self, TileId};
 use rustdrive_tui::theme::Theme;
 use rustdrive_tui::{StartAt, app};
 use termite::testing::Snapshots;
@@ -191,7 +192,34 @@ fn a_failing_tile_shows_its_own_error_and_an_alert() {
     // The other tiles load regardless.
     assert!(text.contains("KEK v4"), "{text}");
     assert!(runtime.state().home.jobs.error.is_some());
-    assert_eq!(TileId::Jobs.title(), "Jobs", "the alert names its source");
+    let alerts = home::alerts(runtime.state());
+    assert!(
+        alerts
+            .iter()
+            .any(|a| a.source == TileId::Jobs.title() && a.opens == Action::RefreshNow),
+        "the alert names its source and Enter retries: {alerts:?}"
+    );
+}
+
+#[test]
+fn enter_on_the_dead_jobs_alert_opens_admin_jobs() {
+    let tokio = tokio();
+    let fake = admin();
+    let mut runtime = start(&fake, &tokio, wide(), Theme::Dark);
+    let first = home::alerts(runtime.state()).remove(0);
+    assert_eq!((first.source, first.text.as_str()), ("Jobs", "3 dead jobs"));
+    runtime.press(Key::Enter).unwrap();
+    runtime.settle(SETTLE).unwrap();
+    let jobs = admin::TABS.iter().find(|tab| tab.title == "Jobs");
+    if let Some(tab) = jobs {
+        assert_eq!(runtime.state().page(), tab.screen);
+    } else {
+        // Until the Admin section has screens, Enter says so instead of claiming the admin
+        // has no admin rights.
+        let notice = runtime.state().notice.clone().expect("a notice");
+        assert_eq!(notice.text, "Admin: no screens here in this build yet.");
+        assert_eq!(runtime.state().page(), ScreenId::Home);
+    }
 }
 
 #[test]

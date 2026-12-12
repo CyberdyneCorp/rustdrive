@@ -74,15 +74,15 @@ struct Drive {
     photo: uuid::Uuid,
 }
 
-/// A drive listing `guide.md` (Markdown), then `photo.jpg` (binary, with metadata and an
+/// A drive listing `guide.md` (Markdown), then `photos.zip` (binary, with metadata and an
 /// annotation), then `huge.log` (text over the preview limit).
 fn drive() -> Drive {
     let fake = FakeRemote::with_root("My Drive");
     let root = fake.root_id();
     let guide = fake.add_file(root, "guide.md", 1);
     fake.set_content(guide, "text/markdown", GUIDE.as_bytes());
-    let photo = fake.add_file(root, "photo.jpg", 1);
-    fake.set_content(photo, "image/jpeg", &[0xff, 0xd8, 0xff, 0xe0, 0x00]);
+    let photo = fake.add_file(root, "photos.zip", 1);
+    fake.set_content(photo, "application/zip", &[0x50, 0x4b, 0x03, 0x04, 0x00]);
     fake.add_metadata(
         photo,
         "exif",
@@ -141,14 +141,16 @@ fn a_binary_file_shows_metadata_and_annotations_only() {
     let mut runtime = start(&drive.fake, &tokio);
     press(&mut runtime, &[Key::Char('j'), Key::Char('p')]);
     let text = runtime.screen_text().unwrap();
-    assert!(text.contains("Preview: photo.jpg"), "{text}");
-    assert!(text.contains("image/jpeg, 5 bytes"), "{text}");
+    assert!(text.contains("Preview: photos.zip"), "{text}");
+    assert!(text.contains("application/zip, 5 bytes"), "{text}");
     assert!(text.contains("Binary file: metadata only."), "{text}");
     assert!(text.contains("\"camera\": \"X100V\""), "{text}");
     assert!(text.contains("alice  page 1  crop the left edge"), "{text}");
+    let calls = drive.fake.calls();
     assert!(
-        !drive.fake.calls().contains(&Call::ReadText(drive.photo)),
-        "binary content is never downloaded"
+        !calls.contains(&Call::ReadText(drive.photo))
+            && !calls.contains(&Call::ReadBytes(drive.photo)),
+        "binary content is never downloaded: {calls:?}"
     );
     snapshots().assert(&mut runtime.draw().unwrap(), "binary");
 }

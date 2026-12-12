@@ -20,18 +20,12 @@ pub const LONGEST: Duration = Duration::from_millis(200);
 /// The environment variable that turns reduced motion on (any value but `0` or empty).
 pub const ENV: &str = "RUSTDRIVE_REDUCED_MOTION";
 
-/// Whether motion is reduced: `flag` (`--reduced-motion`) or `saved` (`tui.toml`), else the
-/// environment: `RUSTDRIVE_REDUCED_MOTION`, or `TERM` naming a terminal without fast redraws.
+/// Whether motion is reduced: any one of `flag` (`--reduced-motion`), `saved` (`tui.toml`),
+/// `RUSTDRIVE_REDUCED_MOTION`, or `TERM` naming a terminal without fast redraws turns it on.
 pub fn reduced(flag: bool, saved: Option<bool>, env: impl Fn(&str) -> Option<String>) -> bool {
-    if flag {
-        return true;
-    }
-    if let Some(saved) = saved {
-        return saved;
-    }
     let requested = env(ENV).is_some_and(|v| !matches!(v.trim(), "" | "0" | "false"));
     let slow_terminal = env("TERM").is_some_and(|term| matches!(term.as_str(), "dumb" | "linux"));
-    requested || slow_terminal
+    flag || saved == Some(true) || requested || slow_terminal
 }
 
 #[cfg(test)]
@@ -57,8 +51,10 @@ mod tests {
         assert!(reduced(false, None, env(&[("TERM", "dumb")])));
         assert!(reduced(false, None, env(&[("TERM", "linux")])));
         assert!(!reduced(false, None, env(&[("TERM", "xterm-256color")])));
-        // A saved `false` wins over the environment; the flag wins over everything.
-        assert!(!reduced(false, Some(false), env(&[("TERM", "dumb")])));
+        // Any one source turns it on: a saved `false` overrides none of the others.
+        assert!(reduced(false, Some(false), env(&[("TERM", "dumb")])));
+        assert!(reduced(false, Some(false), env(&[(ENV, "1")])));
         assert!(reduced(true, Some(false), &none));
+        assert!(!reduced(false, Some(false), &none));
     }
 }

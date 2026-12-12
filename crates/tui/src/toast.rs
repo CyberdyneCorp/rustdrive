@@ -11,7 +11,8 @@ use crate::state::Level;
 
 /// How long an info toast stays.
 pub const LIFETIME: Duration = Duration::from_secs(4);
-/// Toasts shown at once; older ones wait their turn or expire.
+/// Toasts shown at once, the newest; an older toast behind them is not shown and expires on
+/// its own clock, since a burst of messages matters less than the latest ones.
 pub const VISIBLE: usize = 3;
 /// Toasts kept at most; the oldest drop off beyond this.
 const KEPT: usize = 8;

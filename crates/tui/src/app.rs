@@ -58,8 +58,9 @@ pub struct TuiArgs {
     /// Inline images in the preview: `off`, `cells` (half blocks, any terminal) or `auto`.
     #[arg(long, value_enum, default_value_t)]
     pub images: ImagesChoice,
-    /// Sign in again asking for the `rustdrive:admin` scope (the Admin and Operator sections
-    /// need it); the same as `Shift+L` on the sign-in page.
+    /// Sign in asking for the `rustdrive:admin` scope (the Admin and Operator sections need it)
+    /// when there is no stored session or its token lacks the scope; the same as `Shift+L` on
+    /// the sign-in page.
     #[arg(long)]
     pub admin: bool,
 }
@@ -97,9 +98,10 @@ impl TuiArgs {
         };
         Display {
             theme,
-            reduced_motion: crate::motion::reduced(self.reduced_motion, saved.reduced_motion, env),
+            reduced_motion: crate::motion::reduced(self.reduced_motion, saved.reduced_motion, &env),
             mouse: !self.no_mouse,
-            links: !self.no_links,
+            // OSC 8 links are off with `--no-links` or on a dumb terminal (K17).
+            links: !self.no_links && env("TERM").as_deref() != Some("dumb"),
             images: match self.images {
                 ImagesChoice::Off => Images::Off,
                 ImagesChoice::Cells => Images::Cells,
@@ -157,7 +159,9 @@ pub fn launch(args: &TuiArgs, server: Option<&str>, org: Option<&str>) -> Result
     })?;
     let config = HttpConfig::standard(server, org.map(str::to_owned))?;
     let remote = HttpRemote::new(config).with_context(|| format!("cannot use {server}"))?;
-    let (mut state, start) = if remote.signed_in() && !args.admin {
+    // With a stored session, `--admin` signs in again only if its token lacks the admin
+    // scope, which `GET /v1/me` tells (K22; see `update::signed_in`).
+    let (mut state, start) = if remote.signed_in() {
         signed_in(args.start)
     } else {
         signed_out(args.start)
@@ -289,6 +293,24 @@ mod tests {
         assert_eq!(display.images, Images::Cells);
         assert!(args.admin);
         assert!(Command::try_parse_from(["tui", "--images", "sixel"]).is_err());
+    }
+
+    #[test]
+    fn links_are_off_with_the_flag_or_on_a_dumb_terminal() {
+        let term = |value: &'static str| move |name: &str| (name == "TERM").then(|| value.into());
+        let plain = parse(&[]);
+        assert!(
+            plain
+                .display(Settings::default(), term("xterm-256color"))
+                .links
+        );
+        assert!(!plain.display(Settings::default(), term("dumb")).links);
+        let no_links = parse(&["--no-links"]);
+        assert!(
+            !no_links
+                .display(Settings::default(), term("xterm-256color"))
+                .links
+        );
     }
 
     #[test]

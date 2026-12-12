@@ -10,8 +10,12 @@ pub struct JobsHealth {
     pub dead: u64,
     /// More dead jobs exist than one page holds ("100+").
     pub dead_more: bool,
+    /// Queued jobs on the first page.
     pub queued: u64,
-    /// How long the oldest queued job has been due.
+    /// More queued jobs exist than one page holds ("100+").
+    pub queued_more: bool,
+    /// How long the oldest queued job of the first page has been due. The server lists jobs by
+    /// ID, so past one page this is a lower bound.
     pub oldest_queued: Option<Duration>,
 }
 

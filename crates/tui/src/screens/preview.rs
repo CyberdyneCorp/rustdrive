@@ -198,17 +198,21 @@ pub fn classify(details: &FileDetails) -> Kind {
     }
 }
 
+/// A PNG or JPEG. A MIME type, when the file has one, decides alone, so a ZIP named `x.png` is
+/// never downloaded; the extension decides only for a file without one.
 fn is_image(mime_type: Option<&str>, name: &str) -> bool {
     let essence = mime_type
         .and_then(|m| m.split(';').next())
         .map(|m| m.trim().to_ascii_lowercase())
-        .unwrap_or_default();
+        .filter(|m| !m.is_empty() && m != "application/octet-stream");
+    if let Some(essence) = essence {
+        return matches!(essence.as_str(), "image/png" | "image/jpeg");
+    }
     let extension = name
         .rsplit_once('.')
         .map(|(_, ext)| ext.to_ascii_lowercase())
         .unwrap_or_default();
-    matches!(essence.as_str(), "image/png" | "image/jpeg")
-        || matches!(extension.as_str(), "png" | "jpg" | "jpeg")
+    matches!(extension.as_str(), "png" | "jpg" | "jpeg")
 }
 
 fn text_kind(mime_type: Option<&str>, name: &str) -> Option<Kind> {
@@ -531,6 +535,11 @@ mod tests {
         assert_eq!(kind("shot.PNG", None, IMAGE_LIMIT), Kind::Image);
         assert_eq!(kind("huge.png", None, IMAGE_LIMIT + 1), Kind::Binary);
         assert_eq!(kind("anim.gif", Some("image/gif"), 10), Kind::Binary);
+        assert_eq!(kind("x.png", Some("application/zip"), 10), Kind::Binary);
+        assert_eq!(
+            kind("x.png", Some("application/octet-stream"), 10),
+            Kind::Image
+        );
         assert_eq!(kind("blob", None, 10), Kind::Binary);
     }
 
@@ -559,6 +568,28 @@ mod tests {
         assert_eq!(
             load(&fake, broken, Images::Auto).await.unwrap().body,
             Body::Binary
+        );
+    }
+
+    #[tokio::test]
+    async fn a_large_image_and_a_zip_download_nothing() {
+        use crate::remote::fake::{Call, FakeRemote};
+        let fake = FakeRemote::with_root("root");
+        let huge = fake.add_file(fake.root_id(), "huge.png", 1);
+        let over = usize::try_from(IMAGE_LIMIT).unwrap() + 1;
+        fake.set_content(huge, "image/png", &vec![0; over]);
+        let zip = fake.add_file(fake.root_id(), "bundle.png", 1);
+        fake.set_content(zip, "application/zip", b"PK\x03\x04");
+        for file in [huge, zip] {
+            let preview = load(&fake, file, Images::Cells).await.unwrap();
+            assert_eq!(preview.body, Body::Binary);
+        }
+        let calls = fake.calls();
+        assert!(
+            !calls
+                .iter()
+                .any(|c| matches!(c, Call::ReadBytes(_) | Call::ReadText(_))),
+            "{calls:?}"
         );
     }
 

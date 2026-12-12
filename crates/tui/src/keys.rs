@@ -127,7 +127,8 @@ pub enum Scope {
 }
 
 impl Scope {
-    fn applies(self, screen: ScreenId) -> bool {
+    /// Whether a binding of this scope works on `screen`.
+    pub fn applies(self, screen: ScreenId) -> bool {
         match self {
             Self::Global => true,
             Self::Lists => screen.is_list(),

@@ -44,6 +44,7 @@ pub(crate) fn demo(fake: &FakeRemote) {
         dead: 3,
         dead_more: false,
         queued: 12,
+        queued_more: false,
         oldest_queued: Some(Duration::from_secs(42)),
     });
     fake.set_keys_health(KeysHealth {

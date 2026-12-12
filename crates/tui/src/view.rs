@@ -15,7 +15,7 @@
 use termite::{Layer, Node, Pane, PaneMode, RichText, Size, TabTrack};
 
 use crate::caps::{ADMIN_SIGN_IN_HINT, Offer};
-use crate::keys::{self, Action, Binding};
+use crate::keys::{self, Action, Binding, Scope};
 use crate::nav::{Route, Section};
 use crate::screens::{
     ScreenId, activity, admin, audit, browser, home, login, operator, palette, preview, queue,
@@ -507,10 +507,7 @@ fn help(state: &State, p: &Palette) -> Layer {
         key += 1;
     }
     if missing.len() == 1 {
-        missing.push(line(
-            key,
-            vec![span("Nothing: every action is yours.", p.muted)],
-        ));
+        missing.push(line(key, vec![span("Nothing on this screen.", p.muted)]));
     }
     let columns = vec![
         Node::column(HELP + 100, available).class("help-column"),
@@ -531,19 +528,23 @@ fn help(state: &State, p: &Palette) -> Layer {
 }
 
 /// The bindings with a need the caller misses, with why: `(needs drive.admin.jobs)`, or the
-/// admin sign-in hint when only the scope is missing (K8).
+/// admin sign-in hint when only the scope is missing (K8). A missing grant is listed only for
+/// the active screen's own bindings, so a member's help names no admin action (K17); the
+/// sign-in hint is listed for global ones too, since the caller already holds the grant.
 pub fn unavailable(state: &State) -> Vec<(&'static Binding, String)> {
+    let screen = state.active();
     keys::bindings()
         .filter_map(|binding| {
-            let need = binding.need?;
+            let need = binding.need.filter(|_| binding.scope.applies(screen))?;
+            let own = binding.scope != Scope::Global;
             match state.caps.offer(Some(need)) {
-                Offer::Shown => None,
                 Offer::Disabled => Some((binding, format!("({ADMIN_SIGN_IN_HINT})"))),
-                Offer::Hidden => {
+                Offer::Hidden if own => {
                     let missing = state.caps.missing(need);
                     let names: Vec<String> = missing.iter().map(ToString::to_string).collect();
                     Some((binding, format!("(needs {})", names.join(" and "))))
                 }
+                Offer::Shown | Offer::Hidden => None,
             }
         })
         .collect()

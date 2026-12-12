@@ -96,6 +96,9 @@ impl Section {
 
     /// Why a caller with nothing to use here cannot enter, for the notice of its number key.
     pub fn closed_reason(self) -> &'static str {
+        if self.tabs().is_empty() {
+            return "no screens here in this build yet";
+        }
         match self {
             Self::Admin => "this account has no admin rights here",
             Self::Operator => "this account has no operator permission (drive.operator.read)",

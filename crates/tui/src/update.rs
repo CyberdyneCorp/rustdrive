@@ -224,6 +224,14 @@ fn signed_in(state: &mut State, caller: &Caller) -> Vec<Cmd> {
     }
     state.caps = Capabilities::of(caller);
     if state.signed_in() {
+        // `rustdrive tui --admin` with a stored session: sign in again only when its token
+        // lacks the admin scope, and ask once (K22).
+        let wants_admin = std::mem::take(&mut state.login.admin);
+        if wants_admin && !caller.scopes.contains(crate::caps::ADMIN_SCOPE) {
+            state.login.admin = true;
+            sign_out(state);
+            return login::update(&mut state.login, login::Msg::Start);
+        }
         return Vec::new();
     }
     state.signing_in = false;
@@ -646,17 +654,21 @@ mod tests {
     #[test]
     fn a_section_the_caller_cannot_use_stays_closed_and_says_so() {
         let mut state = with_listing();
-        for (key, title) in [("4", "Admin"), ("5", "Operator")] {
+        for (key, section) in [("4", Section::Admin), ("5", Section::Operator)] {
             let cmds = press(&mut state, key);
             assert_eq!(cmds, [] as [Cmd; 0]);
             assert_eq!(state.page(), ScreenId::Browser);
             let notice = state.notice.clone().expect("a notice");
             assert_eq!(notice.level, Level::Info);
-            assert!(
-                notice
-                    .text
-                    .starts_with(&format!("{title}: this account has no"))
+            let title = section.title();
+            assert_eq!(
+                notice.text,
+                format!("{title}: {}.", section.closed_reason())
             );
+            // A section with screens says the account lacks the rights; one without any (in a
+            // build where none exist yet) never blames the account.
+            let blames_account = section.closed_reason().starts_with("this account has no");
+            assert_eq!(blames_account, !section.tabs().is_empty());
         }
     }
 
@@ -1021,6 +1033,61 @@ mod tests {
         assert_eq!(update(&mut signed_out, Msg::SignedIn(caller(&["x"]))), []);
         assert_eq!(signed_out.page(), ScreenId::Login);
         assert!(!signed_out.holds(Need::Permission("x")));
+    }
+
+    #[test]
+    fn admin_with_a_stored_session_signs_in_again_only_without_the_scope() {
+        let mut scoped = with_listing();
+        scoped.login.admin = true;
+        let mut admin = caller(&[]);
+        admin.scopes.insert(crate::caps::ADMIN_SCOPE.into());
+        assert_eq!(update(&mut scoped, Msg::SignedIn(admin)), []);
+        assert!(scoped.signed_in(), "the session already has the scope");
+
+        let mut unscoped = with_listing();
+        unscoped.login.admin = true;
+        let cmds = update(&mut unscoped, Msg::SignedIn(caller(&[])));
+        assert!(!unscoped.signed_in());
+        assert!(
+            cmds.contains(&Cmd::Login(login::Cmd::Begin {
+                attempt: 1,
+                admin: true
+            })),
+            "{cmds:?}"
+        );
+        // Without `--admin`, a session without the scope stays.
+        let mut plain = with_listing();
+        assert_eq!(update(&mut plain, Msg::SignedIn(caller(&[]))), []);
+        assert!(plain.signed_in());
+    }
+
+    #[test]
+    fn an_unavailable_reread_of_the_grants_hides_nothing() {
+        let mut state = with_listing();
+        let mut grants = caller(&["drive.admin.jobs", keys::AUDIT_PERMISSION]);
+        grants.roles.insert("admin".into());
+        grants.scopes.insert(crate::caps::ADMIN_SCOPE.into());
+        grants.install.insert("drive.operator.read".into());
+        update(&mut state, Msg::SignedIn(grants));
+        let caps = state.caps.clone();
+        let sections = Section::ALL.map(|s| Route::enter(s, &state.caps));
+        // `Ctrl+r` (or a 403) reads the grants again and the server cannot decide (503).
+        let cmds = update(&mut state, Msg::Action(Action::RefreshNow));
+        assert!(cmds.contains(&Cmd::Login(login::Cmd::Identify)), "{cmds:?}");
+        update(
+            &mut state,
+            Msg::Failed {
+                screen: ScreenId::Login,
+                error: RemoteError::Unavailable { retry_after: None },
+            },
+        );
+        assert_eq!(state.caps, caps, "an undecided answer keeps every grant");
+        assert_eq!(Section::ALL.map(|s| Route::enter(s, &state.caps)), sections);
+        assert!(state.holds(Need::Permission("drive.admin.jobs")));
+        assert!(state.holds(Need::Install("drive.operator.read")));
+        assert!(state.signed_in());
+        let notice = state.notice.clone().expect("a notice");
+        assert_eq!(notice.level, Level::Warning);
     }
 
     #[test]

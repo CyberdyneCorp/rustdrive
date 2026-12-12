@@ -26,7 +26,9 @@ pub enum Stopped {
 /// An open stream.
 pub struct Watch {
     body: ByteStream,
-    buffer: String,
+    /// Raw bytes not yet split into messages; decoded only per complete message, so a
+    /// character split across two chunks survives.
+    buffer: Vec<u8>,
 }
 
 impl std::fmt::Debug for Watch {
@@ -43,7 +45,7 @@ impl Watch {
             .await?;
         Ok(Self {
             body,
-            buffer: String::new(),
+            buffer: Vec::new(),
         })
     }
 
@@ -57,7 +59,7 @@ impl Watch {
                 }
             }
             match self.body.chunk().await {
-                Ok(Some(bytes)) => self.buffer.push_str(&String::from_utf8_lossy(&bytes)),
+                Ok(Some(bytes)) => self.buffer.extend_from_slice(&bytes),
                 Ok(None) => return Err(Stopped::Ended),
                 Err(error) => return Err(Stopped::Failed(error.to_string())),
             }
@@ -65,13 +67,25 @@ impl Watch {
     }
 }
 
-/// Removes the first complete message (up to a blank line) from `buffer`.
-fn take_block(buffer: &mut String) -> Option<String> {
-    let normalized = buffer.replace("\r\n", "\n");
-    let end = normalized.find("\n\n")?;
-    let block = normalized[..end].to_owned();
-    normalized[end + 2..].clone_into(buffer);
+/// Removes the first complete message (up to a blank line) from `buffer` and decodes it.
+fn take_block(buffer: &mut Vec<u8>) -> Option<String> {
+    normalize_newlines(buffer);
+    let end = buffer.windows(2).position(|pair| pair == b"\n\n")?;
+    let block = String::from_utf8_lossy(&buffer[..end]).into_owned();
+    buffer.drain(..end + 2);
     Some(block)
+}
+
+/// Turns every `\r\n` into `\n`, byte by byte (both are ASCII, so no character is split). A
+/// trailing `\r` stays until the next chunk says whether a `\n` follows it.
+fn normalize_newlines(buffer: &mut Vec<u8>) {
+    let mut normalized = Vec::with_capacity(buffer.len());
+    for (index, &byte) in buffer.iter().enumerate() {
+        if byte != b'\r' || buffer.get(index + 1) != Some(&b'\n') {
+            normalized.push(byte);
+        }
+    }
+    *buffer = normalized;
 }
 
 /// The message of one SSE block; `None` for a block without an `id`.
@@ -106,11 +120,11 @@ mod tests {
 
     #[test]
     fn messages_split_on_blank_lines_and_comments_are_skipped() {
-        let mut buffer = String::from("retry: 2000\n\n: keepalive\n\nid: c1\r\n\r\nid: c2\ndat");
+        let mut buffer = b"retry: 2000\n\n: keepalive\n\nid: c1\r\n\r\nid: c2\ndat".to_vec();
         let blocks: Vec<_> = std::iter::from_fn(|| take_block(&mut buffer)).collect();
         assert_eq!(blocks, ["retry: 2000", ": keepalive", "id: c1"]);
         assert_eq!(
-            buffer, "id: c2\ndat",
+            buffer, b"id: c2\ndat",
             "an incomplete message waits for more bytes"
         );
         assert_eq!(parse(&blocks[0]).unwrap(), None);
@@ -131,5 +145,28 @@ mod tests {
         assert_eq!(message.id, "c9");
         assert_eq!(message.change.unwrap().kind, "file.created");
         assert!(parse("id: c\ndata: {").is_err());
+    }
+
+    #[test]
+    fn a_character_split_across_chunks_survives() {
+        let message = "id: c3\ndata: {\"kind\":\"file.created\",\"fileId\":null,\"driveId\":null,\"actor\":null,\"at\":\"2026-01-01T00:00:00Z\",\"fields\":{\"name\":\"café.txt\"}}\n\n";
+        let bytes = message.as_bytes();
+        let split = message.find('é').unwrap() + 1; // inside the two-byte `é`
+        let mut buffer = bytes[..split].to_vec();
+        assert_eq!(take_block(&mut buffer), None, "half a message waits");
+        buffer.extend_from_slice(&bytes[split..]);
+        let block = take_block(&mut buffer).unwrap();
+        let change = parse(&block).unwrap().unwrap().change.unwrap();
+        assert_eq!(change.fields["name"], "café.txt");
+        assert_eq!(buffer, b"");
+    }
+
+    #[test]
+    fn a_crlf_split_across_chunks_still_ends_a_message() {
+        let mut buffer = b"id: c4\r\n\r".to_vec();
+        assert_eq!(take_block(&mut buffer), None);
+        buffer.extend_from_slice(b"\nid: c5");
+        assert_eq!(take_block(&mut buffer).as_deref(), Some("id: c4"));
+        assert_eq!(buffer, b"id: c5");
     }
 }
