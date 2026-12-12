@@ -1,5 +1,5 @@
 <script lang="ts">
-	import type { Snippet } from 'svelte';
+	import { tick, type Snippet } from 'svelte';
 	import { resolve } from '$app/paths';
 	import { ADMIN_HOOKS } from '$lib/models/hooks/types';
 	import { PUBLISH_SITE } from '$lib/models/sites/types';
@@ -25,8 +25,33 @@
 
 	const slots = provideShellSlots();
 	const navId = $props.id();
+	const toggleId = `${navId}-toggle`;
 	let navOpen = $state(false);
+	let sidebar = $state<HTMLElement | null>(null);
 	const current = $derived(navSection(path));
+
+	/** Opens the drawer below 768 px and moves focus to its first link; the page behind goes inert. */
+	async function openNav() {
+		navOpen = true;
+		await tick();
+		sidebar?.querySelector<HTMLElement>('nav a')?.focus();
+	}
+
+	/** Closes the drawer and gives focus back to the button that opened it, once that is no longer inert. */
+	async function closeNav() {
+		navOpen = false;
+		await tick();
+		document.getElementById(toggleId)?.focus();
+	}
+
+	// The drawer exists only on narrow screens: widening the window closes it, so nothing stays inert.
+	$effect(() => {
+		if (typeof window.matchMedia !== 'function') return;
+		const wide = window.matchMedia('(min-width: 768px)');
+		const onChange = () => wide.matches && (navOpen = false);
+		wide.addEventListener('change', onChange);
+		return () => wide.removeEventListener('change', onChange);
+	});
 </script>
 
 {#snippet entry(href: string, section: NavSection, icon: IconName, label: string)}
@@ -49,7 +74,13 @@
 <div class="app" class:signed-in={!!shell.user}>
 	{#if shell.user}
 		<!-- svelte-ignore a11y_no_static_element_interactions -->
-		<div class="sidebar" class:open={navOpen} id={navId} onkeydown={(event) => event.key === 'Escape' && (navOpen = false)}>
+		<div
+			class="sidebar"
+			class:open={navOpen}
+			id={navId}
+			bind:this={sidebar}
+			onkeydown={(event) => navOpen && event.key === 'Escape' && void closeNav()}
+		>
 			{@render brand()}
 			<nav aria-label="App">
 				<ul>
@@ -79,20 +110,21 @@
 		</div>
 		{#if navOpen}
 			<!-- A pointer shortcut only: Escape and the links close the navigation for the keyboard. -->
-			<div class="scrim" aria-hidden="true" onclick={() => (navOpen = false)}></div>
+			<div class="scrim" aria-hidden="true" onclick={() => void closeNav()}></div>
 		{/if}
 	{/if}
 
-	<div class="column">
+	<div class="column" inert={navOpen}>
 		<header class="topbar">
 			{#if shell.user}
 				<IconButton
 					class="nav-toggle"
+					id={toggleId}
 					label="Open navigation"
 					icon="menu"
 					aria-expanded={navOpen}
 					aria-controls={navId}
-					onclick={() => (navOpen = !navOpen)}
+					onclick={() => void (navOpen ? closeNav() : openNav())}
 				/>
 			{/if}
 			<span class="topbar-brand">{@render brand()}</span>
@@ -262,6 +294,8 @@
 		.sidebar.open {
 			transform: none;
 			visibility: visible;
+			/* Visible at once on opening, so focus can move in; closing keeps it visible while it slides out. */
+			transition: transform var(--duration) ease;
 		}
 		.scrim {
 			display: block;

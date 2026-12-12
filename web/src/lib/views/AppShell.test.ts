@@ -19,6 +19,7 @@ function shell(signedIn: boolean, permissions: string[] = []): ShellVM {
 	return vm;
 }
 
+// jsdom has no `inert`; Svelte sets the property, which browsers reflect to the attribute.
 describe('AppShell', () => {
 	it('links a signed-in user to Settings → Access keys', () => {
 		render(AppShell, { shell: shell(true), children });
@@ -82,6 +83,39 @@ describe('AppShell', () => {
 		expect(sidebar).toHaveClass('open');
 		await userEvent.click(screen.getByRole('link', { name: 'Shared with me' }));
 		expect(sidebar).not.toHaveClass('open');
+	});
+
+	it('moves focus into the open navigation and makes the page behind it inert', async () => {
+		render(AppShell, { shell: shell(true), children, path: '/' });
+		const toggle = screen.getByRole('button', { name: 'Open navigation' });
+		const column = screen.getByRole('main').parentElement!;
+		expect(column.inert).toBeFalsy();
+
+		await userEvent.click(toggle);
+		expect(screen.getByRole('link', { name: 'My drives' })).toHaveFocus();
+		expect(column).toContainElement(toggle);
+		expect(column.inert).toBe(true);
+	});
+
+	it('closes the navigation on Escape and gives focus back to its button', async () => {
+		render(AppShell, { shell: shell(true), children, path: '/' });
+		const toggle = screen.getByRole('button', { name: 'Open navigation' });
+		await userEvent.click(toggle);
+
+		await userEvent.keyboard('{Escape}');
+		expect(toggle).toHaveAttribute('aria-expanded', 'false');
+		expect(toggle).toHaveFocus();
+		expect(screen.getByRole('main').parentElement!.inert).toBeFalsy();
+	});
+
+	it('closes the navigation on a click on the scrim and gives focus back to its button', async () => {
+		const { container } = render(AppShell, { shell: shell(true), children, path: '/' });
+		const toggle = screen.getByRole('button', { name: 'Open navigation' });
+		await userEvent.click(toggle);
+
+		await userEvent.click(container.querySelector('.scrim')!);
+		expect(toggle).toHaveAttribute('aria-expanded', 'false');
+		expect(toggle).toHaveFocus();
 	});
 });
 
