@@ -83,7 +83,7 @@ report() {
     --exit-code "$(cat "$out/move-exit-code" 2> /dev/null || echo 1)" --timeline "$out/steps.tsv" \
     --ledger-stats "$out/ledger-stats.json" --fence-limit "${CHAOS_FENCE_LIMIT_S:-4}" \
     --max-lock-failures "${CHAOS_MAX_LOCK_FAILURES:-2}" --out "$out/move.json" || true
-  python3 -I "$verdict" audit --results "$out/audit.tsv" --out "$out/audit.json" || true
+  python3 -I "$verdict" audit --results "$out/audit.tsv" --expect "$org" --out "$out/audit.json" || true
   python3 -I "$verdict" timeline --events "$CHAOS_EVENTS" --out "$out/faults.json" || true
   python3 -I "$verdict" budget --k6 "$out/mixed.json" --ledger-stats "$out/ledger-stats.json" \
     --out "$out/budget.json" || true

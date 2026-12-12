@@ -195,7 +195,7 @@ main() {
   chaos_log "the move rested: $(jq -c . "$out/final.json")"
   verify_org_ledger "$org" "$out/ledger-verify.json"
   await_no_replication_objects "$out/replication.tsv"
-  audit_report "$out"
+  audit_report "$out" "$org"
   cp "$CHAOS_EVENTS" "$out/" 2> /dev/null || true
   report
 }

@@ -4,7 +4,7 @@
     verdict.py budget [--k6 SUMMARY.json] --ledger-stats STATS.json [--limit 0.001] --out B.json
     verdict.py timeline --events EVENTS.jsonl --out T.json
     verdict.py restart --k6 SUMMARY.json --events EVENTS.jsonl --out R.json
-    verdict.py audit --results AUDIT.tsv --out A.json
+    verdict.py audit --results AUDIT.tsv [--expect ORG]... --out A.json
     verdict.py shard-down --k6 SUMMARY.json --probe PROBE.jsonl --down-at T --up-at T --out S.json
     verdict.py move --status MOVE-STATUS.txt --exit-code N [--ledger-stats STATS.json] --out M.json
     verdict.py online-move --status MOVE-STATUS.txt --exit-code N --timeline STEPS.tsv
@@ -31,7 +31,8 @@
   request checks its status, so it fails a check). The rollout ran and completed while the load
   still ran (the `load-outlasted-rollout` event), and k6 made requests.
 - `audit`: `rustdrive admin audit verify` passed for every tenant (`org_id<TAB>exit code` lines);
-  no tenant at all is a failure.
+  no tenant at all is a failure, and so is a tenant named with `--expect` (the organization a
+  phase-9 scenario moved) that was not verified.
 - `shard-down` (phase 8, shard_down.sh): while shard s1 is down from `--down-at` until it is
   ready again at `--up-at` (Unix seconds; the pod's Ready transition), the s0 tenants' mixed load
   stays within the 0.1% error budget; the s1 organization's probe (probe.py) gets 503
@@ -122,10 +123,16 @@ def restart(k6: dict | None, events: list[dict]) -> dict:
     }
 
 
-def audit(rows: list[list[str]]) -> dict:
-    tenants = {row[0]: row[1] == "0" for row in rows if row and row[0]}
+def audit(rows: list[list[str]], expected: list[str] | None = None) -> dict:
+    tenants = {row[0]: len(row) > 1 and row[1] == "0" for row in rows if row and row[0]}
     failed = sorted(tenant for tenant, passed in tenants.items() if not passed)
-    return {"tenants": len(tenants), "failed": failed, "ok": bool(tenants) and not failed}
+    missing = sorted(set(expected or []) - set(tenants))
+    return {
+        "tenants": len(tenants),
+        "failed": failed,
+        "missing": missing,
+        "ok": bool(tenants) and not failed and not missing,
+    }
 
 
 def first_at(rows: list[dict], since: float, match) -> float | None:
@@ -262,6 +269,7 @@ def parse_args(argv):
     rolling.add_argument("--events", required=True)
     chain = commands.add_parser("audit")
     chain.add_argument("--results", required=True)
+    chain.add_argument("--expect", action="append", default=[])
     down = commands.add_parser("shard-down")
     down.add_argument("--k6")
     down.add_argument("--probe", required=True)
@@ -352,7 +360,7 @@ def verdict_for(args) -> dict:
         return timeline(events) if args.command == "timeline" else restart(read_json(args.k6), events)
     if args.command == "audit":
         rows = [line.split("\t") for line in Path(args.results).read_text().splitlines()]
-        return audit(rows)
+        return audit(rows, args.expect)
     if args.command == "shard-down":
         rows = read_jsonl(args.probe) if Path(args.probe).exists() else []
         return shard_down(read_json(args.k6), rows, args.down_at, args.up_at, args.limit)

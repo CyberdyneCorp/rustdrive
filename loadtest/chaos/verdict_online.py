@@ -11,8 +11,9 @@ object with `ok`:
   back for `catching_up`: fence starvation), and the last one cut over; the longest time one
   ledger upload was refused with `tenant_moving` (`fenced_window_max`) is within the threshold
   plus the ledger's retry pause.
-- `replication`: both shards answered and hold no replication object of an online move
-  (publications, subscriptions, slots, origins, `move_replication` records).
+- `replication`: both shards answered, each counted every kind of replication object of an
+  online move (publications, subscriptions, slots with the table-sync slots, origins,
+  `move_replication` records: `REPLICATION_KINDS`), and none is left.
 - `subscriber_kill` (subscriber_kill.sh): the destination's server was killed while the move
   synced (`syncing` or `catching_up`) and came back; the move then cut over or aborted, and the
   catalog places the tenant where that outcome leaves it.
@@ -42,6 +43,11 @@ SYNC_STEPS = ("syncing", "catching_up")
 LOST_STATES = ("unreserved", "lost")
 # The abort reason the retained-WAL check gives (application/src/tenancy/moves/online/mod.rs).
 RETAINED_WAL_REASON = "max_retained_wal_fraction"
+# What online.sh's REPLICATION_SQL counts on each shard; a kind missing from a shard's answer was
+# not checked there, which fails the verdict like an object left.
+REPLICATION_KINDS = ("publication", "subscription", "slot", "origin", "record")
+# The shards of the kind cluster, both of which must answer.
+SHARDS = ("s0", "s1")
 # Kind threshold of an online fence, in seconds. It stays below move.online.max_fence_seconds (5),
 # the cap past which a move unfences, or no fence could fail it: on kind, fences that cut over
 # took 1.8 to 3.0 s (the lock waits included), so 4 s leaves kind headroom and still catches a
@@ -180,13 +186,16 @@ def replication(rows: list[list[str]]) -> dict:
         for row in rows
         if len(row) == 3 and row[2].strip().isdigit() and int(row[2]) != 0
     ]
-    shards = sorted({row[0] for row in rows if len(row) == 3})
+    counted = {(row[0], row[1]) for row in rows if len(row) == 3}
+    shards = sorted({shard for shard, _ in counted})
+    uncounted = [f"{shard}:{kind}" for shard in SHARDS for kind in REPLICATION_KINDS if (shard, kind) not in counted]
     unreadable = [row for row in rows if len(row) != 3 or not row[2].strip().isdigit()]
     return {
         "shards": shards,
         "left": left,
+        "uncounted": uncounted,
         "unreadable": unreadable,
-        "ok": len(shards) >= 2 and not left and not unreadable,
+        "ok": not uncounted and not left and not unreadable,
     }
 
 
