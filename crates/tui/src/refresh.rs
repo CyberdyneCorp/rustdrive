@@ -114,6 +114,18 @@ impl Poller {
         true
     }
 
+    /// The query changed (a filter, the next page): make a refresh due at once, keeping the
+    /// failures, the server's `Retry-After` and a 403 stop. `false` (and nothing changes) while
+    /// one of those holds the schedule or a request is in flight.
+    pub fn hurry(&mut self, now: Duration) -> bool {
+        let backing_off = self.failures > 0 && self.due.is_some_and(|due| now < due);
+        if self.stopped || backing_off || self.in_flight {
+            return false;
+        }
+        self.due = None;
+        true
+    }
+
     /// Whether a 403 stopped the polling.
     pub fn stopped(&self) -> bool {
         self.stopped
@@ -180,6 +192,32 @@ mod tests {
         usage.failed(Duration::ZERO, &limited);
         assert!(!usage.poll(29 * S, true), "nothing for 30 seconds");
         assert!(usage.poll(30 * S, true));
+    }
+
+    #[test]
+    fn hurrying_keeps_the_backoff_the_stop_and_single_flight() {
+        let mut tenants = Poller::every(5 * S);
+        assert!(tenants.poll(Duration::ZERO, true));
+        assert!(!tenants.hurry(S), "in flight");
+        tenants.succeeded(S);
+        assert!(
+            tenants.hurry(2 * S),
+            "a success does not hold the next query"
+        );
+        assert!(tenants.poll(2 * S, true));
+        let limited = RemoteError::RateLimited {
+            retry_after: Some(30 * S),
+        };
+        tenants.failed(2 * S, &limited);
+        assert!(!tenants.hurry(31 * S));
+        assert!(!tenants.poll(31 * S, true), "Retry-After still holds");
+        assert!(tenants.hurry(32 * S));
+        assert!(tenants.poll(32 * S, true));
+        let denied = RemoteError::Forbidden {
+            message: "no".into(),
+        };
+        tenants.failed(32 * S, &denied);
+        assert!(!tenants.hurry(900 * S), "a 403 waits for Ctrl+r");
     }
 
     #[test]

@@ -304,7 +304,7 @@ mod tests {
         assert_eq!(
             scope_of(find(Action::Down)),
             "Browser, Transfers, Activity, Search, Commands, Home, Jobs, Groups, Audit, Egress, \
-             Webhooks, Hooks, Credits, Buckets, Access keys, Sites"
+             Webhooks, Hooks, Credits, Buckets, Access keys, Sites, Tenants, Moves, Jobs"
         );
         assert_eq!(
             scope_of(find(Action::Submit)),

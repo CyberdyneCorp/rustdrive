@@ -143,10 +143,10 @@ Every action, its keys and where it applies, in the order of `src/keys.rs`. This
 | `/` | Search | everywhere |  |
 | `:` | Command palette | everywhere |  |
 | `(palette)` | Verify the audit log | everywhere | `drive.admin.audit` |
-| `j, Down` | Move down | Browser, Transfers, Activity, Search, Commands, Home |  |
-| `k, Up` | Move up | Browser, Transfers, Activity, Search, Commands, Home |  |
-| `g g, Home` | Go to the first row | Browser, Transfers, Activity, Search, Commands, Home |  |
-| `G, End` | Go to the last row | Browser, Transfers, Activity, Search, Commands, Home |  |
+| `j, Down` | Move down | Browser, Transfers, Activity, Search, Commands, Home, Jobs, Groups, Audit, Egress, Webhooks, Hooks, Credits, Buckets, Access keys, Sites, Tenants, Moves, Jobs |  |
+| `k, Up` | Move up | Browser, Transfers, Activity, Search, Commands, Home, Jobs, Groups, Audit, Egress, Webhooks, Hooks, Credits, Buckets, Access keys, Sites, Tenants, Moves, Jobs |  |
+| `g g, Home` | Go to the first row | Browser, Transfers, Activity, Search, Commands, Home, Jobs, Groups, Audit, Egress, Webhooks, Hooks, Credits, Buckets, Access keys, Sites, Tenants, Moves, Jobs |  |
+| `G, End` | Go to the last row | Browser, Transfers, Activity, Search, Commands, Home, Jobs, Groups, Audit, Egress, Webhooks, Hooks, Credits, Buckets, Access keys, Sites, Tenants, Moves, Jobs |  |
 | `l, Enter, Right` | Open the selected row | Browser, Home |  |
 | `h, Left, Backspace` | Go to the parent folder | Browser |  |
 | `Tab` | Switch pane | Browser |  |
@@ -168,43 +168,49 @@ Every action, its keys and where it applies, in the order of `src/keys.rs`. This
 | `Esc, n` | Cancel or close | Confirm |  |
 | `Esc` | Cancel or close | Edit, Details |  |
 | `c` | Copy the secret | Details |  |
-| `R` | Requeue a dead job | Jobs | `drive.admin.jobs` |
-| `Enter` | Show the job's last error | Jobs | `drive.admin.jobs` |
-| `f` | Next state filter | Jobs | `drive.admin.jobs` |
-| `F` | Filter by kind | Jobs | `drive.admin.jobs` |
-| `(palette)` | Show dead jobs | Jobs | `drive.admin.jobs` |
-| `o` | Rotate the tenant key | Keys | `drive.admin.keys` |
-| `S` | Shred the tenant (typed confirmation) | Keys | `drive.admin.keys` |
-| `B` | Shred one blob (typed confirmation) | Keys | `drive.admin.keys` |
-| `Tab` | Groups or members | Groups | `drive.admin.groups` |
-| `a` | Add a group or member | Groups | `drive.admin.groups` |
-| `x` | Delete the group or remove the member | Groups | `drive.admin.groups` |
-| `v` | Verify the whole log | Audit | `drive.admin.audit` |
-| `V` | Verify from the selected entry | Audit | `drive.admin.audit` |
-| `J` | Jump to a sequence | Audit | `drive.admin.audit` |
-| `E` | Export the log to a file | Audit | `drive.admin.audit` |
-| `A` | Change anchoring | Audit | `role admin` |
-| `a` | Add a host | Egress | `role admin` |
-| `x` | Remove or restore a host | Egress | `role admin` |
-| `w` | Review and save the changes | Egress | `role admin` |
+| `R` | Requeue a dead job | Jobs | `drive.admin.jobs and scope rustdrive:admin` |
+| `Enter` | Show the job's last error | Jobs | `drive.admin.jobs and scope rustdrive:admin` |
+| `f` | Next state filter | Jobs | `drive.admin.jobs and scope rustdrive:admin` |
+| `F` | Filter by kind | Jobs | `drive.admin.jobs and scope rustdrive:admin` |
+| `(palette)` | Show dead jobs | Jobs | `drive.admin.jobs and scope rustdrive:admin` |
+| `o` | Rotate the tenant key | Keys | `drive.admin.keys and scope rustdrive:admin` |
+| `S` | Shred the tenant (typed confirmation) | Keys | `drive.admin.keys and scope rustdrive:admin` |
+| `B` | Shred one blob (typed confirmation) | Keys | `drive.admin.keys and scope rustdrive:admin` |
+| `Tab` | Groups or members | Groups | `drive.admin.groups and scope rustdrive:admin` |
+| `a` | Add a group or member | Groups | `drive.admin.groups and scope rustdrive:admin` |
+| `x` | Delete the group or remove the member | Groups | `drive.admin.groups and scope rustdrive:admin` |
+| `v` | Verify the whole log | Audit | `drive.admin.audit and scope rustdrive:admin` |
+| `V` | Verify from the selected entry | Audit | `drive.admin.audit and scope rustdrive:admin` |
+| `J` | Jump to a sequence | Audit | `drive.admin.audit and scope rustdrive:admin` |
+| `E` | Export the log to a file | Audit | `drive.admin.audit and scope rustdrive:admin` |
+| `A` | Change anchoring | Audit | `role admin and scope rustdrive:admin` |
+| `a` | Add a host | Egress | `role admin and scope rustdrive:admin` |
+| `x` | Remove or restore a host | Egress | `role admin and scope rustdrive:admin` |
+| `w` | Review and save the changes | Egress | `role admin and scope rustdrive:admin` |
 | `Tab` | Webhooks or deliveries | Webhooks | `drive.webhooks.manage` |
 | `a` | Create a webhook | Webhooks | `drive.webhooks.manage` |
 | `e` | Edit the webhook | Webhooks | `drive.webhooks.manage` |
 | `x` | Delete the webhook | Webhooks | `drive.webhooks.manage` |
 | `p` | Replay from the selected delivery | Webhooks | `drive.webhooks.manage` |
 | `Enter` | Show the delivery | Webhooks | `drive.webhooks.manage` |
-| `Tab` | Components or bindings | Hooks | `drive.admin.hooks` |
-| `t` | Test-run the component | Hooks | `drive.admin.hooks` |
-| `u` | Upload a component (.wasm) | Hooks | `drive.admin.hooks` |
-| `e` | Turn the binding on or off | Hooks | `drive.admin.hooks` |
-| `o` | Flip the binding's fail-open | Hooks | `drive.admin.hooks` |
-| `x` | Delete the binding | Hooks | `drive.admin.hooks` |
-| `e` | Edit the pinning service | IPFS | `role admin` |
-| `a` | Add a bucket alias | Buckets | `role admin` |
-| `x` | Delete the bucket alias | Buckets | `role admin` |
+| `Tab` | Components or bindings | Hooks | `drive.admin.hooks and scope rustdrive:admin` |
+| `t` | Test-run the component | Hooks | `drive.admin.hooks and scope rustdrive:admin` |
+| `u` | Upload a component (.wasm) | Hooks | `drive.admin.hooks and scope rustdrive:admin` |
+| `e` | Turn the binding on or off | Hooks | `drive.admin.hooks and scope rustdrive:admin` |
+| `o` | Flip the binding's fail-open | Hooks | `drive.admin.hooks and scope rustdrive:admin` |
+| `x` | Delete the binding | Hooks | `drive.admin.hooks and scope rustdrive:admin` |
+| `e` | Edit the pinning service | IPFS | `role admin and scope rustdrive:admin` |
+| `a` | Add a bucket alias | Buckets | `role admin and scope rustdrive:admin` |
+| `x` | Delete the bucket alias | Buckets | `role admin and scope rustdrive:admin` |
 | `a` | Create an access key | Access keys | `scope rustdrive:write` |
 | `x` | Revoke the access key | Access keys | `scope rustdrive:write` |
 | `Enter` | Show the site | Sites | `drive.site.publish` |
+| `Enter, l` | Open the tenant's detail | Tenants | `install drive.operator.read and scope rustdrive:admin` |
+| `f` | Filter tenants by shard | Tenants | `install drive.operator.read and scope rustdrive:admin` |
+| `t` | Filter tenants by state | Tenants | `install drive.operator.read and scope rustdrive:admin` |
+| `s` | Order the loaded tenants by size | Tenants | `install drive.operator.read and scope rustdrive:admin` |
+| `Enter, l` | Open the move's detail | Moves | `install drive.operator.read and scope rustdrive:admin` |
+| `f` | Show all, unfinished or finished moves | Moves | `install drive.operator.read and scope rustdrive:admin` |
 <!-- bindings:end -->
 
 ## Search, palette, activity and audit verify
@@ -226,6 +232,23 @@ The feed starts the first time Home or this page is shown and runs until the ses
 ### Audit verify (admins)
 
 Offered in the palette only with `drive.admin.audit`. It runs `POST /v1/admin/audit/verify` over the whole chain and shows the verdict: on failure, the first sequence number whose hash or checkpoint signature fails and the server's reason; then the entries and checkpoints checked. A refusal by the server (the permission was withdrawn since sign-in) is shown in the modal.
+
+## Operator (`5`)
+
+The Operator section is for the install's operators: it is offered only when `GET /v1/me` lists the install permission `drive.operator.read` and the token carries the `rustdrive:admin` scope. A tenant admin pressing `5` is told what is missing and no operator request is sent. Its sub-tabs read the operator API (`/v1/operator/*`) and never show tenant content: only identifiers, placement, sizes and counts.
+
+| Sub-tab | Shows | Refresh |
+|---|---|---|
+| Overview | Tiles for shards (readiness dots), tenants by state, unfinished moves by step, the job backlog, audit failures and stored bytes against quota, plus this node's own figures | 5 s |
+| Shards | One card per shard: readiness from this node's probe, state, whether it accepts new tenants, weight and tenant count | 5 s |
+| Tenants | The tenant table, paged from the server (`f` shard, `t` state, `s` orders the rows loaded so far by size: the API has no sort, so with more pages on the server the order is partial); `Enter` opens a tenant's detail, loaded when it opens and on `Ctrl+r` | 60 s, first page only |
+| Moves | Each move with its step track, the current step highlighted, aborts and errors; `f` shows all, unfinished or finished moves; `Enter` opens every step and the verification, loaded when it opens and on `Ctrl+r` | 5 s |
+| Usage | Bytes per shard as a bar chart and the largest tenants with their quota use | 60 s |
+| Jobs | The job backlog per shard and kind: queued, running, dead and the oldest due | 15 s |
+
+A screen polls only while it is shown, one request at a time; `Ctrl+r` refreshes it now. A shard that did not answer is named on every screen that leaves it out: its sizes show as unavailable (never as zero) and totals say `excl. <shard>`. A failed refresh keeps the last answer on screen marked `STALE`, with the error; a `429` or `503` waits for `Retry-After` or backs off. A `403` stops polling and re-reads the caller's grants. The backoff, `Retry-After` and a `403` stop also hold the filter and paging keys: a filter changed meanwhile, or while a refresh is in flight, is sent once the screen may ask again. A `404` from an operator list means the server's operator API is off: the section hides with a notice and stays hidden until the session ends, also when `GET /v1/me` is read again.
+
+`rustdrive tui --demo` serves a demo install of three shards (one unready and not answering reports), forty tenants and an online, an aborted and a finished move. The REST client for the operator API is pending: against a real server every operator call is a `503` until it is wired.
 
 ## Testing
 
