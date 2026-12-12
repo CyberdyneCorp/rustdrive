@@ -50,8 +50,8 @@ Decisions K1–K22 are in [design.md](design.md). Every group lands its own test
   - the schema allowlist test fails on an added property;
   - the authz matrix passes over the fakes;
   - `npm run check` in `web/`.
-- [ ] A.9 Grant the permission on live Pyloros: define `drive.operator.read` in `deploy/pyloros`, and in `tests/pyloros/authz_matrix.py` create an operator org and grant the permission to one matrix user there and to a tenant admin in their own org. Verify that the `pyloros.yml` matrix step passes, that only the operator gets 200, and that a security review of K11 and K14 is recorded in the PR.
-- [ ] A.10 Move `rustdrive admin shard list`, `tenant list|show`, `tenant move-status` and `report usage|jobs|audit` onto the operator use cases (K13). Verify that their existing tests in `crates/bin/rustdrive/tests` and the admin unit tests pass with unchanged output.
+- [ ] A.9 Grant the permission on live Pyloros: define `drive.operator.read` and an `operator` role granting only it in `deploy/pyloros`, and in `tests/pyloros/authz_matrix.py` create a tenant and an operator organization, grant the role to one account in the operator organization and to a tenant admin in their own organization, mint their tokens with `rustdrive:admin`, and run the `authz_matrix.rs` operator table on them through the real `Authenticator`, `PylorosAuth` and `ClaimMapper`. Verify that the `pyloros.yml` matrix step passes, that only the operator gets 200, and that a security review of K11 and K14 is recorded in the PR.
+- [ ] A.10 Move `rustdrive admin shard list` and `tenant list|show` onto the operator use cases (K13); `tenant move-status` and `report usage|jobs|audit` keep their own reads, because their output carries what K14 keeps out of the use cases (K13, "As built"). Verify that their existing tests in `crates/bin/rustdrive/tests` and the admin unit tests pass with unchanged output.
 - [ ] A.11 Docs:
   - `docs/operations.md`: `operator.*` rows and the commands table note;
   - `docs/authz.md`: the operator table;
