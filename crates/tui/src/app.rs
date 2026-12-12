@@ -30,7 +30,10 @@ const IO_THREADS: usize = 2;
 /// options without touching the shared `main.rs`. The server and organization come from the
 /// client options every client command shares (`--server`, `--org`).
 #[derive(Debug, Clone, Default, Args)]
-#[expect(clippy::struct_excessive_bools, reason = "independent command-line switches")]
+#[expect(
+    clippy::struct_excessive_bools,
+    reason = "independent command-line switches"
+)]
 pub struct TuiArgs {
     /// Browse a built-in sample drive instead of a server.
     #[arg(long)]
