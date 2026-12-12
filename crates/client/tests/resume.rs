@@ -88,14 +88,11 @@ fn the_cache_remembers_forgets_and_prunes() {
 
     cache.remove(&a).unwrap();
     assert_eq!(cache.get(&a).unwrap(), None);
+    // Ages count whole seconds: a prune of age zero keeps an entry only within the second it
+    // was created, which a slow runner can cross between the insert and the prune.
     assert_eq!(
         cache.prune_older_than(Duration::from_secs(3_600)).unwrap(),
         0
-    );
-    assert_eq!(
-        cache.prune_older_than(Duration::ZERO).unwrap(),
-        0,
-        "created this second"
     );
     std::thread::sleep(Duration::from_millis(1_100));
     assert_eq!(cache.prune_older_than(Duration::ZERO).unwrap(), 1);
