@@ -79,12 +79,13 @@ pub async fn placements(
         .map_err(undetermined)
 }
 
-/// `org`'s placement and its moves, newest first, from the catalog alone (`rustdrive admin
-/// tenant show`). 404 when the organization has no placement.
+/// `org`'s placement and its moves, newest first, at most `moves`, from the catalog alone
+/// (`rustdrive admin tenant show`). 404 when the organization has no placement.
 pub async fn placement(
     s: &OperatorServices,
     _op: &OperatorContext,
     org: &OrgId,
+    moves: u16,
 ) -> Result<(Placement, Vec<MoveSummary>), AppError> {
     let placement = s
         .directory
@@ -94,7 +95,7 @@ pub async fn placement(
         .ok_or_else(AppError::not_found)?;
     let moves = s
         .catalog
-        .moves_of(placement.tenant, TENANT_MOVES)
+        .moves_of(placement.tenant, moves)
         .await
         .map_err(undetermined)?;
     Ok((placement, moves))
@@ -116,7 +117,7 @@ async fn load_tenant(
     op: &OperatorContext,
     org: &OrgId,
 ) -> Result<TenantDetail, AppError> {
-    let (p, moves) = placement(s, op, org).await?;
+    let (p, moves) = placement(s, op, org, TENANT_MOVES).await?;
     let on_shard = vec![(p.shard.clone(), vec![p.tenant])];
     let (usage, audit) = futures::join!(
         s.ask_each(on_shard.clone(), |reports, tenants| async move {

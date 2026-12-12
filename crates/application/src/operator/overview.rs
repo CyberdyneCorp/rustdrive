@@ -22,7 +22,7 @@ async fn load(s: &OperatorServices) -> Result<Overview, AppError> {
     let (registered, placements, unfinished) = futures::try_join!(
         s.directory.shards(),
         s.catalog.placement_counts(),
-        s.catalog.unfinished_moves(),
+        s.catalog.unfinished_by_step(),
     )
     .map_err(undetermined)?;
     let (jobs, audit, usage, ready) = futures::join!(

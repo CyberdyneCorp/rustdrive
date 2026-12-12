@@ -98,7 +98,7 @@ impl Catalog {
     /// Moves newest first (start time, then ID).
     fn newest_first(&self) -> Vec<&TenantMove> {
         let mut moves: Vec<&TenantMove> = self.moves.iter().collect();
-        moves.sort_by(|a, b| (b.started_at, b.id).cmp(&(a.started_at, a.id)));
+        moves.sort_by_key(|m| std::cmp::Reverse((m.started_at, m.id)));
         moves
     }
 }
@@ -208,7 +208,7 @@ impl OperatorCatalog for FakeOperatorCatalog {
         Ok(self.up()?.moves.iter().find(|m| m.id == id).cloned())
     }
 
-    async fn unfinished_moves(&self) -> Result<BTreeMap<MoveStep, u64>, AppError> {
+    async fn unfinished_by_step(&self) -> Result<BTreeMap<MoveStep, u64>, AppError> {
         let mut counts = BTreeMap::new();
         for m in self.up()?.moves.iter().filter(|m| !m.step.is_finished()) {
             *counts.entry(m.step).or_insert(0) += 1;

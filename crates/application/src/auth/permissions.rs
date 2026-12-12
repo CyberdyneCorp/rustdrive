@@ -111,6 +111,6 @@ mod tests {
         authorize_install_permission(&world.services, &ctx, InstallPermission::OperatorRead)
             .await
             .unwrap();
-        assert!(world.uow.events_of(EventKind::AuthzDenied).await.is_empty());
+        assert_eq!(world.uow.events_of(EventKind::AuthzDenied).await.len(), 0);
     }
 }

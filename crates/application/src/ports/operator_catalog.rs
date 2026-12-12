@@ -129,5 +129,5 @@ pub trait OperatorCatalog: Send + Sync + fmt::Debug {
     async fn move_by_id(&self, id: MoveId) -> Result<Option<TenantMove>, AppError>;
 
     /// Unfinished moves by step.
-    async fn unfinished_moves(&self) -> Result<BTreeMap<MoveStep, u64>, AppError>;
+    async fn unfinished_by_step(&self) -> Result<BTreeMap<MoveStep, u64>, AppError>;
 }

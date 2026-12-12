@@ -230,7 +230,7 @@ async fn the_overview_counts_shards_tenants_moves_and_sums_the_reports() {
     assert_eq!((o.audit.failed, o.audit.never_verified), (1, 1));
     assert_eq!((o.usage.bytes, o.usage.quota_bytes), (42, 2000));
     assert_eq!(o.node.version, "1.2.3");
-    assert!(o.shards_failed.is_empty());
+    assert_eq!(o.shards_failed.len(), 0);
 }
 
 fn audit(n: u128, status: Option<&str>) -> AuditState {

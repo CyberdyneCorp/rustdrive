@@ -35,7 +35,7 @@ use rustdrive_domain::{InstallPermission, Rate, Scope, TenantId, Timestamp};
 pub use cache::AnswerCache;
 pub use moves::{move_detail, moves};
 pub use overview::overview;
-pub use reports::{jobs, usage};
+pub use reports::{MAX_TOP, jobs, usage};
 pub use shards::shards;
 pub use tenants::{placement, placements, tenant, tenants};
 
