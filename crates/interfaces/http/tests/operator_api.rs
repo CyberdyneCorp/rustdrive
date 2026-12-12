@@ -23,13 +23,19 @@ use rustdrive_application::operator::{
 };
 use rustdrive_application::ports::Clock;
 use rustdrive_application::ports::auth::{Grants, Identity};
+use rustdrive_application::ports::tenant_moves::{MoveId, TenantMove};
 use rustdrive_application::tenancy::TenantRouter;
-use rustdrive_domain::shard::{Placement, PlacementEpoch, PlacementState, Shard, ShardId};
+use rustdrive_application::tenancy::reports::AuditState;
+use rustdrive_domain::shard::{
+    MoveMode, MoveStep, Placement, PlacementEpoch, PlacementState, RouteKey, RoutingKeyKind, Shard,
+    ShardId, VerifyMode,
+};
 use rustdrive_domain::{
     EventKind, InstallPermission, OrgId, Permission, Rate, Role, Scope, SubjectId, TenantId,
 };
 use rustdrive_http::{ApiState, AppState, PageTokens, router, router_with_operator};
 use serde_json::Value;
+use time::OffsetDateTime;
 use tower::ServiceExt;
 use uuid::Uuid;
 
@@ -443,5 +449,132 @@ fn no_interface_code_builds_a_trusted_operator_context() {
                 assert!(!text.contains("trusted_host"), "{}", path.display());
             }
         }
+    }
+}
+
+// --- moves and tenant content on the wire ---------------------------------------------------
+
+/// A string seeded into every tenant-content field the ports carry (K14).
+const MARKER: &str = "MARKER-91bd-tenant-content";
+
+/// An online move of tenant 1 in `catching_up`, its raw records holding `marker`.
+fn catching_up(marker: &str) -> TenantMove {
+    let at = OffsetDateTime::UNIX_EPOCH;
+    TenantMove {
+        id: MoveId(Uuid::from_u128(7)),
+        tenant: TenantId::from_uuid(Uuid::from_u128(1)),
+        from: shard("s0"),
+        to: shard("s0"),
+        from_epoch: PlacementEpoch(1),
+        mode: MoveMode::Online,
+        verify_mode: VerifyMode::Incremental,
+        step: MoveStep::CatchingUp,
+        force: false,
+        estimate_seconds: Some(30),
+        fenced_at: None,
+        verification: Some(serde_json::json!({"tables": [
+            {"table": marker, "matches": true},
+            {"table": "nodes", "matches": false, "digest": marker},
+        ]})),
+        replication: Some(serde_json::json!({
+            "name": marker, "sync_restarts": 2,
+            "pass1": {"chunks": 17, "table": marker, "after": {"id": marker}},
+        })),
+        fence_attempts: 0,
+        error: None,
+        abort_requested: false,
+        lease_owner: Some(format!("node-{marker}")),
+        started_by: "cli:ops".into(),
+        started_at: at,
+        step_started_at: at,
+        run_after: None,
+        finished_at: None,
+    }
+}
+
+#[tokio::test]
+async fn an_online_move_and_its_detail_on_the_wire() {
+    let w = Fixture::new();
+    w.place(1);
+    w.catalog.put_move(catching_up("rd_move_slot"));
+    let list = get(w.app(), "/v1/operator/moves?state=all", OPERATOR).await;
+    assert_eq!(list.status, StatusCode::OK, "{}", list.body);
+    let listed = &list.body["moves"][0];
+    let steps: Vec<String> = MoveStep::sequence(MoveMode::Online)
+        .iter()
+        .map(ToString::to_string)
+        .collect();
+    assert_eq!(listed["steps"], serde_json::json!(steps));
+    let index = steps.iter().position(|s| s == "catching_up").unwrap();
+    assert_eq!(listed["step"], "catching_up");
+    assert_eq!(listed["stepIndex"], index);
+    assert_eq!(
+        (listed["mode"].clone(), listed["orgId"].clone()),
+        ("online".into(), "org0001".into())
+    );
+
+    let path = format!("/v1/operator/moves/{}", Uuid::from_u128(7));
+    let detail = get(w.app(), &path, OPERATOR).await;
+    assert_eq!(detail.status, StatusCode::OK, "{}", detail.body);
+    assert_eq!(detail.body["move"]["stepIndex"], index);
+    assert_eq!(
+        detail.body["verification"],
+        serde_json::json!({"tablesChecked": 2, "tablesDiffering": 1})
+    );
+    assert_eq!(detail.body["syncRestarts"], 2);
+    assert_eq!(detail.body["pass1Chunks"], 17);
+    assert_eq!(detail.body["leaseHeld"], true);
+    let wire = detail.body.to_string();
+    for raw in [
+        "rd_move_slot",
+        "node-",
+        "\"after\"",
+        "\"replication\"",
+        "\"tables\"",
+    ] {
+        assert!(!wire.contains(raw), "{raw} in {wire}");
+    }
+}
+
+/// Every endpoint's JSON body, with the marker in every tenant-content field of the fakes:
+/// routing keys, a move's lease owner and raw records, and an audit failure reason.
+#[tokio::test]
+async fn no_operator_body_carries_seeded_tenant_content() {
+    let w = Fixture::new();
+    w.place(1);
+    for kind in RoutingKeyKind::ALL {
+        w.catalog.put_route(RouteKey {
+            kind: *kind,
+            key: MARKER.into(),
+            tenant: TenantId::from_uuid(Uuid::from_u128(1)),
+        });
+    }
+    w.catalog.put_move(catching_up(MARKER));
+    w.s0.put_audit(AuditState {
+        tenant: TenantId::from_uuid(Uuid::from_u128(1)),
+        org: OrgId::new("org0001"),
+        head_seq: Some(3),
+        verified_seq: 2,
+        verified_at: None,
+        status: Some("failed".into()),
+        failed_seq: Some(3),
+        failure_reason: Some(MARKER.into()),
+    });
+    let move_path = format!("/v1/operator/moves/{}", Uuid::from_u128(7));
+    let paths = [
+        "/v1/operator/overview",
+        "/v1/operator/shards",
+        "/v1/operator/tenants",
+        "/v1/operator/tenants/org0001",
+        "/v1/operator/moves?state=all",
+        move_path.as_str(),
+        "/v1/operator/usage",
+        "/v1/operator/jobs",
+    ];
+    for path in paths {
+        let answer = get(w.app(), path, OPERATOR).await;
+        assert_eq!(answer.status, StatusCode::OK, "{path}: {}", answer.body);
+        let wire = answer.body.to_string();
+        assert!(!wire.contains(MARKER), "{path}: {wire}");
     }
 }
