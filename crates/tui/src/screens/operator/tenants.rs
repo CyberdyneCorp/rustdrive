@@ -46,7 +46,7 @@ pub const BINDINGS: &[Binding] = &[
     ),
     bind_needing(
         RootAction::Operator(Action::Sort),
-        "Sort tenants by size",
+        "Order the loaded tenants by size",
         &[&[Key::Char('s')]],
         Scope::Screens(HERE),
         super::NEED,
@@ -205,10 +205,11 @@ pub fn act(
     }
 }
 
-/// A filter changed: the first page of the new query, at once.
+/// A filter changed: the first page of the new query, at once unless the schedule holds it
+/// (a request in flight, a backoff, a 403 stop); the next due poll then sends it.
 fn reload(state: &mut State, clock: &mut Clock) -> Vec<RootCmd> {
     let id = state.list.restart(clock);
-    load(Some(Cmd::Load {
+    load(id.map(|id| Cmd::Load {
         id,
         request: state.query(None),
     }))
@@ -283,7 +284,10 @@ fn filters(state: &State, key: u64, f: &Frame<'_>) -> Node {
     let mut spans = chip("shard", state.shard.as_deref().unwrap_or("all"));
     spans.extend(chip("state", state.state.as_deref().unwrap_or("all")));
     spans.extend(chip("order", state.order.label()));
-    spans.push(span("f shard · t state · s order · Enter details", p.muted));
+    spans.push(span(
+        "f shard · t state · s order loaded · Enter details",
+        p.muted,
+    ));
     line(key, spans)
 }
 

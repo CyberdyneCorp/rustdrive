@@ -90,11 +90,12 @@ fn on_tick(state: &mut State, now: Duration) -> Vec<Cmd> {
 
 /// Hands `msg` to the operator screens. A 404 from an operator list means the server's
 /// operator API is off (K18): the Operator section hides, as if `GET /v1/me` had not listed the
-/// permission, and says why once. Hiding is the closed side: nothing is offered that was not.
+/// permission, and says why once; it stays hidden until the session ends. Hiding is the closed
+/// side: nothing is offered that was not.
 fn on_operator(state: &mut State, msg: operator::Msg) -> Vec<Cmd> {
     let cmds = operator::update(&mut state.operator, msg);
     if state.operator.take_switched_off() {
-        state.caps.install.remove(operator::PERMISSION);
+        state.operator.restrict(&mut state.caps);
         if state.route.section == Section::Operator {
             state.modal = None;
             state.route = Route::new(Section::Home);
@@ -229,6 +230,7 @@ fn signed_in(state: &mut State, caller: &Caller) -> Vec<Cmd> {
         return Vec::new();
     }
     state.caps = Capabilities::of(caller);
+    state.operator.restrict(&mut state.caps);
     if state.signed_in() {
         return Vec::new();
     }
@@ -315,9 +317,13 @@ fn show_section(state: &mut State, section: Section) -> Vec<Cmd> {
         return Vec::new();
     }
     let Some(route) = Route::enter(section, &state.caps) else {
+        let server = (section == Section::Operator)
+            .then(|| state.operator.closed_reason())
+            .flatten();
+        let reason = server.unwrap_or_else(|| section.closed_reason());
         state.notice = Some(Notice {
             level: Level::Info,
-            text: format!("{}: {}.", section.title(), section.closed_reason()),
+            text: format!("{}: {reason}.", section.title()),
         });
         return Vec::new();
     };

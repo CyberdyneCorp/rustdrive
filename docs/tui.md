@@ -133,7 +133,7 @@ Every action, its keys and where it applies, in the order of `src/keys.rs`. This
 | `Enter, l` | Open the tenant's detail | Tenants | `install drive.operator.read and scope rustdrive:admin` |
 | `f` | Filter tenants by shard | Tenants | `install drive.operator.read and scope rustdrive:admin` |
 | `t` | Filter tenants by state | Tenants | `install drive.operator.read and scope rustdrive:admin` |
-| `s` | Sort tenants by size | Tenants | `install drive.operator.read and scope rustdrive:admin` |
+| `s` | Order the loaded tenants by size | Tenants | `install drive.operator.read and scope rustdrive:admin` |
 | `Enter, l` | Open the move's detail | Moves | `install drive.operator.read and scope rustdrive:admin` |
 | `f` | Show all, unfinished or finished moves | Moves | `install drive.operator.read and scope rustdrive:admin` |
 <!-- bindings:end -->
@@ -166,12 +166,12 @@ The Operator section is for the install's operators: it is offered only when `GE
 |---|---|---|
 | Overview | Tiles for shards (readiness dots), tenants by state, unfinished moves by step, the job backlog, audit failures and stored bytes against quota, plus this node's own figures | 5 s |
 | Shards | One card per shard: readiness from this node's probe, state, whether it accepts new tenants, weight and tenant count | 5 s |
-| Tenants | The tenant table, paged from the server (`f` shard, `t` state, `s` order by size); `Enter` opens a tenant's detail | 60 s, first page only |
-| Moves | Each move with its step track, the current step highlighted, aborts and errors; `f` shows all, unfinished or finished moves; `Enter` opens every step and the verification | 5 s |
+| Tenants | The tenant table, paged from the server (`f` shard, `t` state, `s` orders the rows loaded so far by size: the API has no sort, so with more pages on the server the order is partial); `Enter` opens a tenant's detail, loaded when it opens and on `Ctrl+r` | 60 s, first page only |
+| Moves | Each move with its step track, the current step highlighted, aborts and errors; `f` shows all, unfinished or finished moves; `Enter` opens every step and the verification, loaded when it opens and on `Ctrl+r` | 5 s |
 | Usage | Bytes per shard as a bar chart and the largest tenants with their quota use | 60 s |
 | Jobs | The job backlog per shard and kind: queued, running, dead and the oldest due | 15 s |
 
-A screen polls only while it is shown, one request at a time; `Ctrl+r` refreshes it now. A shard that did not answer is named on every screen that leaves it out: its sizes show as unavailable (never as zero) and totals say `excl. <shard>`. A failed refresh keeps the last answer on screen marked `STALE`, with the error; a `429` or `503` waits for `Retry-After` or backs off. A `403` stops polling and re-reads the caller's grants; a `404` from an operator list means the server's operator API is off, and the section hides with a notice.
+A screen polls only while it is shown, one request at a time; `Ctrl+r` refreshes it now. A shard that did not answer is named on every screen that leaves it out: its sizes show as unavailable (never as zero) and totals say `excl. <shard>`. A failed refresh keeps the last answer on screen marked `STALE`, with the error; a `429` or `503` waits for `Retry-After` or backs off. A `403` stops polling and re-reads the caller's grants. The backoff, `Retry-After` and a `403` stop also hold the filter and paging keys: a filter changed meanwhile, or while a refresh is in flight, is sent once the screen may ask again. A `404` from an operator list means the server's operator API is off: the section hides with a notice and stays hidden until the session ends, also when `GET /v1/me` is read again.
 
 `rustdrive tui --demo` serves a demo install of three shards (one unready and not answering reports), forty tenants and an online, an aborted and a finished move. The REST client for the operator API is pending: against a real server every operator call is a `503` until it is wired.
 

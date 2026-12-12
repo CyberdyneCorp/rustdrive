@@ -116,7 +116,7 @@ pub fn act(
         RootAction::Operator(Action::StateFilter) => {
             state.filter = state.filter.next();
             let id = state.list.restart(clock);
-            state.load(Some(id), None)
+            state.load(id, None)
         }
         list_key if state.list.step(list_key) => match state.list.more(clock) {
             Some((id, token)) => state.load(Some(id), Some(token)),

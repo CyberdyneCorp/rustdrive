@@ -1,6 +1,7 @@
 //! Operator → Usage (task D.6): stored bytes per shard as a bar chart, and the largest tenants.
-//! A shard the report could not reach is drawn as a grey hatched bar labelled with the reason,
-//! and the total says it leaves that shard out (K18): its figures are unknown, not zero.
+//! A shard the report could not reach is drawn as a grey hatched stub on the baseline (its
+//! height carries no value), labelled ✕, with the reason in the legend, and the total says it
+//! leaves that shard out (K18): its figures are unknown, not zero.
 
 use termite::{
     ChartAlignment, ChartAxis, ChartDataset, ChartDatasetKind, ChartPresentation, MarkerMode, Node,
@@ -15,6 +16,9 @@ use crate::ui::{count, line, panel, span, strong};
 
 /// Half the width of a bar, in units of the x axis (one unit per shard).
 const HALF_BAR: f64 = 0.28;
+/// A failed shard's marker: a hatched stub on the baseline, the same for every failed shard,
+/// so its height carries no value.
+const UNAVAILABLE_HEIGHT: f64 = 0.02;
 
 pub fn view(live: &Live<UsageReport>, base: u64, f: &Frame<'_>) -> Node {
     let mut rows = vec![status(base + 1, "Usage", live, |u| u.generated_at, f)];
@@ -89,7 +93,7 @@ fn chart_panel(usage: &UsageReport, key: u64, f: &Frame<'_>) -> Node {
         chart = chart.with_dataset(answered(shard, f64::from(x), p));
     }
     for (x, _) in (u32::try_from(usage.shards.len()).unwrap_or(0) + 1..).zip(failed) {
-        let points = bar(f64::from(x), top * 0.98);
+        let points = bar(f64::from(x), top * UNAVAILABLE_HEIGHT);
         let hatched = ChartDataset::new(ChartDatasetKind::Bar, points)
             .with_style(style(p.border_strong))
             .with_marker(MarkerMode::Custom('░'));

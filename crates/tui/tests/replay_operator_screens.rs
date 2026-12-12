@@ -1,8 +1,8 @@
 //! Replay tests of the Operator section (tasks D.1 to D.7) on a headless Termite session and
-//! the fake remote's demo install: every screen at 160×48 and 80×24, a failed shard shown as
-//! unavailable, stale data after a 503, polling only while visible, paging and filters, the
-//! detail modals, and the section hidden from a tenant admin and on a server whose operator API
-//! is off. Snapshots in `tests/snapshots/operator_screens/`.
+//! the fake remote's demo install: every screen and modal at 160×48 and 80×24, a failed shard
+//! shown as unavailable, stale data after a 503, polling only while visible, paging and filters,
+//! the detail modals, and the section hidden from a tenant admin and on a server whose operator
+//! API is off. Snapshots in `tests/snapshots/operator_screens/`.
 //!
 //! Set `RUSTDRIVE_TUI_SHOTS=<dir>` to also write each snapshot's frame there as SVG.
 
@@ -16,12 +16,12 @@ use rustdrive_tui::keys::Key;
 use rustdrive_tui::nav::Section;
 use rustdrive_tui::remote::fake::{Call, FakeRemote};
 use rustdrive_tui::remote::operator::fake::OperatorCall;
-use rustdrive_tui::remote::{Remote, RemoteError};
+use rustdrive_tui::remote::{DriveRemote, Remote, RemoteError};
 use rustdrive_tui::runtime::Runtime;
 use rustdrive_tui::screens::ScreenId;
 use rustdrive_tui::screens::operator::Screen;
 use rustdrive_tui::theme::Theme;
-use rustdrive_tui::{StartAt, app};
+use rustdrive_tui::{Msg, StartAt, app};
 use termite::testing::Snapshots;
 use termite::{Session, Size};
 
@@ -208,6 +208,37 @@ fn the_shard_grid_shows_the_unready_shard_and_refreshes_only_while_visible() {
 }
 
 #[test]
+fn the_narrow_layouts_keep_what_each_screen_must_say() {
+    let tokio = tokio();
+    let fake = operator();
+    let mut runtime = start(&fake, &tokio, narrow());
+    let screens = [
+        (Screen::Shards, "shards_80x24", "probe_timeout"),
+        (Screen::Tenants, "tenants_80x24", "unavailable"),
+        (Screen::Jobs, "jobs_80x24", "excl. s3"),
+    ];
+    for (screen, name, shown) in screens {
+        open(&mut runtime, screen);
+        let text = frame_text(&mut runtime);
+        assert!(text.contains(shown), "{screen:?}: {shown}: {text}");
+        snapshot(&mut runtime, name);
+    }
+    open(&mut runtime, Screen::Tenants);
+    press(&mut runtime, &chars("jj"));
+    press(&mut runtime, &[Key::Enter]);
+    let text = frame_text(&mut runtime);
+    assert!(text.contains("org-003"), "{text}");
+    assert!(text.contains("unavailable"), "{text}");
+    snapshot(&mut runtime, "tenant_80x24");
+    press(&mut runtime, &[Key::Esc]);
+    open(&mut runtime, Screen::Moves);
+    press(&mut runtime, &[Key::Enter]);
+    let text = frame_text(&mut runtime);
+    assert!(text.contains("catching_up"), "{text}");
+    snapshot(&mut runtime, "move_80x24");
+}
+
+#[test]
 fn tenants_page_three_times_and_filter_back_to_all() {
     let tokio = tokio();
     let fake = operator();
@@ -362,5 +393,18 @@ fn a_server_with_the_operator_api_off_hides_the_section() {
     let sent = operator_calls(&fake);
     press(&mut runtime, &[Key::Char('5')]);
     assert_eq!(operator_calls(&fake), sent, "no request once hidden");
+    let notice = runtime.state().notice.clone().unwrap();
+    assert_eq!(
+        notice.text, "Operator: the server's operator API is off.",
+        "the server is the reason, not the caller's grants"
+    );
     assert!(!frame_text(&mut runtime).contains("5 Operator"));
+    // A re-read of GET /v1/me lists the permission again; the section stays hidden.
+    let caller = tokio.block_on(fake.me()).unwrap();
+    assert!(caller.install.contains("drive.operator.read"));
+    runtime.dispatch(Msg::SignedIn(caller)).unwrap();
+    settle(&mut runtime);
+    press(&mut runtime, &[Key::Char('5')]);
+    assert_eq!(runtime.state().route.section, Section::Home);
+    assert_eq!(operator_calls(&fake), sent);
 }

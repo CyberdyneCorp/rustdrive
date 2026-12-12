@@ -3,8 +3,12 @@
 //!
 //! A refresh that fails keeps the last answer: the screen then shows it as stale, with the time
 //! it was generated, instead of emptying it. Only the reply to the request in flight counts, so
-//! a reply to a request the screen has since replaced (another filter, an ended session) is
-//! dropped.
+//! a reply to a request from an ended session is dropped.
+//!
+//! A new query (a filter, the next page) never bypasses the schedule: while a request is in
+//! flight, a backoff or `Retry-After` runs, or a 403 stopped the polling, nothing is sent. A
+//! query changed during a request goes out after its reply lands, and that reply (the old
+//! query's rows) is dropped.
 
 use std::time::Duration;
 
@@ -36,6 +40,8 @@ pub struct Live<T> {
     pub poller: Poller,
     /// The request in flight.
     pending: Option<u64>,
+    /// The request in flight asks for a query the screen has since replaced.
+    superseded: bool,
 }
 
 impl<T> Live<T> {
@@ -46,6 +52,7 @@ impl<T> Live<T> {
             error: None,
             poller: Poller::every(interval),
             pending: None,
+            superseded: false,
         }
     }
 
@@ -60,14 +67,21 @@ impl<T> Live<T> {
         Some(id)
     }
 
-    /// Forgets the schedule and the request in flight, and returns the ID of a request to send
-    /// now: the query changed, so the next answer replaces the data.
-    pub fn restart(&mut self, clock: &mut Clock) -> u64 {
-        self.poller.reset();
-        self.poller.poll(clock.now, true);
-        let id = clock.issue();
-        self.pending = Some(id);
-        id
+    /// The query changed: drops the data and returns the ID of a request to send now, unless
+    /// the schedule holds it. A held query goes out on a later [`Live::poll`].
+    pub fn requery(&mut self, clock: &mut Clock) -> Option<u64> {
+        self.clear();
+        self.superseded = self.pending.is_some();
+        self.send(clock)
+    }
+
+    /// The ID of a request to send now for the same query (the next page), unless the schedule
+    /// holds it (a request in flight, a backoff, a 403 stop).
+    pub fn send(&mut self, clock: &mut Clock) -> Option<u64> {
+        if !self.poller.hurry(clock.now) {
+            return None;
+        }
+        self.poll(clock, true)
     }
 
     /// `Ctrl+r`: whether a refresh may run now (at most once a second, also after a denial).
@@ -81,25 +95,37 @@ impl<T> Live<T> {
         self.error = None;
     }
 
-    /// Takes the answer to request `id`: `false` (and nothing changes) when it is not the
-    /// request in flight. A failure keeps the last answer.
+    /// Takes the answer to request `id`: `true` when it is now on screen. A failure keeps the
+    /// last answer. A reply that is not the request in flight changes nothing. The reply to a
+    /// replaced query still counts for the schedule (its failure shows and backs off), but its
+    /// data is dropped, and the new query is due once nothing holds it.
     pub fn accept(&mut self, id: u64, now: Duration, result: Result<T, RemoteError>) -> bool {
         if self.pending != Some(id) {
             return false;
         }
         self.pending = None;
-        match result {
+        let superseded = std::mem::take(&mut self.superseded);
+        let shown = match result {
+            Ok(_) if superseded => {
+                self.poller.succeeded(now);
+                false
+            }
             Ok(data) => {
                 self.poller.succeeded(now);
                 self.data = Some(data);
                 self.error = None;
+                true
             }
             Err(error) => {
                 self.poller.failed(now, &error);
                 self.error = Some(error);
+                true
             }
+        };
+        if superseded {
+            self.poller.hurry(now);
         }
-        true
+        shown
     }
 
     /// The last refresh failed but an earlier answer is still shown.
@@ -139,12 +165,17 @@ mod tests {
     }
 
     #[test]
-    fn a_restart_replaces_the_request_in_flight() {
+    fn a_new_query_waits_for_the_request_in_flight_and_drops_its_reply() {
         let mut clock = Clock::default();
         let mut live: Live<u8> = Live::every(60 * S);
         let old = live.poll(&mut clock, true).unwrap();
-        let new = live.restart(&mut clock);
-        assert!(!live.accept(old, S, Ok(1)));
+        assert_eq!(live.requery(&mut clock), None, "single-flight");
+        assert!(!live.accept(old, S, Ok(1)), "the old query's answer");
+        assert_eq!(live.data, None);
+        clock.now = S;
+        let new = live
+            .poll(&mut clock, true)
+            .expect("due once the old one landed");
         assert!(live.accept(new, S, Ok(2)));
         assert_eq!(live.data, Some(2));
         assert_eq!(
@@ -152,6 +183,48 @@ mod tests {
             None,
             "the next one is a minute away"
         );
+        let id = live.requery(&mut clock).expect("nothing holds it");
+        assert!(live.accept(id, S, Ok(3)));
+    }
+
+    #[test]
+    fn a_new_query_keeps_the_retry_after_and_the_403_stop() {
+        let mut clock = Clock::default();
+        let mut live: Live<u8> = Live::every(60 * S);
+        let id = live.poll(&mut clock, true).unwrap();
+        let limited = RemoteError::RateLimited {
+            retry_after: Some(300 * S),
+        };
+        live.accept(id, Duration::ZERO, Err(limited));
+        clock.now = 10 * S;
+        assert_eq!(live.requery(&mut clock), None, "Retry-After holds");
+        assert_eq!(live.send(&mut clock), None);
+        assert_eq!(live.poll(&mut clock, true), None);
+        clock.now = 300 * S;
+        let id = live.poll(&mut clock, true).expect("due after Retry-After");
+        let denied = RemoteError::Forbidden {
+            message: "no".into(),
+        };
+        live.accept(id, clock.now, Err(denied));
+        clock.now = 900 * S;
+        assert_eq!(live.requery(&mut clock), None, "a 403 waits for Ctrl+r");
+        assert!(live.retry(&clock));
+        assert!(live.poll(&mut clock, true).is_some());
+    }
+
+    #[test]
+    fn a_failure_of_a_replaced_query_still_backs_off() {
+        let mut clock = Clock::default();
+        let mut live: Live<u8> = Live::every(60 * S);
+        let old = live.poll(&mut clock, true).unwrap();
+        assert_eq!(live.requery(&mut clock), None);
+        let unavailable = RemoteError::Unavailable {
+            retry_after: Some(30 * S),
+        };
+        assert!(live.accept(old, S, Err(unavailable.clone())));
+        assert_eq!(live.error, Some(unavailable));
+        clock.now = 2 * S;
+        assert_eq!(live.poll(&mut clock, true), None, "backing off");
     }
 
     #[test]

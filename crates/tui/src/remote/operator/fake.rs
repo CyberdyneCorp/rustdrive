@@ -6,6 +6,8 @@
 //! Like the server, it pages tenants and moves with an opaque token, leaves the sizes of a
 //! tenant on a shard that did not answer out (`None`, never zero), and answers 404 to every call
 //! while the operator API is off, which it is until data is set ([`FakeRemote::operator_on`]).
+//! While it is on, a report that was not set answers empty, as an empty install's server does;
+//! only an unknown organization or move ID answers 404 then.
 
 use std::collections::BTreeMap;
 
@@ -14,8 +16,9 @@ use uuid::Uuid;
 
 use super::OperatorRemote;
 use super::types::{
-    AuditState, JobBacklog, MoveDetail, MoveFilter, MovePage, MoveQuery, Overview, ShardFailed,
-    ShardList, Tenant, TenantDetail, TenantPage, TenantQuery, UsageReport,
+    AuditCounts, AuditState, JobBacklog, JobCounts, MoveCounts, MoveDetail, MoveFilter, MovePage,
+    MoveQuery, NodeFigures, Overview, ShardCounts, ShardFailed, ShardList, Tenant, TenantCounts,
+    TenantDetail, TenantPage, TenantQuery, Usage, UsageReport,
 };
 use crate::remote::fake::{Call, FakeRemote};
 use crate::remote::{RemoteError, RemoteResult};
@@ -226,6 +229,28 @@ fn page<T: Clone>(
     Ok((rows.get(offset..end).unwrap_or_default().to_vec(), next))
 }
 
+/// The overview of an install with nothing set: all zero, as an empty install's server answers.
+fn empty_overview() -> Overview {
+    let generated_at = super::demo::generated_at();
+    Overview {
+        generated_at,
+        shards: ShardCounts::default(),
+        tenants: TenantCounts::default(),
+        moves: MoveCounts::default(),
+        jobs: JobCounts::default(),
+        audit: AuditCounts::default(),
+        usage: Usage::default(),
+        node: NodeFigures {
+            version: String::new(),
+            roles: Vec::new(),
+            started_at: generated_at,
+            upload_bytes: 0,
+            download_bytes: 0,
+        },
+        shards_failed: Vec::new(),
+    }
+}
+
 /// `Some(answer)`, else 404.
 fn found<T: Clone>(answer: Option<&T>) -> RemoteResult<T> {
     answer.cloned().ok_or(RemoteError::NotFound)
@@ -235,12 +260,17 @@ fn found<T: Clone>(answer: Option<&T>) -> RemoteResult<T> {
 impl OperatorRemote for FakeRemote {
     async fn overview(&self) -> RemoteResult<Overview> {
         let inner = self.begin(Call::Operator(OperatorCall::Overview))?;
-        found(inner.operator.served()?.overview.as_ref())
+        let overview = inner.operator.served()?.overview.clone();
+        Ok(overview.unwrap_or_else(empty_overview))
     }
 
     async fn shards(&self) -> RemoteResult<ShardList> {
         let inner = self.begin(Call::Operator(OperatorCall::Shards))?;
-        found(inner.operator.served()?.shards.as_ref())
+        let shards = inner.operator.served()?.shards.clone();
+        Ok(shards.unwrap_or_else(|| ShardList {
+            generated_at: super::demo::generated_at(),
+            shards: Vec::new(),
+        }))
     }
 
     async fn tenants(&self, query: &TenantQuery) -> RemoteResult<TenantPage> {
@@ -266,14 +296,25 @@ impl OperatorRemote for FakeRemote {
 
     async fn install_usage(&self, top: u16) -> RemoteResult<UsageReport> {
         let inner = self.begin(Call::Operator(OperatorCall::Usage))?;
-        let mut usage = found(inner.operator.served()?.usage.as_ref())?;
+        let usage = inner.operator.served()?.usage.clone();
+        let mut usage = usage.unwrap_or_else(|| UsageReport {
+            generated_at: super::demo::generated_at(),
+            shards: Vec::new(),
+            top: Vec::new(),
+            shards_failed: Vec::new(),
+        });
         usage.top.truncate(usize::from(top));
         Ok(usage)
     }
 
     async fn job_backlog(&self) -> RemoteResult<JobBacklog> {
         let inner = self.begin(Call::Operator(OperatorCall::Jobs))?;
-        found(inner.operator.served()?.jobs.as_ref())
+        let jobs = inner.operator.served()?.jobs.clone();
+        Ok(jobs.unwrap_or_else(|| JobBacklog {
+            generated_at: super::demo::generated_at(),
+            rows: Vec::new(),
+            shards_failed: Vec::new(),
+        }))
     }
 }
 
@@ -299,6 +340,19 @@ mod tests {
         fake.operator_on(Install::default());
         fake.operator_off();
         assert_eq!(fake.job_backlog().await, Err(RemoteError::NotFound));
+    }
+
+    #[tokio::test]
+    async fn unset_reports_answer_empty_while_the_api_is_on() {
+        let fake = FakeRemote::default();
+        fake.set_overview(demo_overview());
+        assert_eq!(fake.shards().await.unwrap().shards, []);
+        assert_eq!(fake.job_backlog().await.unwrap().rows, []);
+        assert_eq!(fake.install_usage(5).await.unwrap().shards, []);
+        assert_eq!(fake.tenants(&query(None)).await.unwrap().tenants, []);
+        fake.operator_on(Install::default());
+        assert_eq!(fake.overview().await.unwrap().tenants.active, 0);
+        assert_eq!(fake.tenant("org-nope").await, Err(RemoteError::NotFound));
     }
 
     #[tokio::test]

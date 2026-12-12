@@ -6,10 +6,15 @@
 //! | --- | --- | --- |
 //! | Overview | `overview.rs` | 5 s |
 //! | Shards: the shard grid | `shards.rs` | 5 s |
-//! | Tenants: the paged table, and the tenant modal | `tenants.rs`, `tenant.rs` | 60 s |
-//! | Moves: the timeline, and the move modal | `moves.rs`, `move_detail.rs` | 5 s |
+//! | Tenants: the paged table | `tenants.rs` | 60 s |
+//! | Tenant: the tenant modal | `tenant.rs` | on open, `Ctrl+r` |
+//! | Moves: the timeline | `moves.rs` | 5 s |
+//! | Move: the move modal | `move_detail.rs` | on open, `Ctrl+r` |
 //! | Usage: bars per shard and the largest tenants | `usage.rs` | 60 s |
 //! | Jobs: the backlog per shard and kind | `jobs.rs` | 15 s |
+//!
+//! The modals load once when they open and again on `Ctrl+r`: the root reports no screen as
+//! visible while a modal is open, so nothing polls under or inside it.
 //!
 //! Screens refresh only while visible ([`tick`]), one request each at a time, backing off on
 //! failures and stopping after a 403 until `Ctrl+r` ([`crate::refresh::Poller`], K7). A failed
@@ -40,7 +45,7 @@ use uuid::Uuid;
 use self::live::{Clock, Live};
 pub use self::parts::Frame;
 use super::{AREA_SCREEN_KEYS, Delivery, ScreenId, login};
-use crate::caps::Need;
+use crate::caps::{Capabilities, Need};
 use crate::cmd::Cmd as RootCmd;
 use crate::keys::{Action as RootAction, Binding};
 use crate::msg::Msg as RootMsg;
@@ -175,11 +180,16 @@ pub struct State {
     pub jobs: jobs::State,
     /// A list route answered 404: the server's operator API is off. The root takes it.
     switched_off: bool,
+    /// A list route answered 404 in this session: the section stays hidden until it ends,
+    /// even when `GET /v1/me` is read again.
+    api_off: bool,
 }
 
 impl Default for State {
     fn default() -> Self {
         let s = Duration::from_secs;
+        // Modals never poll (see the module docs): their interval only spaces the loads
+        // `shown` asks for, and `target` resets it for every row opened.
         Self {
             clock: Clock::default(),
             overview: Report::every(s(5), Request::Overview),
@@ -191,6 +201,7 @@ impl Default for State {
             usage: Report::every(s(60), Request::Usage),
             jobs: jobs::State::default(),
             switched_off: false,
+            api_off: false,
         }
     }
 }
@@ -209,6 +220,19 @@ impl State {
     /// off (K18). The root then hides the section.
     pub fn take_switched_off(&mut self) -> bool {
         std::mem::take(&mut self.switched_off)
+    }
+
+    /// Takes the section away from `caps` once the operator API answered 404 in this session,
+    /// so a re-read of `GET /v1/me` does not bring it back.
+    pub fn restrict(&self, caps: &mut Capabilities) {
+        if self.api_off {
+            caps.install.remove(PERMISSION);
+        }
+    }
+
+    /// Why `5` opens nothing, when the reason is the server rather than the caller's grants.
+    pub fn closed_reason(&self) -> Option<&'static str> {
+        self.api_off.then_some("the server's operator API is off")
     }
 
     /// The request `screen` sends now: due on its schedule, or a `manual` refresh (`Ctrl+r`).
@@ -388,6 +412,7 @@ fn failed(state: &mut State, screen: Screen, error: RemoteError) -> Vec<RootCmd>
         RemoteError::Forbidden { .. } => vec![RootCmd::Login(login::Cmd::Identify)],
         RemoteError::NotFound if !screen.is_modal() => {
             state.switched_off = true;
+            state.api_off = true;
             Vec::new()
         }
         _ => Vec::new(),

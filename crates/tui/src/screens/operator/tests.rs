@@ -148,6 +148,20 @@ fn a_404_from_a_list_means_the_api_is_off_but_not_from_a_detail() {
     );
     assert!(!state.take_switched_off());
     assert_eq!(state.tenant.live.error, Some(RemoteError::NotFound));
+    // A later GET /v1/me lists the permission again: it stays taken until the session ends.
+    let mut caps = Capabilities::default();
+    caps.install.insert(PERMISSION.into());
+    state.restrict(&mut caps);
+    assert!(caps.install.is_empty());
+    assert_eq!(
+        state.closed_reason(),
+        Some("the server's operator API is off")
+    );
+    state.forget();
+    caps.install.insert(PERMISSION.into());
+    state.restrict(&mut caps);
+    assert!(caps.install.contains(PERMISSION));
+    assert_eq!(state.closed_reason(), None);
 }
 
 #[test]
@@ -202,7 +216,7 @@ fn tenant_filters_go_to_the_server_and_round_trip_back_to_all() {
     update(&mut state, Msg::Tenants(id, Ok(page)));
     let shards = ["s1", "s2", "s3"];
     for shard in shards {
-        let (_, sent) = request(&key(&mut state, Screen::Tenants, op(Action::ShardFilter)));
+        let (id, sent) = request(&key(&mut state, Screen::Tenants, op(Action::ShardFilter)));
         let Request::Tenants(query) = sent else {
             panic!("{sent:?}")
         };
@@ -212,12 +226,14 @@ fn tenant_filters_go_to_the_server_and_round_trip_back_to_all() {
             "s3 is known from shardsFailed"
         );
         assert_eq!(query.page_token, None);
+        update(&mut state, Msg::Tenants(id, Ok(tenant_page(&[], None))));
     }
-    let (_, sent) = request(&key(&mut state, Screen::Tenants, op(Action::ShardFilter)));
+    let (id, sent) = request(&key(&mut state, Screen::Tenants, op(Action::ShardFilter)));
     assert!(matches!(
         sent,
         Request::Tenants(TenantQuery { shard: None, .. })
     ));
+    update(&mut state, Msg::Tenants(id, Ok(tenant_page(&[], None))));
     let (_, sent) = request(&key(&mut state, Screen::Tenants, op(Action::StateFilter)));
     let Request::Tenants(query) = sent else {
         panic!("{sent:?}")
@@ -268,8 +284,15 @@ fn enter_opens_the_selected_rows_modal_and_loads_it() {
         cmds,
         [RootCmd::Action(RootAction::Show(Screen::Tenant.id()))]
     );
-    let (_, sent) = request(&shown(&mut state, Screen::Tenant));
+    let (id, sent) = request(&shown(&mut state, Screen::Tenant));
     assert_eq!(sent, Request::Tenant("bb".into()));
+    let unavailable = RemoteError::Unavailable { retry_after: None };
+    update(&mut state, Msg::Tenant(id, Box::new(Err(unavailable))));
+    // The root reports nothing visible while the modal is open: no refresh on its own.
+    assert_eq!(tick(&mut state, None, 600 * S), []);
+    let retry = Delivery::Action(RootAction::RefreshNow);
+    let (_, sent) = request(&deliver(&mut state, Screen::Tenant, retry));
+    assert_eq!(sent, Request::Tenant("bb".into()), "Ctrl+r reloads it");
 }
 
 #[test]
@@ -277,10 +300,11 @@ fn the_moves_filter_cycles_and_reloads() {
     let mut state = State::default();
     let filters: Vec<MoveFilter> = (0..3)
         .map(|_| {
-            let (_, sent) = request(&key(&mut state, Screen::Moves, op(Action::StateFilter)));
+            let (id, sent) = request(&key(&mut state, Screen::Moves, op(Action::StateFilter)));
             let Request::Moves(query) = sent else {
                 panic!("{sent:?}")
             };
+            update(&mut state, Msg::Moves(id, Ok(move_page())));
             query.filter
         })
         .collect();
@@ -292,4 +316,61 @@ fn the_moves_filter_cycles_and_reloads() {
             MoveFilter::All
         ]
     );
+}
+
+fn move_page() -> paged::Page<Move> {
+    let meta = paged::Meta {
+        generated_at: demo::generated_at(),
+        shards_failed: Vec::new(),
+    };
+    (meta, Vec::new(), None)
+}
+
+#[test]
+fn a_retry_after_holds_the_filter_and_page_keys_of_a_list() {
+    let mut state = State::default();
+    let (id, _) = request(&shown(&mut state, Screen::Tenants));
+    let first = tenant_page(&[("a", "s1")], Some("o1"));
+    update(&mut state, Msg::Tenants(id, Ok(first)));
+    let (id, _) = request(&key(&mut state, Screen::Tenants, RootAction::Down));
+    let limited = RemoteError::RateLimited {
+        retry_after: Some(30 * S),
+    };
+    update(&mut state, Msg::Tenants(id, Err(limited)));
+    for second in [1, 10, 29] {
+        assert_eq!(tick(&mut state, Some(Screen::Tenants), second * S), []);
+        for action in [
+            RootAction::Down,
+            op(Action::ShardFilter),
+            op(Action::StateFilter),
+        ] {
+            let cmds = key(&mut state, Screen::Tenants, action);
+            assert_eq!(cmds, [], "{action:?} at {second} s");
+        }
+    }
+    // The backoff (twice the 60 s interval) outlasts the Retry-After.
+    assert_eq!(tick(&mut state, Some(Screen::Tenants), 119 * S), []);
+    let (_, sent) = request(&tick(&mut state, Some(Screen::Tenants), 120 * S));
+    let Request::Tenants(query) = sent else {
+        panic!("{sent:?}")
+    };
+    assert_eq!(query.page_token, None, "the latest filters' first page");
+    assert!(query.state.is_some(), "{query:?}");
+}
+
+#[test]
+fn a_filter_during_a_scheduled_refresh_waits_for_it() {
+    let mut state = State::default();
+    let (id, _) = request(&shown(&mut state, Screen::Moves));
+    update(&mut state, Msg::Moves(id, Ok(move_page())));
+    let (refresh, _) = request(&tick(&mut state, Some(Screen::Moves), 5 * S));
+    let filter = key(&mut state, Screen::Moves, op(Action::StateFilter));
+    assert_eq!(filter, [], "one request per screen in flight");
+    assert_eq!(tick(&mut state, Some(Screen::Moves), 6 * S), []);
+    update(&mut state, Msg::Moves(refresh, Ok(move_page())));
+    let (_, sent) = request(&tick(&mut state, Some(Screen::Moves), 6 * S));
+    let Request::Moves(query) = sent else {
+        panic!("{sent:?}")
+    };
+    assert_eq!(query.filter, MoveFilter::Unfinished);
 }

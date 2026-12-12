@@ -8,9 +8,9 @@ termite snapshot v1 80x24
 | ◌ partial: s3 did not answer (timeout) · left out of every total, not counted… |
 | Total 821.2 GiB · 2,519,559 blobs across s1, s2 · excl. s3                     |
 | ╭  Bytes per shard (3)  ─────────────────────────────────────────────────────╮ |
-| │  474.0 GiB│           ██████████      █████████      ░░░░░░░░░░            │ |
-| │  237.0 GiB│           ██████████      █████████      ░░░░░░░░░░            │ |
-| │  118.5 GiB│           ██████████      █████████      ░░░░░░░░░░            │ |
+| │  474.0 GiB│           ██████████      █████████                            │ |
+| │  237.0 GiB│           ██████████      █████████                            │ |
+| │  118.5 GiB│           ██████████      █████████                            │ |
 | │        0 B│           ██████████      █████████      ░░░░░░░░░░            │ |
 | │           └─────────────────────────────────────────────────────────────── │ |
 | │                            s1             s2             s3 ✕              │ |
@@ -33,9 +33,9 @@ termite snapshot v1 80x24
 |HMMMMMMMMMMMNNFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFOH|
 |HFFFFFFLLLLLLLLLFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFMMMMMMMMMMMHHHHHHHHHHHHHHHHHHHHH|
 |HPQQQQQQQQQQQQQQQQQQQQQQQPPPPPPPPPPPPPPPPPPPPPPPPPPPPPPPPPPPPPPPPPPPPPPPPPPPPPPH|
-|HPRSSSSSSSSSSSTTTTTTTTTTTUUUUUUUUUUTTTTTTUUUUUUUUUTTTTTTUUUUUUUUUURRRRRRRRRRRRPH|
-|HPRSSSSSSSSSSSTTTTTTTTTTTUUUUUUUUUUTTTTTTUUUUUUUUUTTTTTTUUUUUUUUUURRRRRRRRRRRRPH|
-|HPRSSSSSSSSSSSTTTTTTTTTTTUUUUUUUUUUTTTTTTUUUUUUUUUTTTTTTUUUUUUUUUURRRRRRRRRRRRPH|
+|HPRSSSSSSSSSSSTTTTTTTTTTTUUUUUUUUUUTTTTTTUUUUUUUUURRRRRRRRRRRRRRRRRRRRRRRRRRRRPH|
+|HPRSSSSSSSSSSSTTTTTTTTTTTUUUUUUUUUUTTTTTTUUUUUUUUURRRRRRRRRRRRRRRRRRRRRRRRRRRRPH|
+|HPRSSSSSSSSSSSTTTTTTTTTTTUUUUUUUUUUTTTTTTUUUUUUUUURRRRRRRRRRRRRRRRRRRRRRRRRRRRPH|
 |HPRSSSSSSSSSSSTTTTTTTTTTTUUUUUUUUUUTTTTTTUUUUUUUUUTTTTTTUUUUUUUUUURRRRRRRRRRRRPH|
 |HPRTTTTTTTTTTSSSSSSSSSSSSSSSSSSSSSSSSSSSSSSSSSSSSSSSSSSSSSSSSSSSSSSSSSSSSSSSSRPH|
 |HPRTTTTTTTTTTTTTTTTTTTTTTTTTTTSSTTTTTTTTTTTTTSSTTTTTTTTTTTTTSSSSRRRRRRRRRRRRRRPH|
