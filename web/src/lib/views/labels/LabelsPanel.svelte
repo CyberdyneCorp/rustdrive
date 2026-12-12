@@ -1,5 +1,6 @@
 <script lang="ts">
 	import type { FileLabelsVM } from '$lib/viewmodels/labels/FileLabelsVM.svelte';
+	import Panel from '../ui/Panel.svelte';
 	import FileLabels from './FileLabels.svelte';
 
 	interface Props {
@@ -11,29 +12,6 @@
 	let { vm, fileName, onClose }: Props = $props();
 </script>
 
-<aside class="labels-panel" aria-label={`Labels of ${fileName}`}>
-	<header>
-		<h2>Labels of {fileName}</h2>
-		<button type="button" onclick={onClose}>Close</button>
-	</header>
+<Panel label={`Labels of ${fileName}`} title={`Labels of ${fileName}`} icon="tag" {onClose}>
 	<FileLabels {vm} />
-</aside>
-
-<style>
-	.labels-panel {
-		min-width: 16rem;
-		max-width: 22rem;
-		border-left: 1px solid #ddd;
-		padding-left: 1rem;
-	}
-	header {
-		display: flex;
-		justify-content: space-between;
-		align-items: baseline;
-		gap: 0.5rem;
-	}
-	h2 {
-		font-size: 1rem;
-		overflow-wrap: anywhere;
-	}
-</style>
+</Panel>

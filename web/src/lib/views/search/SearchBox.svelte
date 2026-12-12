@@ -3,6 +3,8 @@
 	import type { Suggestion } from '$lib/models/search/suggest';
 	import type { SearchVM } from '$lib/viewmodels/search/SearchVM.svelte';
 	import ErrorPanel from '../ErrorPanel.svelte';
+	import Button from '../ui/Button.svelte';
+	import Icon from '../ui/Icon.svelte';
 
 	interface Props {
 		vm: SearchVM;
@@ -49,8 +51,10 @@
 	}
 </script>
 
+<div class="search-box">
 <form class="search" role="search" onsubmit={submit}>
 	<div class="field">
+		<span class="field-icon"><Icon name="search" /></span>
 		<input
 			bind:this={input}
 			type="search"
@@ -87,76 +91,125 @@
 			{/each}
 		</ul>
 	</div>
-	<button type="submit" disabled={vm.loading}>Search</button>
+	<button type="submit" class="submit" disabled={vm.loading}>Search</button>
 	{#if vm.active}
-		<button type="button" onclick={() => vm.clear()}>Back to folder</button>
+		<Button variant="ghost" icon="close" onclick={() => vm.clear()}>Back to folder</Button>
 	{/if}
 </form>
-{#if vm.queryError}
-	<div class="query-error" id={errorId} role="alert">
-		<p>{vm.queryError.message}</p>
-		<pre data-testid="query-error-mark">{vm.queryError.before}<mark>{vm.queryError.at || ' '}</mark>{vm.queryError.after}</pre>
-	</div>
-{/if}
-<!-- Other failures of a search, shown whether or not results are up, with a retry when transient. -->
-<ErrorPanel presenter={vm.errors} />
+<div class="feedback">
+	{#if vm.queryError}
+		<div class="query-error" id={errorId} role="alert">
+			<p>{vm.queryError.message}</p>
+			<pre data-testid="query-error-mark">{vm.queryError.before}<mark>{vm.queryError.at || ' '}</mark>{vm.queryError.after}</pre>
+		</div>
+	{/if}
+	<!-- Other failures of a search, shown whether or not results are up, with a retry when transient. -->
+	<ErrorPanel presenter={vm.errors} />
+</div>
+</div>
 
 <style>
+	.search-box {
+		position: relative;
+		max-width: 46rem;
+	}
 	.search {
 		display: flex;
-		gap: 0.5rem;
-		align-items: flex-start;
-		margin-bottom: 0.5rem;
+		gap: var(--space-2);
+		align-items: center;
 	}
 	.field {
 		position: relative;
 		flex: 1;
-		max-width: 40rem;
+		min-width: 0;
+	}
+	.field-icon {
+		position: absolute;
+		left: var(--space-3);
+		top: 50%;
+		display: inline-flex;
+		color: var(--color-text-muted);
+		transform: translateY(-50%);
+		pointer-events: none;
 	}
 	.field input {
 		width: 100%;
-		box-sizing: border-box;
+		min-height: 2.5rem;
+		padding-left: 2.5rem;
+		background: var(--color-surface);
+		border-radius: var(--radius-full);
+		box-shadow: var(--shadow-sm);
 	}
-	.field input[aria-invalid='true'] {
-		border-color: #c62828;
+	.field input::-webkit-search-cancel-button {
+		cursor: pointer;
+	}
+	.submit {
+		min-height: 2.5rem;
+		border-radius: var(--radius-full);
+		padding: 0 var(--space-4);
 	}
 	.suggestions {
 		position: absolute;
-		z-index: 1;
+		z-index: 25;
+		top: calc(100% + var(--space-1));
 		left: 0;
 		right: 0;
 		margin: 0;
-		padding: 0;
+		padding: var(--space-1);
 		list-style: none;
-		background: #fff;
-		border: 1px solid #ccc;
+		background: var(--color-surface-raised);
+		border: 1px solid var(--color-border);
+		border-radius: var(--radius-md);
+		box-shadow: var(--shadow-md);
 	}
 	.suggestions li {
-		padding: 0.25rem 0.5rem;
+		display: flex;
+		align-items: baseline;
+		gap: var(--space-2);
+		padding: var(--space-2) var(--space-3);
+		border-radius: var(--radius-sm);
 		cursor: pointer;
 	}
+	.suggestions li:hover {
+		background: var(--color-hover);
+	}
 	.suggestions li[aria-selected='true'] {
-		background: #e8f0fe;
+		background: var(--color-selected);
 	}
 	.hint {
-		color: #666;
-		font-size: 0.85rem;
+		color: var(--color-text-muted);
+		font-size: var(--text-sm);
+	}
+	.feedback {
+		position: absolute;
+		z-index: 24;
+		top: calc(100% + var(--space-2));
+		left: 0;
+		right: 0;
+	}
+	.feedback:empty {
+		display: none;
 	}
 	.query-error {
-		color: #c62828;
-		margin-bottom: 0.5rem;
+		padding: var(--space-3) var(--space-4);
+		color: var(--color-danger);
+		background: var(--color-surface-raised);
+		border: 1px solid var(--color-danger);
+		border-radius: var(--radius-md);
+		box-shadow: var(--shadow-md);
 	}
 	.query-error p {
 		margin: 0;
 	}
 	.query-error pre {
-		margin: 0.25rem 0 0;
+		margin: var(--space-2) 0 0;
 		white-space: pre-wrap;
 		overflow-wrap: anywhere;
-		color: inherit;
+		color: var(--color-text);
 	}
 	.query-error mark {
-		background: #ffcdd2;
-		text-decoration: underline wavy #c62828;
+		color: inherit;
+		background: var(--color-danger-soft);
+		text-decoration: underline wavy var(--color-danger);
 	}
 </style>

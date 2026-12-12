@@ -256,41 +256,41 @@ button[aria-pressed='true'] {
 }
 
 button[type='submit'],
-:is(button, a).button-primary {
+:is(button, a, .button).button-primary {
 	color: var(--color-accent-contrast);
 	background: var(--color-accent);
 	border-color: var(--color-accent);
 }
 
 button[type='submit']:hover:not(:disabled),
-:is(button, a).button-primary:hover:not(:disabled) {
+:is(button, a, .button).button-primary:hover:not(:disabled) {
 	background: var(--color-accent-hover);
 	border-color: var(--color-accent-hover);
 }
 
-:is(button, a).button-secondary {
+:is(button, a, .button).button-secondary {
 	color: var(--color-text);
 	background: var(--color-surface);
 	border-color: var(--color-border-strong);
 }
 
-:is(button, a).button-ghost {
+:is(button, a, .button).button-ghost {
 	background: transparent;
 	border-color: transparent;
 	box-shadow: none;
 }
 
-:is(button, a).button-danger {
+:is(button, a, .button).button-danger {
 	color: var(--color-danger);
 	background: var(--color-surface);
 	border-color: var(--color-danger);
 }
 
-:is(button, a).button-danger:hover:not(:disabled) {
+:is(button, a, .button).button-danger:hover:not(:disabled) {
 	background: var(--color-danger-soft);
 }
 
-:is(button, a).button-sm {
+:is(button, a, .button).button-sm {
 	min-height: 1.875rem;
 	padding: 0 var(--space-2);
 	font-size: var(--text-sm);

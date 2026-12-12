@@ -2,6 +2,9 @@
 	import type { VersionHistoryVM } from '$lib/viewmodels/versions/VersionHistoryVM.svelte';
 	import ErrorPanel from '../ErrorPanel.svelte';
 	import { formatDate, formatSize } from '../drive/driveFormat';
+	import Badge from '../ui/Badge.svelte';
+	import Button from '../ui/Button.svelte';
+	import Panel from '../ui/Panel.svelte';
 
 	interface Props {
 		vm: VersionHistoryVM;
@@ -11,11 +14,7 @@
 	let { vm, onClose }: Props = $props();
 </script>
 
-<aside class="versions" aria-label="Version history">
-	<header>
-		<h2>Versions{#if vm.file}: <span class="file-name">{vm.file.name}</span>{/if}</h2>
-		<button type="button" onclick={onClose}>Close</button>
-	</header>
+<Panel label="Version history" title="Versions" subtitle={vm.file?.name} icon="history" {onClose}>
 	<ErrorPanel presenter={vm.errors} />
 	{#if vm.notFound}
 		<p>This file does not exist, or you do not have access to it.</p>
@@ -23,17 +22,19 @@
 		<ol>
 			{#each vm.versions as version (version.id)}
 				<li data-testid="version">
-					<strong>#{version.number}</strong>
-					{#if version.current}<span class="current">current</span>{/if}
-					<span>{formatSize(version.size)} · {formatDate(version.createdAt)}</span>
-					<label>
+					<div class="title">
+						<strong>#{version.number}</strong>
+						{#if version.current}<Badge tone="success">current</Badge>{/if}
+						<span class="meta">{formatSize(version.size)} · {formatDate(version.createdAt)}</span>
+					</div>
+					<label class="field">
 						Label
 						<input
 							value={version.label ?? ''}
 							onchange={(event) => void vm.setLabel(version, event.currentTarget.value)}
 						/>
 					</label>
-					<label>
+					<label class="check">
 						<input
 							type="checkbox"
 							checked={version.keepForever}
@@ -41,11 +42,13 @@
 						/>
 						Keep forever
 					</label>
-					<button type="button" onclick={() => void vm.download(version)}>Download</button>
-					{#if !version.current}
-						<button type="button" onclick={() => void vm.restore(version)}>Restore</button>
-						<button type="button" onclick={() => void vm.remove(version)}>Delete</button>
-					{/if}
+					<div class="buttons">
+						<Button size="sm" icon="download" onclick={() => void vm.download(version)}>Download</Button>
+						{#if !version.current}
+							<Button size="sm" onclick={() => void vm.restore(version)}>Restore</Button>
+							<Button size="sm" variant="danger" onclick={() => void vm.remove(version)}>Delete</Button>
+						{/if}
+					</div>
 				</li>
 			{/each}
 		</ol>
@@ -53,39 +56,58 @@
 			<button type="button" onclick={() => void vm.loadMore()}>Load more</button>
 		{/if}
 	{/if}
-</aside>
+</Panel>
 
 <style>
-	.versions {
-		border-left: 1px solid #ddd;
-		padding-left: 1rem;
-		min-width: 18rem;
-	}
-	header {
-		display: flex;
-		justify-content: space-between;
-		align-items: center;
-	}
-	h2 {
-		font-size: 1rem;
-	}
 	ol {
 		list-style: none;
 		padding: 0;
+		margin: 0;
 	}
 	li {
 		display: flex;
+		flex-direction: column;
+		gap: var(--space-2);
+		padding: var(--space-3) 0;
+		border-bottom: 1px solid var(--color-border);
+	}
+	li:first-child {
+		padding-top: 0;
+	}
+	li:last-child {
+		border-bottom: none;
+	}
+	.title {
+		display: flex;
 		flex-wrap: wrap;
-		gap: 0.5rem;
 		align-items: center;
-		padding: 0.25rem 0;
-		border-bottom: 1px solid #eee;
+		gap: var(--space-2);
 	}
-	.current {
-		color: #2e7d32;
-		font-weight: 600;
+	.meta {
+		font-size: var(--text-sm);
+		color: var(--color-text-muted);
 	}
-	.file-name {
-		overflow-wrap: anywhere;
+	.field {
+		display: flex;
+		align-items: center;
+		gap: var(--space-2);
+		font-size: var(--text-sm);
+		color: var(--color-text-muted);
+	}
+	.field input {
+		flex: 1;
+		min-width: 0;
+		min-height: 2rem;
+	}
+	.check {
+		display: inline-flex;
+		align-items: center;
+		gap: var(--space-2);
+		font-size: var(--text-sm);
+	}
+	.buttons {
+		display: flex;
+		flex-wrap: wrap;
+		gap: var(--space-2);
 	}
 </style>

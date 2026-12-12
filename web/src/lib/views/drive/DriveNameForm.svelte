@@ -27,7 +27,7 @@
 
 <form class="name-form" onsubmit={submit}>
 	<label>
-		{label}
+		<span class="label-text">{label}</span>
 		<!-- svelte-ignore a11y_autofocus -->
 		<input bind:value={name} required autofocus />
 	</label>
@@ -38,8 +38,23 @@
 <style>
 	.name-form {
 		display: flex;
-		gap: 0.5rem;
-		align-items: center;
-		margin: 0.5rem 0;
+		flex-wrap: wrap;
+		gap: var(--space-2);
+		align-items: flex-end;
+	}
+	label {
+		display: flex;
+		flex-direction: column;
+		gap: var(--space-1);
+		flex: 1 1 12rem;
+		min-width: 0;
+	}
+	.label-text {
+		font-size: var(--text-sm);
+		font-weight: 550;
+		color: var(--color-text-muted);
+	}
+	input {
+		width: 100%;
 	}
 </style>
