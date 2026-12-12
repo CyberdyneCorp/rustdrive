@@ -27,6 +27,11 @@ function wrapTab(root: HTMLElement, event: KeyboardEvent): void {
 	}
 }
 
+/** The control a dialog starts on: the one marked autofocus, as the browser would pick, else the first. */
+function initialFocus(root: HTMLElement): HTMLElement {
+	return root.querySelector<HTMLElement>('[autofocus]') ?? focusables(root)[0] ?? root;
+}
+
 /** Opens a native `<dialog>` as a modal; where showModal is missing (jsdom), just marks it open. */
 function openModal(node: HTMLElement): void {
 	const dialog = node as HTMLDialogElement;
@@ -39,15 +44,15 @@ function openModal(node: HTMLElement): void {
 
 /**
  * Svelte action for a modal `<dialog>` element: opens it as a modal (the browser makes the rest
- * of the page inert), focuses its first control, keeps Tab inside it, calls `onClose` on Escape,
- * and gives focus back to what had it before (the button that opened the dialog) when the
- * dialog goes away. The owner closes the dialog by unmounting it.
+ * of the page inert), focuses its autofocus control or else its first one, keeps Tab inside it,
+ * calls `onClose` on Escape, and gives focus back to what had it before (the button that opened
+ * the dialog) when the dialog goes away. The owner closes the dialog by unmounting it.
  */
 export function modalDialog(node: HTMLElement, onClose: () => void) {
 	let close = onClose;
 	const opener = node.ownerDocument.activeElement as HTMLElement | null;
 	openModal(node);
-	(focusables(node)[0] ?? node).focus();
+	initialFocus(node).focus();
 
 	const keydown = (event: KeyboardEvent) => {
 		if (event.key === 'Escape') {

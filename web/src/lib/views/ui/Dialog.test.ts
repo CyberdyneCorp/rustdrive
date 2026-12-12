@@ -9,6 +9,10 @@ const children = createRawSnippet(() => ({
 	render: () => '<form><label>Name <input /></label><button type="submit">Save</button></form>'
 }));
 
+const autofocused = createRawSnippet(() => ({
+	render: () => '<form><label>Folder name <input autofocus /></label><button type="submit">Create</button></form>'
+}));
+
 function opener(): HTMLButtonElement {
 	const button = document.createElement('button');
 	button.textContent = 'Open';
@@ -55,6 +59,11 @@ describe('Dialog', () => {
 		await userEvent.tab({ shift: true });
 		expect(screen.getByRole('button', { name: 'Save' })).toHaveFocus();
 		expect(dialog.contains(document.activeElement)).toBe(true);
+	});
+
+	it('starts on the control marked autofocus, not the Close button', () => {
+		render(Dialog, { title: 'New folder', onClose: vi.fn(), children: autofocused });
+		expect(screen.getByRole('textbox', { name: 'Folder name' })).toHaveFocus();
 	});
 
 	it('closes on Escape and on the Close button', async () => {
