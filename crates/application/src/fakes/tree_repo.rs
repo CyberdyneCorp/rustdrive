@@ -17,6 +17,8 @@ pub struct NodeTable {
     pub nodes: BTreeMap<NodeId, Node>,
     /// Nodes waiting for their virus scan (`nodes.quarantined`).
     pub quarantined: BTreeSet<NodeId>,
+    /// Trash roots being deleted in parts (`nodes.purging`).
+    pub purging: BTreeSet<NodeId>,
 }
 
 impl NodeTable {
@@ -464,6 +466,7 @@ impl TreeRepo for FakeTx {
                 .retain(|(t, _, n), _| !(*t == tenant && *n == node.id));
             state.tree.nodes.remove(&node.id);
             state.tree.quarantined.remove(&node.id);
+            state.tree.purging.remove(&node.id);
             deleted.push(DeletedNode {
                 node: node.id,
                 blobs,
@@ -472,21 +475,107 @@ impl TreeRepo for FakeTx {
         Ok(deleted)
     }
 
+    async fn deepest_in_subtree(
+        &mut self,
+        tenant: TenantId,
+        id: NodeId,
+        limit: u16,
+    ) -> Result<Vec<Node>, AppError> {
+        let tree = &self.state().tree;
+        let Some(root) = tree.find(tenant, id) else {
+            return Ok(Vec::new());
+        };
+        let mut nodes = tree.descendants(tenant, id);
+        nodes.insert(0, root.clone());
+        nodes.sort_by(|a, b| b.depth.cmp(&a.depth).then(a.id.cmp(&b.id)));
+        nodes.truncate(usize::from(limit));
+        Ok(nodes)
+    }
+
+    async fn delete_nodes(
+        &mut self,
+        tenant: TenantId,
+        ids: &[NodeId],
+    ) -> Result<Vec<DeletedNode>, AppError> {
+        let state = self.state();
+        let doomed: BTreeSet<NodeId> = ids
+            .iter()
+            .copied()
+            .filter(|id| state.tree.find(tenant, *id).is_some())
+            .collect();
+        let orphaned = state
+            .tree
+            .nodes
+            .values()
+            .any(|n| !doomed.contains(&n.id) && n.parent.is_some_and(|p| doomed.contains(&p)));
+        if orphaned {
+            return Err(AppError::internal("a deleted node still has a child"));
+        }
+        let mut deleted = Vec::with_capacity(doomed.len());
+        for node in doomed {
+            let blobs: Vec<BlobId> = state
+                .versions
+                .versions
+                .values()
+                .filter(|v| v.tenant == tenant && v.node == node)
+                .map(|v| v.blob)
+                .collect();
+            state.versions.versions.retain(|_, v| v.node != node);
+            state
+                .stars
+                .stars
+                .retain(|(t, _, n), _| !(*t == tenant && *n == node));
+            state.tree.nodes.remove(&node);
+            state.tree.quarantined.remove(&node);
+            state.tree.purging.remove(&node);
+            deleted.push(DeletedNode { node, blobs });
+        }
+        Ok(deleted)
+    }
+
+    async fn trash_roots_within(
+        &mut self,
+        tenant: TenantId,
+        id: NodeId,
+    ) -> Result<Vec<Node>, AppError> {
+        Ok(self
+            .state()
+            .tree
+            .descendants(tenant, id)
+            .into_iter()
+            .filter(|n| n.trash.as_ref().is_some_and(|t| t.root == n.id))
+            .collect())
+    }
+
+    async fn mark_purging(&mut self, tenant: TenantId, id: NodeId) -> Result<(), AppError> {
+        let tree = &mut self.state().tree;
+        tree.find(tenant, id).ok_or_else(AppError::not_found)?;
+        tree.purging.insert(id);
+        Ok(())
+    }
+
+    async fn is_purging(&mut self, tenant: TenantId, id: NodeId) -> Result<bool, AppError> {
+        let tree = &self.state().tree;
+        Ok(tree.find(tenant, id).is_some() && tree.purging.contains(&id))
+    }
+
     async fn trash_roots_before(
         &mut self,
         cutoff: Timestamp,
         limit: u16,
     ) -> Result<Vec<(TenantId, NodeId)>, AppError> {
-        Ok(self
-            .state()
-            .tree
+        let tree = &self.state().tree;
+        let root = |n: &&Node| n.trash.as_ref().is_some_and(|t| t.root == n.id);
+        let purging = tree
             .nodes
             .values()
-            .filter(|n| {
-                n.trash
-                    .as_ref()
-                    .is_some_and(|t| t.root == n.id && t.at < cutoff)
-            })
+            .filter(root)
+            .filter(|n| tree.purging.contains(&n.id));
+        let expired = tree.nodes.values().filter(root).filter(|n| {
+            !tree.purging.contains(&n.id) && n.trash.as_ref().is_some_and(|t| t.at < cutoff)
+        });
+        Ok(purging
+            .chain(expired)
             .take(usize::from(limit))
             .map(|n| (n.tenant, n.id))
             .collect())

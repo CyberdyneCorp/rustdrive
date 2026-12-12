@@ -194,9 +194,44 @@ pub trait TreeRepo: Send {
         id: NodeId,
     ) -> Result<Vec<DeletedNode>, AppError>;
 
-    /// Trash roots trashed before `cutoff`, in any tenant: the retention purge singleton's
-    /// work list. One of the two cross-tenant reads of this port, with
-    /// [`Self::quarantined_before`].
+    /// Up to `limit` nodes of the subtree of `id` (`id` included, quarantined nodes too),
+    /// deepest first, locked until the transaction ends: a batched delete's next part
+    /// (phase 9, L16). Every node comes after all of its descendants, so the list is closed
+    /// under descendants and deleting it leaves no child without its parent; `id` comes last.
+    async fn deepest_in_subtree(
+        &mut self,
+        tenant: TenantId,
+        id: NodeId,
+        limit: u16,
+    ) -> Result<Vec<Node>, AppError>;
+
+    /// Deletes exactly `ids`, their versions and stars. Returns what was deleted. A node whose
+    /// child is not among `ids` cannot be deleted (the parent key refuses the statement).
+    async fn delete_nodes(
+        &mut self,
+        tenant: TenantId,
+        ids: &[NodeId],
+    ) -> Result<Vec<DeletedNode>, AppError>;
+
+    /// The nodes strictly inside the subtree of `id` that were trashed on their own (trash
+    /// roots other than `id`), parents before children.
+    async fn trash_roots_within(
+        &mut self,
+        tenant: TenantId,
+        id: NodeId,
+    ) -> Result<Vec<Node>, AppError>;
+
+    /// Marks trash root `id` as being deleted for good in parts (phase 9, L16): from now on
+    /// restoring it is refused, and the retention purge finishes it whatever its age.
+    async fn mark_purging(&mut self, tenant: TenantId, id: NodeId) -> Result<(), AppError>;
+
+    /// Whether `id` was marked with [`Self::mark_purging`].
+    async fn is_purging(&mut self, tenant: TenantId, id: NodeId) -> Result<bool, AppError>;
+
+    /// Trash roots trashed before `cutoff`, and every trash root being deleted in parts
+    /// ([`Self::mark_purging`]) whatever its age, in any tenant: the retention purge
+    /// singleton's work list, the roots being deleted first. One of the two cross-tenant reads
+    /// of this port, with [`Self::quarantined_before`].
     async fn trash_roots_before(
         &mut self,
         cutoff: Timestamp,
