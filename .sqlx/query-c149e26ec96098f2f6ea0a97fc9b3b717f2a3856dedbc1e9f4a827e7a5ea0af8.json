@@ -1,0 +1,24 @@
+{
+  "db_name": "PostgreSQL",
+  "query": "SELECT EXISTS (\n                   SELECT 1 FROM nodes\n                   WHERE tenant_id = $1 AND purging AND trash_root_id = $2\n               ) AS \"purging!\"",
+  "describe": {
+    "columns": [
+      {
+        "ordinal": 0,
+        "name": "purging!",
+        "type_info": "Bool",
+        "origin": "Expression"
+      }
+    ],
+    "parameters": {
+      "Left": [
+        "Uuid",
+        "Uuid"
+      ]
+    },
+    "nullable": [
+      null
+    ]
+  },
+  "hash": "c149e26ec96098f2f6ea0a97fc9b3b717f2a3856dedbc1e9f4a827e7a5ea0af8"
+}

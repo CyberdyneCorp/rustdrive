@@ -1,0 +1,41 @@
+{
+  "db_name": "PostgreSQL",
+  "query": "WITH gone AS (\n                   DELETE FROM nodes WHERE tenant_id = $1 AND id = ANY($2) RETURNING id\n               )\n               SELECT g.id AS \"id!\", v.blob_id AS \"blob_id?\"\n               FROM gone g\n               LEFT JOIN versions v ON v.tenant_id = $1 AND v.node_id = g.id",
+  "describe": {
+    "columns": [
+      {
+        "ordinal": 0,
+        "name": "id!",
+        "type_info": "Uuid",
+        "origin": {
+          "Table": {
+            "table": "nodes",
+            "name": "id"
+          }
+        }
+      },
+      {
+        "ordinal": 1,
+        "name": "blob_id?",
+        "type_info": "Uuid",
+        "origin": {
+          "Table": {
+            "table": "versions",
+            "name": "blob_id"
+          }
+        }
+      }
+    ],
+    "parameters": {
+      "Left": [
+        "Uuid",
+        "UuidArray"
+      ]
+    },
+    "nullable": [
+      false,
+      true
+    ]
+  },
+  "hash": "a4e74f7ba902e4bba5a0920d3c9201e2d9e3a29320017171134f7bca529342c1"
+}

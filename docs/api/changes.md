@@ -25,7 +25,7 @@ Each change carries IDs and the changed fields, never file content:
 }
 ```
 
-Kinds: `file.created`, `file.updated`, `file.moved`, `file.renamed`, `file.trashed`, `file.restored`, `file.deleted`, `file.starred`, `file.unstarred`, `version.created`, `version.updated`, `version.deleted`, `trash.emptied`, `drive.created`, `drive.updated`, `drive.member_added`, `drive.member_removed`, `file_request.created`, `file_request.updated`, `file_request.closed`, `file_request.deleted`, `file_request.upload_received` (see [File requests](file-requests.md)), `metadata.updated` (see [Metadata](metadata.md#events)). A client ignores kinds it does not know.
+Kinds: `file.created`, `file.updated`, `file.moved`, `file.renamed`, `file.trashed`, `file.restored`, `file.deleted`, `file.starred`, `file.unstarred`, `version.created`, `version.updated`, `version.deleted`, `trash.emptied`, `drive.created`, `drive.updated`, `drive.member_added`, `drive.member_removed`, `file_request.created`, `file_request.updated`, `file_request.closed`, `file_request.deleted`, `file_request.upload_received` (see [File requests](file-requests.md)), `metadata.updated` (see [Metadata](metadata.md#events)). A client ignores kinds it does not know. A large permanent delete arrives as several `file.deleted` of the same node, with `partial: true` on all but the last; the node is in the trash, and cannot be restored, from the first.
 
 ## Syncing
 

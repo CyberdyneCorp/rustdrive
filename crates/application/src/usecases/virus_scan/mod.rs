@@ -231,7 +231,7 @@ async fn delete(
 /// A file-request upload stops counting toward its request's file and size limits, so
 /// rejected uploads never fill a request.
 ///
-/// The tree hides a quarantined node from the subtree walk of `remove_subtree`, so its
+/// The tree hides a quarantined node from the subtree walk of `delete_subtree_rows`, so its
 /// relationship is named here.
 pub(crate) async fn remove_quarantined(tx: &mut dyn Tx, node: &Node) -> Result<usize, AppError> {
     let upload = tx

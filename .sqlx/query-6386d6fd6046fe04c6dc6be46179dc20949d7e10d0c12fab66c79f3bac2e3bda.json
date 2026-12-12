@@ -1,0 +1,15 @@
+{
+  "db_name": "PostgreSQL",
+  "query": "UPDATE nodes SET purging = true\n             WHERE tenant_id = $1 AND id = $2 AND trashed_at IS NOT NULL",
+  "describe": {
+    "columns": [],
+    "parameters": {
+      "Left": [
+        "Uuid",
+        "Uuid"
+      ]
+    },
+    "nullable": []
+  },
+  "hash": "6386d6fd6046fe04c6dc6be46179dc20949d7e10d0c12fab66c79f3bac2e3bda"
+}

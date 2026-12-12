@@ -844,6 +844,7 @@ impl Config {
         Settings {
             max_depth: DepthLimit::new(self.drive.max_depth),
             trash_retention: Duration::from_secs(self.drive.trash_retention_days * DAY),
+            delete_part_nodes: Settings::DELETE_PART_NODES,
             simple_upload_max_bytes: self.upload.simple_max_bytes,
             upload_max_bytes: self.upload.max_bytes,
             upload_expiry: Duration::from_secs(self.upload.expiry_hours * HOUR),

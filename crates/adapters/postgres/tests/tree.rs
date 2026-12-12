@@ -763,6 +763,222 @@ async fn shared_children_follow_the_share_index_in_listing_order() {
     );
 }
 
+// --- large deletes in parts (phase 9, L16, task 8.5) --------------------------------------------
+
+/// Folder `name` in `parent` holding folders `a` and `b` with three files each (nine nodes);
+/// returns it with the files' blobs.
+async fn big_folder(
+    w: &World,
+    ctx: &RequestContext,
+    parent: NodeId,
+    name: &str,
+) -> (Node, Vec<Uuid>) {
+    let big = w.folder(ctx, parent, name).await;
+    let mut blobs = Vec::new();
+    for sub in ["a", "b"] {
+        let sub = w.folder(ctx, big.id, sub).await;
+        for i in 0..3 {
+            blobs.push(w.file(ctx, sub.id, &format!("f{i}.pdf"), 1).await.1);
+        }
+    }
+    (big, blobs)
+}
+
+async fn purging(w: &World, id: NodeId) -> bool {
+    sqlx::query_scalar("SELECT purging FROM nodes WHERE id = $1")
+        .bind(id.as_uuid())
+        .fetch_one(w.db.pool())
+        .await
+        .unwrap()
+}
+
+/// A singleton guard held for its next `.0` checks.
+#[derive(Debug)]
+struct Held(usize);
+
+#[async_trait::async_trait]
+impl rustdrive_application::ports::singleton_lock::SingletonGuard for Held {
+    async fn still_held(&mut self) -> bool {
+        let held = self.0 > 0;
+        self.0 = self.0.saturating_sub(1);
+        held
+    }
+
+    async fn release(self: Box<Self>) -> Result<(), rustdrive_application::AppError> {
+        Ok(())
+    }
+}
+
+#[tokio::test]
+async fn a_large_delete_runs_in_parts_each_audited() {
+    let Some(mut w) = world().await else { return };
+    w.services.settings.delete_part_nodes = 2;
+    let alice = w.sign_in("alice").await;
+    let (_, root) = w.home(&alice).await;
+    let (big, blobs) = big_folder(&w, &alice, root, "big").await;
+
+    tree::delete_node(&w.services, &alice, big.id)
+        .await
+        .unwrap();
+
+    assert!(!w.exists(big.id).await);
+    assert_eq!(
+        w.count("SELECT count(*) FROM nodes WHERE depth > 0").await,
+        0
+    );
+    for blob in blobs {
+        assert_eq!(w.refcount(blob).await, 0);
+    }
+    assert_eq!(w.events("file.deleted").await, 5);
+    assert_eq!(
+        w.count(
+            "SELECT count(*) FROM events WHERE kind = 'file.deleted' AND payload ? 'partial' \
+             AND actor_id = 'alice'"
+        )
+        .await,
+        4
+    );
+}
+
+/// The purge loses its lock after two parts: the half-deleted item stays in the trash, marked
+/// purging, with every blob reference still matching its versions; restoring it is refused,
+/// and the next run finishes it. An item left purging by a stopped user delete is finished
+/// whatever its age.
+#[tokio::test]
+async fn a_purge_stopped_between_parts_refuses_restore_and_is_finished_later() {
+    use rustdrive_application::jobs::SingletonTask;
+
+    let Some(w) = world().await else { return };
+    let alice = w.sign_in("alice").await;
+    let (_, root) = w.home(&alice).await;
+    let (big, blobs) = big_folder(&w, &alice, root, "big").await;
+    let young = w.folder(&alice, root, "young").await;
+    tree::trash_node(&w.services, &alice, big.id).await.unwrap();
+    w.clock.advance(Duration::from_hours(24 * 31));
+    tree::trash_node(&w.services, &alice, young.id)
+        .await
+        .unwrap();
+    let purge = TrashPurge::new(
+        w.services.uow.clone(),
+        w.clock.clone(),
+        w.services.settings.trash_retention,
+    )
+    .with_part_nodes(2);
+
+    purge.tick(&mut Held(2)).await.unwrap();
+
+    assert!(purging(&w, big.id).await);
+    let left = "SELECT count(*) FROM nodes WHERE trashed_at IS NOT NULL AND name <> 'young'";
+    assert_eq!(w.count(left).await, 5);
+    let refs = "SELECT count(*) FROM blobs b WHERE refcount <> \
+                (SELECT count(*) FROM versions v WHERE v.blob_id = b.id)";
+    assert_eq!(w.count(refs).await, 0);
+    let err = tree::restore_node(&w.services, &alice, big.id)
+        .await
+        .unwrap_err();
+    assert_eq!(err.code(), ErrorCode::Conflict);
+
+    sqlx::query("UPDATE nodes SET purging = true WHERE id = $1")
+        .bind(young.id.as_uuid())
+        .execute(w.db.pool())
+        .await
+        .unwrap();
+    purge.tick(&mut Held(usize::MAX)).await.unwrap();
+
+    assert!(!w.exists(big.id).await && !w.exists(young.id).await);
+    for blob in blobs {
+        assert_eq!(w.refcount(blob).await, 0);
+    }
+    let resumed = "SELECT count(*) FROM events WHERE kind = 'file.deleted' \
+                   AND payload->>'reason' = 'delete_resumed'";
+    assert_eq!(w.count(resumed).await, 1);
+}
+
+/// Regression (review of task 8.5): a large node trashed with its folder and deleted on its
+/// own was left half deleted, and restoring the folder brought the rest back. Now a stopped
+/// delete leaves it purging inside the folder's trash item, the folder cannot be restored,
+/// the purge finishes the node, and the folder (not expired) can be restored afterwards; a
+/// delete that runs to the end removes the node and leaves nothing purging.
+#[tokio::test]
+async fn a_node_trashed_with_its_folder_and_deleted_in_parts_blocks_the_folder_restore() {
+    use rustdrive_application::jobs::SingletonTask;
+
+    let Some(mut w) = world().await else { return };
+    w.services.settings.delete_part_nodes = 2;
+    let alice = w.sign_in("alice").await;
+    let (_, root) = w.home(&alice).await;
+    let p = w.folder(&alice, root, "p").await;
+    let (x, x_blobs) = big_folder(&w, &alice, p.id, "x").await;
+    let (y, _) = big_folder(&w, &alice, p.id, "y").await;
+    tree::trash_node(&w.services, &alice, p.id).await.unwrap();
+
+    tree::delete_node(&w.services, &alice, y.id).await.unwrap();
+
+    assert!(!w.exists(y.id).await);
+    assert_eq!(w.count("SELECT count(*) FROM nodes WHERE purging").await, 0);
+    // x as a delete marks it, then one part of it: the purge's lock is lost after that part.
+    sqlx::query("UPDATE nodes SET purging = true WHERE id = $1")
+        .bind(x.id.as_uuid())
+        .execute(w.db.pool())
+        .await
+        .unwrap();
+    let purge = TrashPurge::new(
+        w.services.uow.clone(),
+        w.clock.clone(),
+        w.services.settings.trash_retention,
+    )
+    .with_part_nodes(2);
+    purge.tick(&mut Held(1)).await.unwrap();
+    let x_left = "SELECT count(*) FROM nodes WHERE name IN ('x', 'a', 'b') \
+                  OR name LIKE 'f_.pdf'";
+    assert_eq!(w.count(x_left).await, 7, "half of x is gone");
+    let refs = "SELECT count(*) FROM blobs b WHERE refcount <> \
+                (SELECT count(*) FROM versions v WHERE v.blob_id = b.id)";
+    assert_eq!(w.count(refs).await, 0);
+
+    let err = tree::restore_node(&w.services, &alice, p.id)
+        .await
+        .unwrap_err();
+    assert_eq!(err.code(), ErrorCode::Conflict);
+
+    purge.tick(&mut Held(usize::MAX)).await.unwrap();
+
+    assert!(!w.exists(x.id).await);
+    assert!(w.exists(p.id).await, "not expired");
+    assert_eq!(w.count(refs).await, 0);
+    for blob in x_blobs {
+        assert_eq!(w.refcount(blob).await, 0);
+    }
+    let resumed = "SELECT count(*) FROM events WHERE kind = 'file.deleted' \
+                   AND payload->>'reason' = 'delete_resumed'";
+    assert!(w.count(resumed).await > 1);
+    tree::restore_node(&w.services, &alice, p.id).await.unwrap();
+    assert_eq!(
+        w.count("SELECT count(*) FROM nodes WHERE trashed_at IS NOT NULL")
+            .await,
+        0
+    );
+}
+
+/// Only a trashed node can be marked purging.
+#[tokio::test]
+async fn a_live_node_cannot_be_marked_purging() {
+    let Some(w) = world().await else { return };
+    let alice = w.sign_in("alice").await;
+    let (_, root) = w.home(&alice).await;
+    let a = w.folder(&alice, root, "a").await;
+    let mut tx = w.services.uow.begin().await.unwrap();
+
+    let err = tx
+        .tree()
+        .mark_purging(alice.tenant, a.id)
+        .await
+        .unwrap_err();
+
+    assert_eq!(err.code(), ErrorCode::Internal);
+    assert!(!purging(&w, a.id).await);
+}
+
 /// A fresh database, dropped again when the test ends (pass or fail).
 struct TestDb {
     db: Database,
