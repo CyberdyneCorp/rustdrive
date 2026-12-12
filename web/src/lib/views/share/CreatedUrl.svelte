@@ -16,7 +16,7 @@
 		{label}
 		<input readonly value={url} onfocus={(event) => event.currentTarget.select()} />
 	</label>
-	<button type="button" onclick={onCopy}>Copy link</button>
+	<button type="button" class="button-primary" onclick={onCopy}>Copy link</button>
 	<button type="button" onclick={onDone}>Done</button>
 	<p class="hint" role="status">
 		{copied ? 'Copied.' : 'This link is shown only now. Copy it before you close this.'}
@@ -29,10 +29,10 @@
 		flex-wrap: wrap;
 		gap: 0.5rem;
 		align-items: flex-end;
-		border: 1px solid #1a73e8;
-		background: #e8f0fe;
-		border-radius: 4px;
-		padding: 0.5rem 0.75rem;
+		border: 1px solid var(--color-accent);
+		background: var(--color-accent-soft);
+		border-radius: var(--radius-md);
+		padding: var(--space-3) var(--space-4);
 		margin: 0.75rem 0;
 	}
 	label {

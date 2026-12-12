@@ -77,6 +77,16 @@
 	.body {
 		padding: var(--space-4) var(--space-6) var(--space-6);
 	}
+	.body :global(h3) {
+		margin: var(--space-6) 0 var(--space-3);
+		padding-top: var(--space-4);
+		font-size: var(--text-xs);
+		font-weight: 650;
+		letter-spacing: 0.06em;
+		text-transform: uppercase;
+		color: var(--color-text-muted);
+		border-top: 1px solid var(--color-border);
+	}
 	@keyframes enter {
 		from {
 			opacity: 0;

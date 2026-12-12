@@ -56,7 +56,7 @@
 			{#if vm.formError}
 				<p class="form-error" role="alert">{vm.formError}</p>
 			{/if}
-			<button type="submit" disabled={vm.errors.busy}>Create</button>
+			<button type="submit" class="create" disabled={vm.errors.busy}>Create</button>
 		</form>
 	{/if}
 </Dialog>
@@ -90,8 +90,12 @@
 		align-items: center;
 		flex-wrap: wrap;
 	}
+	.create {
+		align-self: flex-end;
+		min-width: 8rem;
+	}
 	.form-error {
-		color: #c62828;
+		color: var(--color-danger);
 		margin: 0;
 	}
 </style>

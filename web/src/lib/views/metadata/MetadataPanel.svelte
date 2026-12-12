@@ -116,9 +116,9 @@
 		margin-bottom: 1rem;
 	}
 	.conflict {
-		border: 1px solid #b26a00;
-		background: #fff8e1;
-		border-radius: 4px;
+		border: 1px solid var(--color-warning);
+		background: var(--color-warning-soft);
+		border-radius: var(--radius-md);
 		padding: 0.5rem 0.75rem;
 		margin: 0.75rem 0;
 	}
@@ -128,11 +128,11 @@
 	.read-only,
 	.hint,
 	.empty {
-		color: #555;
+		color: var(--color-text-muted);
 		font-size: 0.875rem;
 	}
 	.field-error {
-		color: #c62828;
+		color: var(--color-danger);
 		font-size: 0.85rem;
 		margin: 0;
 		flex-basis: 100%;

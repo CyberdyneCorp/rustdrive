@@ -43,7 +43,7 @@
 <style>
 	.preview {
 		margin-top: 1rem;
-		border-top: 1px solid #eee;
+		border-top: 1px solid var(--color-border);
 		padding-top: 0.75rem;
 	}
 	dl {
@@ -60,11 +60,11 @@
 	}
 	.notice,
 	.permanent {
-		border-left: 3px solid #e65100;
+		border-left: 3px solid var(--color-warning);
 		padding-left: 0.5rem;
 	}
 	.permanent {
-		border-color: #c62828;
+		border-color: var(--color-danger);
 		font-weight: 600;
 	}
 	label {

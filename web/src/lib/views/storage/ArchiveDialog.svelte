@@ -92,11 +92,11 @@
 		margin: 0;
 	}
 	.notice {
-		border-left: 3px solid #b26a00;
+		border-left: 3px solid var(--color-warning);
 		padding-left: 0.75rem;
 	}
 	.shortfall {
-		color: #c62828;
+		color: var(--color-danger);
 	}
 	.actions {
 		display: flex;

@@ -89,7 +89,7 @@
 
 <style>
 	.log {
-		border-top: 1px solid #ddd;
+		border-top: 1px solid var(--color-border);
 		margin-top: 1rem;
 		padding-top: 0.5rem;
 	}
@@ -114,7 +114,7 @@
 		flex-direction: column;
 	}
 	.empty {
-		color: #555;
+		color: var(--color-text-muted);
 	}
 	table {
 		width: 100%;
@@ -125,7 +125,7 @@
 	td {
 		text-align: left;
 		padding: 0.25rem 0.5rem;
-		border-bottom: 1px solid #eee;
+		border-bottom: 1px solid var(--color-border);
 		overflow-wrap: anywhere;
 	}
 </style>

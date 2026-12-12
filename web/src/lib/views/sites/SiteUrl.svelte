@@ -20,6 +20,6 @@
 		overflow-wrap: anywhere;
 	}
 	.pending {
-		color: #777;
+		color: var(--color-text-muted);
 	}
 </style>

@@ -78,16 +78,16 @@
 		flex-wrap: wrap;
 	}
 	.folder {
-		border: 1px solid #ccc;
-		border-radius: 4px;
+		border: 1px solid var(--color-border-strong);
+		border-radius: var(--radius-md);
 		padding: 0 0.25rem;
 	}
 	.hint {
-		color: #555;
+		color: var(--color-text-muted);
 		margin: 0;
 	}
 	.form-error {
-		color: #c62828;
+		color: var(--color-danger);
 		margin: 0;
 	}
 </style>

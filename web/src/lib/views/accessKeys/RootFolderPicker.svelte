@@ -35,11 +35,11 @@
 
 <style>
 	.picker {
-		border: 1px solid #bbb;
-		border-radius: 6px;
+		border: 1px solid var(--color-border-strong);
+		border-radius: var(--radius-md);
 		padding: 0.5rem 0.75rem;
 		margin: 0.5rem 0;
-		background: #fafafa;
+		background: var(--color-surface-muted);
 	}
 	.tree {
 		padding: 0;

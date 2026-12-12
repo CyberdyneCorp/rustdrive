@@ -6,10 +6,13 @@
 
 	/** A share link's page: the password prompt, the linked file, or the linked folder's contents. */
 	let { vm }: { vm: PublicLinkVM } = $props();
+	import EmptyState from '../ui/EmptyState.svelte';
+	import { fileIcon, fileType } from '../ui/fileType';
+	import Icon from '../ui/Icon.svelte';
 </script>
 
 {#snippet download(node: PublicNode)}
-	<button type="button" aria-label={`Download ${node.name}`} disabled={!vm.canDownload || vm.actions.busy} onclick={() => void vm.download(node)}
+	<button type="button" class="button-primary button-sm" aria-label={`Download ${node.name}`} disabled={!vm.canDownload || vm.actions.busy} onclick={() => void vm.download(node)}
 		>Download</button
 	>
 {/snippet}
@@ -18,7 +21,7 @@
 	<PublicPasswordPrompt rejected={vm.passwordRejected} busy={vm.errors.busy} onSubmit={(password) => void vm.submitPassword(password)} />
 {:else if vm.share}
 	{@const share = vm.share}
-	<section data-testid="share-link">
+	<section class="share card" data-testid="share-link">
 		<h1>Shared with you</h1>
 		<ErrorPanel presenter={vm.actions} />
 		{#if vm.path.length > 1}
@@ -45,15 +48,17 @@
 
 		{#if share.node.kind === 'folder'}
 			{#if vm.children.length === 0}
-				<p class="note">This folder is empty.</p>
+				<EmptyState icon="folder" title="This folder is empty." />
 			{:else}
 				<ul class="children">
 					{#each vm.children as child (child.id)}
 						<li>
 							{#if child.kind === 'folder'}
-								<button type="button" class="link" onclick={() => void vm.openFolder(child)}>📁 {child.name}</button>
+								<span class="type folder"><Icon name="folder" size={20} /></span>
+								<button type="button" class="link name" onclick={() => void vm.openFolder(child)}>{child.name}</button>
 							{:else}
-								<span class="name">📄 {child.name}</span>
+								<span class={['type', fileType(child)]}><Icon name={fileIcon(fileType(child))} size={20} /></span>
+								<span class="name">{child.name}</span>
 								<span class="note">{formatSize(child.size)}</span>
 								{@render download(child)}
 							{/if}
@@ -79,52 +84,98 @@
 {/if}
 
 <style>
+	.share {
+		padding: var(--space-6) var(--space-7);
+	}
+	h1 {
+		font-size: var(--text-sm);
+		font-weight: 600;
+		letter-spacing: 0.06em;
+		text-transform: uppercase;
+		color: var(--color-text-muted);
+		margin: 0 0 var(--space-2);
+	}
+	h2 {
+		margin: 0 0 var(--space-4);
+		font-size: var(--text-xl);
+		overflow-wrap: anywhere;
+	}
 	.path {
 		display: flex;
 		flex-wrap: wrap;
-		gap: 0.25rem;
+		gap: var(--space-1);
 		list-style: none;
 		padding: 0;
+		margin: 0 0 var(--space-2);
+		color: var(--color-text-muted);
 	}
 	.path li:not(:last-child)::after {
 		content: '/';
-		margin-left: 0.25rem;
+		margin-left: var(--space-1);
 	}
 	.link {
+		min-height: auto;
 		border: none;
 		background: none;
-		color: #1a73e8;
-		cursor: pointer;
+		box-shadow: none;
+		color: var(--color-accent);
 		padding: 0;
 		font: inherit;
+	}
+	.link:hover:not(:disabled) {
+		background: none;
+		text-decoration: underline;
 	}
 	.children {
 		list-style: none;
 		padding: 0;
+		margin: 0;
+		border: 1px solid var(--color-border);
+		border-radius: var(--radius-md);
 	}
 	.children li {
 		display: flex;
-		gap: 0.75rem;
+		gap: var(--space-3);
 		align-items: center;
-		padding: 0.25rem 0;
-		border-bottom: 1px solid #eee;
+		padding: var(--space-2) var(--space-4);
+		border-bottom: 1px solid var(--color-border);
+	}
+	.children li:last-child {
+		border-bottom: none;
+	}
+	.type {
+		display: inline-flex;
+		color: var(--color-file-other);
+	}
+	.type.folder {
+		color: var(--color-file-folder);
+	}
+	.type.document {
+		color: var(--color-file-document);
+	}
+	.type.pdf {
+		color: var(--color-file-pdf);
+	}
+	.type.image {
+		color: var(--color-file-image);
 	}
 	.name {
 		flex: 1;
+		font-weight: 550;
+		text-align: left;
+		justify-content: flex-start;
 		overflow-wrap: anywhere;
 	}
 	.note {
-		color: #555;
+		color: var(--color-text-muted);
 	}
 	.details {
 		display: grid;
 		grid-template-columns: max-content 1fr;
-		gap: 0.25rem 1rem;
+		gap: var(--space-2) var(--space-6);
+		margin: 0 0 var(--space-5);
 	}
 	.details dd {
 		margin: 0;
-	}
-	h2 {
-		overflow-wrap: anywhere;
 	}
 </style>

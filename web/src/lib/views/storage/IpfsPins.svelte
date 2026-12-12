@@ -59,9 +59,9 @@
 	}
 	.shredded,
 	.reason {
-		color: #c62828;
+		color: var(--color-danger);
 	}
 	.empty {
-		color: #666;
+		color: var(--color-text-muted);
 	}
 </style>

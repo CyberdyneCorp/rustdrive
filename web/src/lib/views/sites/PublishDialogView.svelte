@@ -82,8 +82,8 @@
 		display: flex;
 		flex-wrap: wrap;
 		gap: 0.25rem 1rem;
-		border: 1px solid #ddd;
-		border-radius: 4px;
+		border: 1px solid var(--color-border);
+		border-radius: var(--radius-md);
 	}
 	label {
 		display: flex;
@@ -98,10 +98,10 @@
 	.hint {
 		flex-basis: 100%;
 		margin: 0;
-		color: #555;
+		color: var(--color-text-muted);
 	}
 	.form-error {
-		color: #c62828;
+		color: var(--color-danger);
 		margin: 0;
 	}
 </style>

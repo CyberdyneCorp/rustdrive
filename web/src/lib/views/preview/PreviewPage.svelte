@@ -64,9 +64,9 @@
 	<PreviewView {vm} {driveId} {layer} {labels} />
 	{#if vm.file && !vm.notFound}
 		<aside class="notes">
-			<AnnotationList {layer} tool={toolFor(vm.content?.kind)} />
-			<CommentsPanel vm={comments} />
-			<FileMetadata {fileId} {driveId} />
+			<div class="card"><AnnotationList {layer} tool={toolFor(vm.content?.kind)} /></div>
+			<div class="card"><CommentsPanel vm={comments} /></div>
+			<div class="card"><FileMetadata {fileId} {driveId} /></div>
 			<StoragePanel {fileId} />
 		</aside>
 	{/if}
@@ -76,8 +76,21 @@
 	.preview-page {
 		display: grid;
 		grid-template-columns: minmax(0, 1fr) minmax(16rem, 22rem);
-		gap: 1.5rem;
+		gap: var(--space-6);
 		align-items: start;
+	}
+	.notes {
+		display: flex;
+		flex-direction: column;
+		gap: var(--space-4);
+		min-width: 0;
+	}
+	.notes .card {
+		padding: var(--space-3) var(--space-4);
+	}
+	.notes .card :global(h2) {
+		margin-top: var(--space-1);
+		font-size: var(--text-md);
 	}
 	@media (max-width: 60rem) {
 		.preview-page {

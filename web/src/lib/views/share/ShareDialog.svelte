@@ -51,9 +51,9 @@
 
 <style>
 	.conflict {
-		border: 1px solid #b26a00;
-		background: #fff8e1;
-		border-radius: 4px;
+		border: 1px solid var(--color-warning);
+		background: var(--color-warning-soft);
+		border-radius: var(--radius-md);
 		padding: 0.5rem 0.75rem;
 		margin: 0.75rem 0;
 	}
@@ -61,7 +61,7 @@
 		margin: 0 0 0.5rem;
 	}
 	.read-only {
-		color: #555;
+		color: var(--color-text-muted);
 		font-size: 0.875rem;
 	}
 </style>

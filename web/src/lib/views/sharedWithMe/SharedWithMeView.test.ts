@@ -21,7 +21,7 @@ describe('SharedWithMeView', () => {
 		expect(rows[0]).toHaveTextContent('Team');
 		expect(rows[0]).toHaveTextContent('grace');
 		expect(rows[0]).toHaveTextContent('Editor');
-		expect(screen.getByRole('link', { name: '📁 Team' })).toHaveAttribute('href', expect.stringContaining('/folders/'));
+		expect(screen.getByRole('link', { name: 'Team' })).toHaveAttribute('href', expect.stringContaining('/folders/'));
 
 		sharing.share(files.addFile(drive.rootId, 'plan.txt'));
 		vm.onChanges({ changes: [{ kind: 'permission.added', at: 'now', fields: {} }], resync: false });

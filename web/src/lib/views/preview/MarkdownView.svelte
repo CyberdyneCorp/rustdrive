@@ -12,12 +12,22 @@
 
 <style>
 	.markdown {
-		max-width: 50rem;
+		padding: var(--space-5) var(--space-7);
 		overflow-wrap: anywhere;
+		line-height: 1.65;
+		font-size: var(--text-lg);
+		background: var(--color-surface);
+		border: 1px solid var(--color-border);
+		border-radius: var(--radius-lg);
+		box-shadow: var(--shadow-sm);
 	}
 	.markdown :global(pre) {
 		overflow-x: auto;
-		background: #f6f8fa;
-		padding: 0.5rem;
+	}
+	.markdown :global(blockquote) {
+		margin: 0;
+		padding-left: var(--space-4);
+		border-left: 3px solid var(--color-border-strong);
+		color: var(--color-text-muted);
 	}
 </style>

@@ -97,23 +97,23 @@
 	.box {
 		position: absolute;
 		padding: 0;
-		background: rgb(255 210 77 / 20%);
-		border: 2px solid #e0a800;
+		background: color-mix(in srgb, var(--color-highlight-strong) 25%, transparent);
+		border: 2px solid var(--color-highlight-strong);
 		cursor: pointer;
 	}
 	.box.older {
 		border-style: dashed;
-		border-color: #888;
-		background: rgb(128 128 128 / 15%);
+		border-color: var(--color-text-muted);
+		background: var(--color-highlight-muted);
 	}
 	.box.selected {
-		border-color: #c25e00;
-		background: rgb(255 160 0 / 30%);
+		border-color: var(--color-warning);
+		background: color-mix(in srgb, var(--color-warning) 30%, transparent);
 	}
 	.drafting {
 		position: absolute;
-		border: 2px dashed #0b66d6;
-		background: rgb(11 102 214 / 10%);
+		border: 2px dashed var(--color-accent);
+		background: color-mix(in srgb, var(--color-accent) 12%, transparent);
 		pointer-events: none;
 	}
 </style>

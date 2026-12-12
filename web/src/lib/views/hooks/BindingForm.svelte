@@ -98,8 +98,8 @@
 		display: flex;
 		flex-direction: column;
 		gap: 0.5rem;
-		border: 1px solid #ddd;
-		border-radius: 4px;
+		border: 1px solid var(--color-border);
+		border-radius: var(--radius-md);
 		padding: 0.5rem 0.75rem;
 		margin: 0.5rem 0;
 		max-width: 36rem;
@@ -121,7 +121,7 @@
 		flex-wrap: wrap;
 	}
 	.form-error {
-		color: #c62828;
+		color: var(--color-danger);
 		margin: 0;
 	}
 </style>
