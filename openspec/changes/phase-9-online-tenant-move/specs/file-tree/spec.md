@@ -3,7 +3,7 @@
 ### Requirement: Trash, restore and permanent delete
 Trashing a node SHALL hide it and its subtree from listings and record who trashed it and when. Restoring SHALL return it to its original parent, or to the drive root when that parent was deleted or is itself in the trash, renaming on name conflict. Permanent delete and emptying the trash SHALL require manage access (owner of a personal drive, organizer of a shared drive). Trashed nodes SHALL be purged permanently after a configurable retention period (default 30 days).
 
-A permanent delete, emptying the trash and the retention purge SHALL delete at most a bounded number of nodes per transaction (500), one trashed item at a time, deepest nodes first, so that after every committed part no node is left without its parent and every blob's reference count matches the versions that use it. Each committed part SHALL be audited with its own `file.deleted` naming the deleted item and the nodes the part removed, marked partial until the part that deletes the item itself. An item whose deletion did not finish in one part SHALL stay in the trash until its last part, SHALL NOT be restorable, and SHALL be finished by the retention purge whatever its age if the deletion stops between two parts.
+A permanent delete, emptying the trash and the retention purge SHALL delete at most a bounded number of nodes per transaction (500), one trashed item at a time, nodes without a child first, so that after every committed part no node is left without its parent and every blob's reference count matches the versions that use it. Each committed part SHALL be audited with its own `file.deleted` naming the deleted item and the nodes the part removed, marked partial until the part that deletes the item itself. An item whose deletion did not finish in one part SHALL stay in the trash until its last part, SHALL NOT be restorable, and SHALL be finished by the retention purge whatever its age if the deletion stops between two parts. A trashed item holding such a node, trashed with it and deleted on its own, SHALL NOT be restorable until that node's deletion has finished.
 
 #### Scenario: Trash and restore
 - **WHEN** a user trashes a folder and later restores it
@@ -50,3 +50,8 @@ A permanent delete, emptying the trash and the retention purge SHALL delete at m
 - **WHEN** a deletion stops between two parts of a folder and a user then restores that folder
 - **THEN** the system SHALL respond 409 with code `conflict` and restore nothing
 - **AND** the folder SHALL stay in the trash until the retention purge's next run deletes the rest of it
+
+#### Scenario: A folder cannot be restored while a node trashed with it is partly deleted (denied)
+- **WHEN** a user trashes a folder, permanently deletes a large subfolder of it, the deletion stops between two parts, and the user then restores the folder
+- **THEN** the system SHALL respond 409 with code `conflict` and restore nothing
+- **AND** once the retention purge's next run has deleted the rest of the subfolder, restoring the folder SHALL succeed without the subfolder
