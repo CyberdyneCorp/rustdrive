@@ -41,16 +41,6 @@ impl<'a> Progress<'a> {
         }
     }
 
-    /// A bar that draws nothing.
-    pub fn hidden() -> Self {
-        Self {
-            out: None,
-            total: 0,
-            started: Instant::now(),
-            last_draw: None,
-        }
-    }
-
     /// The transfer's size in bytes.
     pub fn set_length(&mut self, total: u64) {
         self.total = total;
@@ -143,8 +133,6 @@ mod tests {
             progress.set_position(5);
         }
         assert_eq!(err, b"");
-        let mut hidden = Progress::hidden();
-        hidden.set_position(1);
     }
 
     #[test]
