@@ -294,6 +294,92 @@ async fn shards_list_state_intake_weight_tenants_and_readiness() {
     assert_eq!(list.shards[1].tenants, 0);
 }
 
+/// A shard probe that succeeds, fails with a message, or never answers.
+#[derive(Debug)]
+enum Probe {
+    Ok,
+    Fails,
+    Hangs,
+}
+
+#[async_trait::async_trait]
+impl crate::ports::health::HealthProbe for Probe {
+    fn name(&self) -> &'static str {
+        "shard"
+    }
+
+    async fn check(&self) -> Result<(), crate::ports::health::ProbeError> {
+        match self {
+            Probe::Ok => Ok(()),
+            Probe::Fails => Err(crate::ports::health::ProbeError(format!(
+                "connection to db-{MARKER}:5432 as user secret-user refused"
+            ))),
+            Probe::Hangs => std::future::pending().await,
+        }
+    }
+}
+
+/// s0 answers its probe, s1's probe fails, s2's hangs past `probe_timeout`, and s3 is served
+/// without a probe.
+fn probed_world() -> World {
+    let mut world = World::new();
+    for id in ["s2", "s3"] {
+        world.directory.add_shard(Shard::open(shard(id)));
+    }
+    let probes = [
+        Some(Probe::Ok),
+        Some(Probe::Fails),
+        Some(Probe::Hangs),
+        None,
+    ];
+    world.services.shards = ["s0", "s1", "s2", "s3"]
+        .into_iter()
+        .zip(probes)
+        .map(|(id, probe)| OperatorShard {
+            id: shard(id),
+            reports: Arc::new(FakeShardReports::default()),
+            probe: probe.map(|p| Arc::new(p) as Arc<dyn crate::ports::health::HealthProbe>),
+        })
+        .collect();
+    world
+}
+
+#[tokio::test(start_paused = true)]
+async fn an_unready_shard_is_listed_not_ready_with_a_reason_code() {
+    let world = probed_world();
+    let list = shards(&world.services, &op()).await.unwrap();
+    let readiness: Vec<(&str, Option<bool>, Option<&str>)> = list
+        .shards
+        .iter()
+        .map(|r| (r.id.as_str(), r.ready, r.reason.as_deref()))
+        .collect();
+    assert_eq!(
+        readiness,
+        [
+            ("s0", Some(true), None),
+            ("s1", Some(false), Some("probe_failed")),
+            ("s2", Some(false), Some("probe_timeout")),
+            ("s3", None, None),
+        ]
+    );
+    let shown = format!("{list:?}");
+    assert!(
+        !shown.contains("secret-user") && !shown.contains(MARKER),
+        "the probe's message stays in the logs: {shown}"
+    );
+}
+
+#[tokio::test(start_paused = true)]
+async fn the_overview_counts_ready_and_unready_shards() {
+    let world = probed_world();
+    let answer = overview(&world.services, &op()).await.unwrap();
+    assert_eq!(
+        (answer.shards.ready, answer.shards.unready),
+        (1, 2),
+        "an unprobed shard is neither"
+    );
+}
+
 #[tokio::test]
 async fn a_catalog_that_does_not_answer_is_503_with_retry_after() {
     let world = World::new();
