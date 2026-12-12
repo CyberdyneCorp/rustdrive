@@ -161,7 +161,19 @@ fn cmd(cmd: Cmd) -> RootCmd {
 impl State {
     /// Loads the first page (or the next one), unless a load is in flight.
     fn load(&mut self, more: bool) -> Vec<RootCmd> {
-        let Some(request) = self.load.begin() else {
+        let request = self.load.begin();
+        self.query(request, more)
+    }
+
+    /// A new filter: the first page again, once the request in flight (if any) answers.
+    fn refilter(&mut self) -> Vec<RootCmd> {
+        self.list.cursor = 0;
+        let request = self.load.restart();
+        self.query(request, false)
+    }
+
+    fn query(&self, request: Option<u64>, more: bool) -> Vec<RootCmd> {
+        let Some(request) = request else {
             return Vec::new();
         };
         let query = JobQuery {
@@ -173,13 +185,6 @@ impl State {
             query,
             more,
         })]
-    }
-
-    /// A new filter: the first page again.
-    fn refilter(&mut self) -> Vec<RootCmd> {
-        self.list.cursor = 0;
-        self.load.loading = false;
-        self.load(false)
     }
 
     fn requeue(&self, shared: &mut Shared) -> Vec<RootCmd> {
@@ -245,16 +250,15 @@ impl State {
 
     fn loaded(&mut self, more: bool, result: RemoteResult<Page<Job>>) -> Vec<RootCmd> {
         let mut cmds = match result {
-            Ok(page) if more => {
-                self.list.append(page.rows, page.next);
-                self.load.succeeded();
-                self.poll.succeeded();
-                Vec::new()
-            }
             Ok(page) => {
-                self.list.replace(page.rows, page.next);
+                if more {
+                    self.list.append(page.rows, page.next);
+                } else {
+                    self.list.replace(page.rows, page.next);
+                }
                 self.load.succeeded();
                 self.poll.succeeded();
+                self.poll.pages(more);
                 Vec::new()
             }
             Err(error) => {
@@ -263,11 +267,7 @@ impl State {
                 failure(Screen::Jobs, error)
             }
         };
-        cmds.extend(wait(
-            Screen::Jobs,
-            self.poll.generation,
-            self.poll.wait(INTERVAL),
-        ));
+        cmds.extend(wait(Screen::Jobs, &mut self.poll, INTERVAL));
         cmds
     }
 
@@ -326,7 +326,12 @@ pub fn update(state: &mut State, shared: &mut Shared, msg: Msg) -> Vec<RootCmd> 
             request,
             more,
             result,
-        } if state.load.accept(request) => state.loaded(more, result),
+        } if state.load.accept(request) => {
+            if state.load.superseded() {
+                return state.load(false);
+            }
+            state.loaded(more, result)
+        }
         Msg::Loaded { .. } => Vec::new(),
         Msg::Requeued { job, result } => state.requeued(shared, job, result),
     }
@@ -348,7 +353,8 @@ impl Panel for State {
         match action {
             Action::Reload => {
                 self.poll.restart();
-                let mut cmds = self.load(false);
+                let request = self.load.restart();
+                let mut cmds = self.query(request, false);
                 cmds.push(RootCmd::Login(crate::screens::login::Cmd::Identify));
                 cmds
             }
@@ -421,6 +427,8 @@ impl Panel for State {
         let kind = self.filter.kind.as_deref().unwrap_or("any");
         let refresh = if self.poll.stopped {
             "refresh stopped (press r to retry)".to_owned()
+        } else if self.poll.paused {
+            "refresh paused: older pages loaded (r refreshes)".to_owned()
         } else {
             format!("refreshes every {} s", INTERVAL.as_secs())
         };

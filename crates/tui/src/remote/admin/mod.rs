@@ -10,6 +10,7 @@
 //!
 //! Nothing here writes admin data to disk, except an audit export to the file the user named.
 
+mod export;
 pub mod fake;
 mod http;
 pub mod types;
@@ -41,7 +42,9 @@ pub trait AdminRemote: Send + Sync {
     }
 
     // Keys (`drive.admin.keys`).
-    async fn key_status(&self) -> RemoteResult<KeyStatus> {
+    /// The key status; `tenant` is the tenant ID when the caller already knows it (from an
+    /// earlier status), so it is not asked again.
+    async fn key_status(&self, _tenant: Option<Uuid>) -> RemoteResult<KeyStatus> {
         unsupported("key_status")
     }
     async fn rotate_keys(&self) -> RemoteResult<Rotation> {
@@ -61,7 +64,11 @@ pub trait AdminRemote: Send + Sync {
     async fn delete_group(&self, _group: Uuid) -> RemoteResult<()> {
         unsupported("delete_group")
     }
-    async fn list_members(&self, _group: Uuid) -> RemoteResult<Vec<Member>> {
+    async fn list_members(
+        &self,
+        _group: Uuid,
+        _page: Option<String>,
+    ) -> RemoteResult<Page<Member>> {
         unsupported("list_members")
     }
     async fn add_member(&self, _group: Uuid, _subject: String) -> RemoteResult<Member> {
@@ -125,7 +132,8 @@ pub trait AdminRemote: Send + Sync {
     async fn list_hooks(&self, _page: Option<String>) -> RemoteResult<Page<HookComponent>> {
         unsupported("list_hooks")
     }
-    async fn hook_runs(&self, _id: Uuid) -> RemoteResult<Vec<HookRun>> {
+    /// The component's newest runs; `next` says there are older ones.
+    async fn hook_runs(&self, _id: Uuid) -> RemoteResult<Page<HookRun>> {
         unsupported("hook_runs")
     }
     async fn test_hook(&self, _id: Uuid, _sample: HookSample) -> RemoteResult<HookTest> {
@@ -135,7 +143,7 @@ pub trait AdminRemote: Send + Sync {
     async fn upload_hook(&self, _name: String, _path: &Path) -> RemoteResult<HookComponent> {
         unsupported("upload_hook")
     }
-    async fn list_bindings(&self) -> RemoteResult<Vec<HookBinding>> {
+    async fn list_bindings(&self, _page: Option<String>) -> RemoteResult<Page<HookBinding>> {
         unsupported("list_bindings")
     }
     async fn change_binding(&self, _id: Uuid, _change: BindingChange) -> RemoteResult<HookBinding> {
@@ -188,18 +196,9 @@ pub trait AdminRemote: Send + Sync {
 
 /// Writes `bytes` to a new file at `path`, refusing to replace one that exists.
 pub(crate) fn write_new(path: &Path, bytes: &[u8]) -> RemoteResult<()> {
-    use std::io::Write;
-    let mut file = create_new(path)?;
-    file.write_all(bytes).map_err(|error| local(path, &error))
-}
-
-/// Creates the file an export goes to; an existing file is an error, never overwritten.
-pub(crate) fn create_new(path: &Path) -> RemoteResult<std::fs::File> {
-    std::fs::OpenOptions::new()
-        .write(true)
-        .create_new(true)
-        .open(path)
-        .map_err(|error| local(path, &error))
+    let mut file = export::NewFile::create(path)?;
+    file.write(bytes)?;
+    file.finish()
 }
 
 /// A local file error, naming the file.

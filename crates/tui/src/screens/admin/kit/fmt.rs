@@ -15,6 +15,12 @@ pub fn stamp(at: OffsetDateTime) -> String {
         .unwrap_or_default()
 }
 
+/// `01-01`: the day alone, for the narrow tables of split screens.
+pub fn day(at: OffsetDateTime) -> String {
+    at.format(format_description!("[month]-[day]"))
+        .unwrap_or_default()
+}
+
 /// [`when`], or `—` when there is no time.
 pub fn maybe(at: Option<OffsetDateTime>) -> String {
     at.map_or_else(|| "—".to_owned(), when)

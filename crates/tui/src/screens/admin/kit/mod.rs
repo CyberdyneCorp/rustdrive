@@ -39,6 +39,8 @@ pub struct Shared {
     pub flash: Option<Flash>,
     /// The last typed confirmation's timer chain.
     pub timers: u64,
+    /// A manual refresh ran less than [`super::COOLDOWN`] ago: `r` waits (K7).
+    pub cooling: bool,
 }
 
 impl Shared {

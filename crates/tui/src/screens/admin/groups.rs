@@ -7,7 +7,7 @@ use termite::Node;
 use uuid::Uuid;
 
 use super::kit::dialog::{Dialog, Field, Intent, Line};
-use super::kit::fmt::stamp;
+use super::kit::fmt::{self, stamp};
 use super::kit::list::{Cell, Column, List, Moved, Row, column};
 use super::kit::load::Load;
 use super::kit::style::{Lines, Tone, span};
@@ -45,15 +45,16 @@ pub const BINDINGS: &[Binding] = &[
     ),
 ];
 
+/// Both tables fit half of an 80-column terminal (the panes are side by side).
 const GROUP_COLUMNS: &[Column] = &[
-    column("Group", 16),
-    column("Members", 8),
-    column("Created by", 11),
-    column("Created", 11),
+    column("Group", 13),
+    column("Members", 7),
+    column("By", 9),
+    column("Created", 7),
 ];
 const MEMBER_COLUMNS: &[Column] = &[
     column("Member", 16),
-    column("Added by", 10),
+    column("Added by", 9),
     column("Added", 11),
 ];
 
@@ -63,7 +64,7 @@ impl Row for Group {
             Cell::toned(&self.name, Tone::Strong),
             Cell::number(self.members.to_string(), self.members),
             Cell::muted(&self.created_by),
-            Cell::muted(stamp(self.created_at)),
+            Cell::muted(fmt::day(self.created_at)),
         ]
     }
 
@@ -127,7 +128,8 @@ pub enum Msg {
     Members {
         request: u64,
         group: Uuid,
-        result: RemoteResult<Vec<Member>>,
+        more: bool,
+        result: RemoteResult<Page<Member>>,
     },
     Created(RemoteResult<Group>),
     Deleted {
@@ -147,12 +149,25 @@ pub enum Msg {
 
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub enum Cmd {
-    Load { request: u64, page: Option<String> },
-    Members { request: u64, group: Uuid },
+    Load {
+        request: u64,
+        page: Option<String>,
+    },
+    Members {
+        request: u64,
+        group: Uuid,
+        page: Option<String>,
+    },
     Create(String),
     Delete(Uuid),
-    Add { group: Uuid, subject: String },
-    Remove { group: Uuid, subject: String },
+    Add {
+        group: Uuid,
+        subject: String,
+    },
+    Remove {
+        group: Uuid,
+        subject: String,
+    },
 }
 
 fn cmd(cmd: Cmd) -> RootCmd {
@@ -184,12 +199,28 @@ impl State {
         }
         self.members.replace(Vec::new(), None);
         self.showing = Some(group);
-        // A newer request supersedes one in flight for another group: its reply is dropped.
-        self.members_load.loading = false;
+        self.load_members(false)
+    }
+
+    /// The shown group's members (the first page, or the next). A request in flight for
+    /// another group is not doubled: its reply is dropped and this one sent then.
+    fn load_members(&mut self, more: bool) -> Vec<RootCmd> {
+        let Some(group) = self.showing else {
+            return Vec::new();
+        };
         let Some(request) = self.members_load.begin() else {
             return Vec::new();
         };
-        vec![cmd(Cmd::Members { request, group })]
+        let page = if more {
+            self.members.next.clone()
+        } else {
+            None
+        };
+        vec![cmd(Cmd::Members {
+            request,
+            group,
+            page,
+        })]
     }
 
     fn add(&self, shared: &mut Shared) -> Vec<RootCmd> {
@@ -270,10 +301,10 @@ impl State {
                 Moved::Moved => self.follow(),
                 Moved::Ignored => Vec::new(),
             },
-            Pane::Members => {
-                self.members.on_action(action);
-                Vec::new()
-            }
+            Pane::Members => match self.members.on_action(action) {
+                Moved::LoadMore => self.load_members(true),
+                Moved::Moved | Moved::Ignored => Vec::new(),
+            },
         }
     }
 
@@ -296,13 +327,24 @@ impl State {
         }
     }
 
-    fn members_loaded(&mut self, group: Uuid, result: RemoteResult<Vec<Member>>) -> Vec<RootCmd> {
+    fn members_loaded(
+        &mut self,
+        group: Uuid,
+        more: bool,
+        result: RemoteResult<Page<Member>>,
+    ) -> Vec<RootCmd> {
         if self.showing != Some(group) {
-            return Vec::new();
+            // Another group was selected meanwhile.
+            return self.load_members(false);
         }
         match result {
-            Ok(members) => {
-                self.members.replace(members, None);
+            Ok(page) if more => {
+                self.members.append(page.rows, page.next);
+                self.members_load.succeeded();
+                Vec::new()
+            }
+            Ok(page) => {
+                self.members.replace(page.rows, page.next);
                 self.members_load.succeeded();
                 Vec::new()
             }
@@ -435,8 +477,9 @@ pub fn update(state: &mut State, shared: &mut Shared, msg: Msg) -> Vec<RootCmd> 
         Msg::Members {
             request,
             group,
+            more,
             result,
-        } if state.members_load.accept(request) => state.members_loaded(group, result),
+        } if state.members_load.accept(request) => state.members_loaded(group, more, result),
         Msg::Loaded { .. } | Msg::Members { .. } => Vec::new(),
         Msg::Created(result) => state.created(shared, result),
         Msg::Deleted { group, result } => state.deleted(shared, group, &result),
@@ -578,10 +621,15 @@ pub async fn run(cmd: Cmd, remote: &dyn Remote) -> Msg {
                 result: remote.list_groups(page).await,
             }
         }
-        Cmd::Members { request, group } => Msg::Members {
+        Cmd::Members {
             request,
             group,
-            result: remote.list_members(group).await,
+            page,
+        } => Msg::Members {
+            request,
+            group,
+            more: page.is_some(),
+            result: remote.list_members(group, page).await,
         },
         Cmd::Create(name) => Msg::Created(remote.create_group(name).await),
         Cmd::Delete(group) => Msg::Deleted {

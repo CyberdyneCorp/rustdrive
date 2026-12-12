@@ -47,6 +47,9 @@ use crate::remote::Remote;
 /// Node keys of the admin screens start here; each screen owns [`AREA_SCREEN_KEYS`] of them.
 const KEYS: u64 = 1_000_000;
 
+/// A manual refresh (`r`) runs at most this often (K7).
+pub const COOLDOWN: Duration = Duration::from_secs(1);
+
 /// Every admin screen: sub-tabs, and the modals they open.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
 pub enum Screen {
@@ -141,7 +144,14 @@ impl Screen {
     }
 }
 
-/// Permissions and roles the admin screens need (the server enforces them all).
+/// Permissions, roles and scopes the admin screens need (the server enforces them all).
+///
+/// The server also requires the `rustdrive:admin` token scope on every route behind the
+/// permission and role needs below. That scope is not declared here yet: this branch's
+/// [`Need`] has no way to require a permission *and* a scope, and a missing admin scope must
+/// show the screen disabled with how to sign in again, not hide it (K8). Both come with the
+/// capabilities of B.3 (`Need::All` and `Offer::Disabled`); then each of these constants
+/// becomes `Need::All(&[<need>, Need::Scope(ADMIN_SCOPE)])`, here and nowhere else.
 pub mod needs {
     use crate::caps::Need;
 
@@ -155,7 +165,9 @@ pub mod needs {
     /// Egress, credits, remote pinning, bucket aliases and anchoring check the tenant admin
     /// role, not a permission (K8).
     pub const ADMIN_ROLE: Need = Need::Role("admin");
-    /// Access keys: any caller who can write; guests cannot.
+    /// Listing access keys: any caller who can read (the server checks `rustdrive:read`).
+    pub const READ: Need = Need::Scope("rustdrive:read");
+    /// Creating and revoking access keys: `rustdrive:write` (the server also refuses guests).
     pub const WRITE: Need = Need::Scope("rustdrive:write");
 }
 
@@ -171,7 +183,7 @@ pub const TABS: &[SubTab] = &[
     SubTab::needing("Credits", Screen::Credits.id(), needs::ADMIN_ROLE),
     SubTab::needing("IPFS", Screen::Ipfs.id(), needs::ADMIN_ROLE),
     SubTab::needing("Buckets", Screen::Buckets.id(), needs::ADMIN_ROLE),
-    SubTab::needing("Access keys", Screen::AccessKeys.id(), needs::WRITE),
+    SubTab::needing("Access keys", Screen::AccessKeys.id(), needs::READ),
     SubTab::needing("Sites", Screen::Sites.id(), needs::SITES),
 ];
 
@@ -456,6 +468,8 @@ pub enum Msg {
     Buckets(buckets::Msg),
     AccessKeys(access_keys::Msg),
     Sites(sites::Msg),
+    /// [`COOLDOWN`] passed since the last manual refresh.
+    Cooled,
 }
 
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -482,6 +496,8 @@ pub enum Cmd {
     Expire {
         generation: u64,
     },
+    /// Sleep [`COOLDOWN`], then allow the next manual refresh.
+    Cooldown,
 }
 
 impl Cmd {
@@ -501,15 +517,16 @@ impl Cmd {
             Self::AccessKeys(_) => Screen::AccessKeys,
             Self::Sites(_) => Screen::Sites,
             Self::Wait { screen, .. } => *screen,
-            Self::Expire { .. } => Screen::Form,
+            Self::Expire { .. } | Self::Cooldown => Screen::Form,
         })
     }
 }
 
-/// A polling timer for `screen`, when `wait` says there is a next refresh.
-pub(crate) fn wait(screen: Screen, generation: u64, after: Option<Duration>) -> Vec<RootCmd> {
-    after
-        .map(|after| {
+/// The next polling timer of `screen`'s chain after an answer, unless one is pending, the
+/// polling stopped or it is paused (see [`kit::poll::Poll::arm`]).
+pub(crate) fn wait(screen: Screen, poll: &mut kit::poll::Poll, interval: Duration) -> Vec<RootCmd> {
+    poll.arm(interval)
+        .map(|(generation, after)| {
             RootCmd::Admin(Cmd::Wait {
                 screen,
                 generation,
@@ -535,6 +552,10 @@ pub fn update(state: &mut State, msg: Msg) -> Vec<RootCmd> {
         Msg::Buckets(msg) => buckets::update(&mut state.buckets, shared, msg),
         Msg::AccessKeys(msg) => access_keys::update(&mut state.access_keys, shared, msg),
         Msg::Sites(msg) => sites::update(&mut state.sites, shared, msg),
+        Msg::Cooled => {
+            shared.cooling = false;
+            Vec::new()
+        }
     }
 }
 
@@ -548,6 +569,7 @@ pub fn deliver(state: &mut State, screen: Screen, delivery: Delivery) -> Vec<Roo
             Vec::new()
         }
         Delivery::Action(action) if screen.is_modal() => on_dialog(state, action),
+        Delivery::Action(RootAction::Admin(Action::Reload)) => reload(state, screen),
         Delivery::Action(RootAction::Admin(Action::Poll(target, generation))) => {
             match state.panel(screen) {
                 Some(panel) if target == screen => panel.poll(generation),
@@ -558,6 +580,22 @@ pub fn deliver(state: &mut State, screen: Screen, delivery: Delivery) -> Vec<Roo
             panel.on_action(shared, action)
         }),
     }
+}
+
+/// `r` on `screen`: a manual refresh, at most once per [`COOLDOWN`]; a press during the
+/// cooldown does nothing.
+fn reload(state: &mut State, screen: Screen) -> Vec<RootCmd> {
+    if state.shared.cooling {
+        return Vec::new();
+    }
+    let mut cmds = with_panel(state, screen, |panel, shared| {
+        panel.on_action(shared, RootAction::Admin(Action::Reload))
+    });
+    if !cmds.is_empty() {
+        state.shared.cooling = true;
+        cmds.push(RootCmd::Admin(Cmd::Cooldown));
+    }
+    cmds
 }
 
 /// Runs `step` on `screen`'s panel with the shared state beside it.
@@ -591,7 +629,7 @@ fn on_dialog(state: &mut State, action: RootAction) -> Vec<RootCmd> {
             state
                 .shared
                 .flash(owner, Tone::Ok, "Copied to the clipboard.");
-            vec![RootCmd::Copy(secret)]
+            vec![RootCmd::Copy(secret.expose().to_owned())]
         }
         Outcome::Close => {
             let mut cmds = state.shared.close();
@@ -614,8 +652,9 @@ fn resume(state: &mut State, owner: Screen) -> Vec<RootCmd> {
 }
 
 /// A tick of the typed confirmation timer `generation`: after [`IDLE_TICKS`] ticks without
-/// input the confirmation closes and sends nothing. The chain ends with its dialog, or once the
-/// request is sent.
+/// input the confirmation closes and sends nothing. The chain ends with its dialog. While the
+/// request is in flight the ticks are not counted, but the chain goes on: a refused request
+/// leaves the confirmation open, and it must still close by itself.
 fn expire(state: &mut State, generation: u64) -> Vec<RootCmd> {
     let busy = state.shared.dialog.as_ref().is_some_and(|d| d.busy);
     let current = state.shared.dialog.as_mut().and_then(Dialog::form_mut);
@@ -623,7 +662,8 @@ fn expire(state: &mut State, generation: u64) -> Vec<RootCmd> {
         return Vec::new();
     };
     if busy {
-        return Vec::new();
+        form.idle = 0;
+        return vec![RootCmd::Admin(Cmd::Expire { generation })];
     }
     form.idle += 1;
     if form.idle < IDLE_TICKS {
@@ -656,7 +696,31 @@ pub fn shown(state: &mut State, screen: Screen) -> Vec<RootCmd> {
 }
 
 pub async fn run(cmd: Cmd, remote: &dyn Remote) -> RootMsg {
-    let msg = match cmd {
+    if let Some((after, then)) = timer(&cmd) {
+        tokio::time::sleep(after).await;
+        return then;
+    }
+    RootMsg::Admin(run_screen(cmd, remote).await)
+}
+
+/// A timer command: how long it sleeps and what it posts then. A polling or confirmation timer
+/// posts an action, which the root hands to the visible screen only.
+fn timer(cmd: &Cmd) -> Option<(Duration, RootMsg)> {
+    let action = |action| RootMsg::Action(RootAction::Admin(action));
+    match *cmd {
+        Cmd::Wait {
+            screen,
+            generation,
+            after,
+        } => Some((after, action(Action::Poll(screen, generation)))),
+        Cmd::Expire { generation } => Some((TICK, action(Action::Expire(generation)))),
+        Cmd::Cooldown => Some((COOLDOWN, RootMsg::Admin(Msg::Cooled))),
+        _ => None,
+    }
+}
+
+async fn run_screen(cmd: Cmd, remote: &dyn Remote) -> Msg {
+    match cmd {
         Cmd::Jobs(cmd) => Msg::Jobs(jobs::run(cmd, remote).await),
         Cmd::Keys(cmd) => Msg::Keys(keys::run(cmd, remote).await),
         Cmd::Groups(cmd) => Msg::Groups(groups::run(cmd, remote).await),
@@ -669,20 +733,10 @@ pub async fn run(cmd: Cmd, remote: &dyn Remote) -> RootMsg {
         Cmd::Buckets(cmd) => Msg::Buckets(buckets::run(cmd, remote).await),
         Cmd::AccessKeys(cmd) => Msg::AccessKeys(access_keys::run(cmd, remote).await),
         Cmd::Sites(cmd) => Msg::Sites(sites::run(cmd, remote).await),
-        Cmd::Wait {
-            screen,
-            generation,
-            after,
-        } => {
-            tokio::time::sleep(after).await;
-            return RootMsg::Action(RootAction::Admin(Action::Poll(screen, generation)));
-        }
-        Cmd::Expire { generation } => {
-            tokio::time::sleep(TICK).await;
-            return RootMsg::Action(RootAction::Admin(Action::Expire(generation)));
-        }
-    };
-    RootMsg::Admin(msg)
+        // Timers never get here ([`run`] sleeps through them); this answer would only end a
+        // manual-refresh cooldown early.
+        Cmd::Wait { .. } | Cmd::Expire { .. } | Cmd::Cooldown => Msg::Cooled,
+    }
 }
 
 pub fn view(state: &State, screen: Screen) -> Node {

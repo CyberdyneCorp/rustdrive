@@ -287,7 +287,7 @@ impl AdminRemote for FakeRemote {
         Ok(job.clone())
     }
 
-    async fn key_status(&self) -> RemoteResult<KeyStatus> {
+    async fn key_status(&self, _tenant: Option<Uuid>) -> RemoteResult<KeyStatus> {
         let inner = self.admin(AdminCall::KeyStatus)?;
         Ok(inner.admin.keys.clone().unwrap_or_else(data::keys))
     }
@@ -362,13 +362,14 @@ impl AdminRemote for FakeRemote {
         Ok(())
     }
 
-    async fn list_members(&self, group: Uuid) -> RemoteResult<Vec<Member>> {
+    async fn list_members(&self, group: Uuid, page: Option<String>) -> RemoteResult<Page<Member>> {
         let inner = self.admin(AdminCall::ListMembers(group))?;
         if !inner.admin.groups.iter().any(|g| g.id == group) {
             return Err(RemoteError::NotFound);
         }
         let members = inner.admin.members.iter().filter(|(g, _)| *g == group);
-        Ok(members.map(|(_, m)| m.clone()).collect())
+        let members: Vec<Member> = members.map(|(_, m)| m.clone()).collect();
+        Ok(page_of(&members, page.as_deref()))
     }
 
     async fn add_member(&self, group: Uuid, subject: String) -> RemoteResult<Member> {
@@ -572,10 +573,11 @@ impl AdminRemote for FakeRemote {
         Ok(page_of(&inner.admin.hooks, page.as_deref()))
     }
 
-    async fn hook_runs(&self, id: Uuid) -> RemoteResult<Vec<HookRun>> {
+    async fn hook_runs(&self, id: Uuid) -> RemoteResult<Page<HookRun>> {
         let inner = self.admin(AdminCall::HookRuns(id))?;
         let runs = inner.admin.runs.iter().filter(|(h, _)| *h == id);
-        Ok(runs.map(|(_, r)| r.clone()).collect())
+        let runs: Vec<HookRun> = runs.map(|(_, r)| r.clone()).collect();
+        Ok(page_of(&runs, None))
     }
 
     async fn test_hook(&self, id: Uuid, sample: HookSample) -> RemoteResult<HookTest> {
@@ -630,8 +632,9 @@ impl AdminRemote for FakeRemote {
         Ok(component)
     }
 
-    async fn list_bindings(&self) -> RemoteResult<Vec<HookBinding>> {
-        Ok(self.admin(AdminCall::ListBindings)?.admin.bindings.clone())
+    async fn list_bindings(&self, page: Option<String>) -> RemoteResult<Page<HookBinding>> {
+        let inner = self.admin(AdminCall::ListBindings)?;
+        Ok(page_of(&inner.admin.bindings, page.as_deref()))
     }
 
     async fn change_binding(&self, id: Uuid, change: BindingChange) -> RemoteResult<HookBinding> {
@@ -814,7 +817,7 @@ mod tests {
     #[tokio::test]
     async fn a_tenant_shred_needs_the_tenant_id() {
         let fake = demo();
-        let tenant = fake.key_status().await.unwrap().tenant;
+        let tenant = fake.key_status(None).await.unwrap().tenant;
         let wrong = Shred::Tenant {
             confirm: Uuid::nil(),
         };

@@ -99,9 +99,19 @@ impl Row for AuditEntry {
 /// A verification: running from a sequence, or its verdict.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub enum Verification {
-    Running { from: Option<i64>, request: u64 },
-    Done { from: Option<i64>, verdict: Verdict },
-    Failed { message: String },
+    /// `elapsed`: whole seconds since it started, counted by [`Cmd::Tick`].
+    Running {
+        from: Option<i64>,
+        request: u64,
+        elapsed: u64,
+    },
+    Done {
+        from: Option<i64>,
+        verdict: Verdict,
+    },
+    Failed {
+        message: String,
+    },
 }
 
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -159,6 +169,10 @@ pub enum Msg {
     },
     AnchoringSet(RemoteResult<Anchoring>),
     Exported(RemoteResult<Exported>),
+    /// A second of verification `request` passed.
+    Tick {
+        request: u64,
+    },
 }
 
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -180,7 +194,15 @@ pub enum Cmd {
         interval: u32,
     },
     Export(PathBuf),
+    /// Sleep [`TICK`], then count a second of verification `request` (while it runs, shown or
+    /// not; no request is sent).
+    Tick {
+        request: u64,
+    },
 }
+
+/// The elapsed-time counter of a running verification ticks this often.
+pub const TICK: std::time::Duration = std::time::Duration::from_secs(1);
 
 fn cmd(cmd: Cmd) -> RootCmd {
     RootCmd::Admin(AdminCmd::Audit(cmd))
@@ -216,8 +238,31 @@ impl State {
         }
         self.verifications += 1;
         let request = self.verifications;
-        self.verification = Some(Verification::Running { from, request });
-        vec![cmd(Cmd::Verify { request, from })]
+        self.verification = Some(Verification::Running {
+            from,
+            request,
+            elapsed: 0,
+        });
+        vec![
+            cmd(Cmd::Verify { request, from }),
+            cmd(Cmd::Tick { request }),
+        ]
+    }
+
+    /// A second of the running verification passed: count it and wait for the next one. The
+    /// chain ends with the verification.
+    fn tick(&mut self, request: u64) -> Vec<RootCmd> {
+        match &mut self.verification {
+            Some(Verification::Running {
+                request: running,
+                elapsed,
+                ..
+            }) if *running == request => {
+                *elapsed += 1;
+                vec![cmd(Cmd::Tick { request })]
+            }
+            _ => Vec::new(),
+        }
     }
 
     fn anchoring_form(&self, shared: &mut Shared) -> Vec<RootCmd> {
@@ -407,6 +452,7 @@ pub fn update(state: &mut State, shared: &mut Shared, msg: Msg) -> Vec<RootCmd> 
             }
             cmds
         }
+        Msg::Tick { request } => state.tick(request),
         Msg::Exported(result) => {
             let cmds = shared.settle(Screen::Audit, &Intent::AuditExport, &result, || {
                 "Export finished.".to_owned()
@@ -524,17 +570,17 @@ fn verification(out: &mut Lines, verification: Option<&Verification>, last: Opti
             "Verification",
             vec![span("not run in this session · v verifies", Tone::Muted)],
         ),
-        Some(Verification::Running { from, .. }) => {
+        Some(Verification::Running { from, elapsed, .. }) => {
             let head = last.map_or_else(String::new, |e| {
                 format!(" up to the chain head at {} or later", e.seq)
             });
             label(
                 out,
                 "Verification",
-                vec![span(
-                    format!("◌ verifying {}{head}…", scope(*from)),
-                    Tone::Warn,
-                )],
+                vec![
+                    span(format!("◌ verifying {}{head}…", scope(*from)), Tone::Warn),
+                    span(format!("  {}", fmt_elapsed(*elapsed)), Tone::Muted),
+                ],
             );
         }
         Some(Verification::Failed { message }) => {
@@ -549,6 +595,11 @@ fn verification(out: &mut Lines, verification: Option<&Verification>, last: Opti
         }
         Some(Verification::Done { from, verdict }) => verdict_lines(out, verdict, &scope(*from)),
     }
+}
+
+/// `elapsed` seconds as `0:07` or `12:30`.
+fn fmt_elapsed(elapsed: u64) -> String {
+    format!("{}:{:02}", elapsed / 60, elapsed % 60)
 }
 
 fn verdict_lines(out: &mut Lines, verdict: &Verdict, scope: &str) {
@@ -677,5 +728,59 @@ pub async fn run(cmd: Cmd, remote: &dyn Remote) -> Msg {
             Msg::AnchoringSet(remote.set_anchoring(enabled, interval).await)
         }
         Cmd::Export(path) => Msg::Exported(remote.export_audit(&path).await),
+        Cmd::Tick { request } => {
+            tokio::time::sleep(TICK).await;
+            Msg::Tick { request }
+        }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn ticks(cmds: &[RootCmd]) -> Vec<u64> {
+        cmds.iter()
+            .filter_map(|c| match c {
+                RootCmd::Admin(AdminCmd::Audit(Cmd::Tick { request })) => Some(*request),
+                _ => None,
+            })
+            .collect()
+    }
+
+    #[test]
+    fn a_running_verification_counts_its_seconds_until_it_answers() {
+        let (mut state, mut shared) = (State::default(), Shared::default());
+        let cmds = state.on_action(&mut shared, RootAction::Admin(Action::Verify));
+        let [request] = ticks(&cmds)[..] else {
+            panic!("one timer: {cmds:?}")
+        };
+        for second in 1..=3 {
+            let cmds = update(&mut state, &mut shared, Msg::Tick { request });
+            assert_eq!(ticks(&cmds), [request], "re-armed");
+            assert!(matches!(
+                state.verification,
+                Some(Verification::Running { elapsed, .. }) if elapsed == second
+            ));
+        }
+        let text = format!("{:?}", state.view(&shared));
+        assert!(text.contains("0:03"), "{text}");
+        let verdict = Verdict {
+            ok: true,
+            entries_checked: 3,
+            checkpoints_checked: 0,
+            checked_through: Some(3),
+            first_failed_seq: None,
+            reason: None,
+            anchors: None,
+        };
+        let answer = Msg::Verified {
+            request,
+            from: None,
+            result: Ok(verdict),
+        };
+        update(&mut state, &mut shared, answer);
+        let cmds = update(&mut state, &mut shared, Msg::Tick { request });
+        assert!(cmds.is_empty(), "the chain ends with the verification");
     }
 }

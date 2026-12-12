@@ -74,7 +74,11 @@ pub enum Msg {
 
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub enum Cmd {
-    Load { request: u64 },
+    Load {
+        request: u64,
+        /// The tenant ID from the last status, so it is not asked again.
+        tenant: Option<Uuid>,
+    },
     Rotate,
     Shred(Shred),
 }
@@ -85,9 +89,10 @@ fn cmd(cmd: Cmd) -> RootCmd {
 
 impl State {
     fn load(&mut self) -> Vec<RootCmd> {
+        let tenant = self.status.as_ref().map(|s| s.tenant);
         self.load
             .begin()
-            .map(|request| cmd(Cmd::Load { request }))
+            .map(|request| cmd(Cmd::Load { request, tenant }))
             .into_iter()
             .collect()
     }
@@ -202,8 +207,8 @@ impl State {
                 failure(Screen::Keys, error)
             }
         };
-        let after = self.poll.wait(self.interval());
-        cmds.extend(wait(Screen::Keys, self.poll.generation, after));
+        let interval = self.interval();
+        cmds.extend(wait(Screen::Keys, &mut self.poll, interval));
         cmds
     }
 
@@ -420,9 +425,9 @@ fn panel(out: &mut Lines, status: &KeyStatus) {
 
 pub async fn run(cmd: Cmd, remote: &dyn Remote) -> Msg {
     match cmd {
-        Cmd::Load { request } => Msg::Loaded {
+        Cmd::Load { request, tenant } => Msg::Loaded {
             request,
-            result: remote.key_status().await,
+            result: remote.key_status(tenant).await,
         },
         Cmd::Rotate => Msg::Rotated(remote.rotate_keys().await),
         Cmd::Shred(shred) => Msg::Shredded {

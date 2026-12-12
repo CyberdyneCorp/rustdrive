@@ -7,7 +7,6 @@ mod convert;
 #[cfg(test)]
 mod tests;
 
-use std::io::Write;
 use std::path::Path;
 
 use async_trait::async_trait;
@@ -27,13 +26,14 @@ use rustdrive_client::types::webhooks::{
 };
 use uuid::Uuid;
 
+use super::export::NewFile;
 use super::types::{
     AccessKey, Anchoring, AuditEntry, BindingChange, BucketAlias, CreatedKey, CreatedWebhook,
     Credits, Delivery, Egress, Exported, Group, HookBinding, HookComponent, HookRun, HookSample,
     HookTest, Job, JobQuery, KeyStatus, Member, NewAccessKey, Page, Pinning, PinningForm, Rotation,
     Shred, Site, Verdict, Webhook, WebhookForm,
 };
-use super::{AdminRemote, create_new, local};
+use super::{AdminRemote, local};
 use crate::remote::RemoteResult;
 use crate::remote::http::HttpRemote;
 
@@ -79,12 +79,15 @@ impl AdminRemote for HttpRemote {
         Ok(convert::job(job))
     }
 
-    async fn key_status(&self) -> RemoteResult<KeyStatus> {
+    async fn key_status(&self, tenant: Option<Uuid>) -> RemoteResult<KeyStatus> {
         let client = self.client().await?;
-        let me = client.get_me().await?;
+        let tenant = match tenant {
+            Some(tenant) => tenant,
+            None => client.get_me().await?.tenant_id,
+        };
         let status = client.key_status().await?;
         Ok(KeyStatus {
-            tenant: me.tenant_id,
+            tenant,
             cipher: status.cipher,
             active_version: status.active_kek_version,
             rotation: status.rotation.as_ref().map(convert::rotation),
@@ -127,10 +130,10 @@ impl AdminRemote for HttpRemote {
         Ok(self.client().await?.delete_group(group).await?)
     }
 
-    async fn list_members(&self, group: Uuid) -> RemoteResult<Vec<Member>> {
+    async fn list_members(&self, group: Uuid, token: Option<String>) -> RemoteResult<Page<Member>> {
         let client = self.client().await?;
-        let list = client.list_group_members(group, &page(None)).await?;
-        Ok(list.members.into_iter().map(convert::member).collect())
+        let list = client.list_group_members(group, &page(token)).await?;
+        Ok(mapped(list.members, list.next_page_token, convert::member))
     }
 
     async fn add_member(&self, group: Uuid, subject: String) -> RemoteResult<Member> {
@@ -192,14 +195,15 @@ impl AdminRemote for HttpRemote {
             .await?
             .export_audit(&AuditQuery::default())
             .await?;
-        let mut file = create_new(path)?;
+        // A failure midway drops `file`, which removes what was written.
+        let mut file = NewFile::create(path)?;
         let (mut bytes, mut lines) = (0_u64, 0_u64);
         while let Some(chunk) = stream.chunk().await? {
-            file.write_all(&chunk).map_err(|e| local(path, &e))?;
+            file.write(&chunk)?;
             bytes += chunk.len() as u64;
             lines += newlines(&chunk);
         }
-        file.flush().map_err(|e| local(path, &e))?;
+        file.finish()?;
         Ok(Exported {
             path: path.to_owned(),
             bytes,
@@ -284,9 +288,9 @@ impl AdminRemote for HttpRemote {
         ))
     }
 
-    async fn hook_runs(&self, id: Uuid) -> RemoteResult<Vec<HookRun>> {
+    async fn hook_runs(&self, id: Uuid) -> RemoteResult<Page<HookRun>> {
         let list = self.client().await?.list_hook_runs(id, &page(None)).await?;
-        Ok(list.runs.into_iter().map(convert::run).collect())
+        Ok(mapped(list.runs, list.next_page_token, convert::run))
     }
 
     async fn test_hook(&self, id: Uuid, sample: HookSample) -> RemoteResult<HookTest> {
@@ -310,9 +314,15 @@ impl AdminRemote for HttpRemote {
         Ok(convert::component(component))
     }
 
-    async fn list_bindings(&self) -> RemoteResult<Vec<HookBinding>> {
-        let list = self.client().await?.list_hook_bindings(&page(None)).await?;
-        Ok(list.bindings.iter().map(convert::binding).collect())
+    async fn list_bindings(&self, token: Option<String>) -> RemoteResult<Page<HookBinding>> {
+        let list = self
+            .client()
+            .await?
+            .list_hook_bindings(&page(token))
+            .await?;
+        Ok(mapped(list.bindings, list.next_page_token, |b| {
+            convert::binding(&b)
+        }))
     }
 
     async fn change_binding(&self, id: Uuid, change: BindingChange) -> RemoteResult<HookBinding> {

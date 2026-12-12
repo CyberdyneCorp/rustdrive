@@ -224,11 +224,12 @@ pub enum Msg {
     Runs {
         request: u64,
         id: Uuid,
-        result: RemoteResult<Vec<HookRun>>,
+        result: RemoteResult<Page<HookRun>>,
     },
     Bindings {
         request: u64,
-        result: RemoteResult<Vec<HookBinding>>,
+        more: bool,
+        result: RemoteResult<Page<HookBinding>>,
     },
     Tested {
         id: Uuid,
@@ -250,7 +251,7 @@ pub enum Msg {
 pub enum Cmd {
     Load { request: u64, page: Option<String> },
     Runs { request: u64, id: Uuid },
-    Bindings { request: u64 },
+    Bindings { request: u64, page: Option<String> },
     Test { id: Uuid, sample: HookSample },
     Upload { name: String, path: PathBuf },
     Change { id: Uuid, change: BindingChange },
@@ -315,10 +316,23 @@ impl State {
             .map(|request| cmd(Cmd::Load { request, page }))
             .into_iter()
             .collect();
-        if !more && let Some(request) = self.bindings_load.begin() {
-            cmds.push(cmd(Cmd::Bindings { request }));
+        if !more {
+            cmds.extend(self.load_bindings(false));
         }
         cmds
+    }
+
+    /// The bindings (the first page, or the next).
+    fn load_bindings(&mut self, more: bool) -> Vec<RootCmd> {
+        let Some(request) = self.bindings_load.begin() else {
+            return Vec::new();
+        };
+        let page = if more {
+            self.bindings.next.clone()
+        } else {
+            None
+        };
+        vec![cmd(Cmd::Bindings { request, page })]
     }
 
     /// The runs follow the selected component.
@@ -329,11 +343,15 @@ impl State {
         }
         self.showing = selected;
         self.runs.replace(Vec::new(), None);
-        let Some(id) = selected else {
+        self.load_runs()
+    }
+
+    /// The shown component's runs. A request in flight for another component is not doubled:
+    /// its reply is dropped and this one sent then.
+    fn load_runs(&mut self) -> Vec<RootCmd> {
+        let Some(id) = self.showing else {
             return Vec::new();
         };
-        // A newer request supersedes one in flight: its reply is dropped.
-        self.runs_load.loading = false;
         let request = self.runs_load.begin();
         request
             .map(|request| cmd(Cmd::Runs { request, id }))
@@ -474,10 +492,10 @@ impl State {
                 Moved::Moved => self.follow(),
                 Moved::Ignored => Vec::new(),
             },
-            Pane::Bindings => {
-                self.bindings.on_action(action);
-                Vec::new()
-            }
+            Pane::Bindings => match self.bindings.on_action(action) {
+                Moved::LoadMore => self.load_bindings(true),
+                Moved::Moved | Moved::Ignored => Vec::new(),
+            },
         }
     }
 
@@ -511,14 +529,22 @@ impl State {
         }
     }
 
-    fn bindings_loaded(&mut self, result: RemoteResult<Vec<HookBinding>>) -> Vec<RootCmd> {
+    fn bindings_loaded(
+        &mut self,
+        more: bool,
+        result: RemoteResult<Page<HookBinding>>,
+    ) -> Vec<RootCmd> {
         match result {
-            Ok(bindings) => {
-                let rows = bindings.into_iter().map(|binding| Bound {
+            Ok(page) => {
+                let rows = page.rows.into_iter().map(|binding| Bound {
                     name: self.name_of(binding.component),
                     binding,
                 });
-                self.bindings.replace(rows.collect(), None);
+                if more {
+                    self.bindings.append(rows.collect(), page.next);
+                } else {
+                    self.bindings.replace(rows.collect(), page.next);
+                }
                 self.bindings_load.succeeded();
                 Vec::new()
             }
@@ -529,13 +555,14 @@ impl State {
         }
     }
 
-    fn runs_loaded(&mut self, id: Uuid, result: RemoteResult<Vec<HookRun>>) -> Vec<RootCmd> {
+    fn runs_loaded(&mut self, id: Uuid, result: RemoteResult<Page<HookRun>>) -> Vec<RootCmd> {
         if self.showing != Some(id) {
-            return Vec::new();
+            // Another component was selected meanwhile.
+            return self.load_runs();
         }
         match result {
-            Ok(runs) => {
-                self.runs.replace(runs, None);
+            Ok(page) => {
+                self.runs.replace(page.rows, page.next);
                 self.runs_load.succeeded();
                 Vec::new()
             }
@@ -670,9 +697,11 @@ pub fn update(state: &mut State, shared: &mut Shared, msg: Msg) -> Vec<RootCmd> 
             id,
             result,
         } if state.runs_load.accept(request) => state.runs_loaded(id, result),
-        Msg::Bindings { request, result } if state.bindings_load.accept(request) => {
-            state.bindings_loaded(result)
-        }
+        Msg::Bindings {
+            request,
+            more,
+            result,
+        } if state.bindings_load.accept(request) => state.bindings_loaded(more, result),
         Msg::Loaded { .. } | Msg::Runs { .. } | Msg::Bindings { .. } => Vec::new(),
         Msg::Tested { id, result } => state.tested(shared, id, result),
         Msg::Uploaded(result) => state.uploaded(shared, result),
@@ -775,6 +804,11 @@ impl Panel for State {
         out.node(|key| self.runs.view(key, 3, false));
         if self.runs.is_empty() && self.runs_load.loaded {
             out.text("  No runs yet: t test-runs it.", Tone::Muted);
+        } else if self.runs.next.is_some() {
+            out.text(
+                "  The first 100 runs are shown; there are more.",
+                Tone::Muted,
+            );
         }
         out.blank();
         title(&mut out, "Bindings", !focused);
@@ -811,9 +845,10 @@ pub async fn run(cmd: Cmd, remote: &dyn Remote) -> Msg {
             id,
             result: remote.hook_runs(id).await,
         },
-        Cmd::Bindings { request } => Msg::Bindings {
+        Cmd::Bindings { request, page } => Msg::Bindings {
             request,
-            result: remote.list_bindings().await,
+            more: page.is_some(),
+            result: remote.list_bindings(page).await,
         },
         Cmd::Test { id, sample } => Msg::Tested {
             id,

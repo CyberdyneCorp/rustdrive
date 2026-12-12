@@ -466,7 +466,8 @@ impl State {
         if selected == self.showing {
             return Vec::new();
         }
-        self.deliveries_load.loading = false;
+        // A request in flight for another webhook is not doubled: its reply is dropped and
+        // this one sent then (`deliveries_loaded`).
         self.load_deliveries(false)
     }
 
@@ -517,7 +518,6 @@ impl State {
                     self.webhooks.replace(page.rows, page.next);
                 }
                 self.load.succeeded();
-                self.deliveries_load.loading = false;
                 self.load_deliveries(false)
             }
             Err(error) => {
@@ -545,6 +545,7 @@ impl State {
                 }
                 self.deliveries_load.succeeded();
                 self.poll.succeeded();
+                self.poll.pages(more);
                 Vec::new()
             }
             Err(error) => {
@@ -553,11 +554,7 @@ impl State {
                 failure(Screen::Webhooks, error)
             }
         };
-        cmds.extend(wait(
-            Screen::Webhooks,
-            self.poll.generation,
-            self.poll.wait(INTERVAL),
-        ));
+        cmds.extend(wait(Screen::Webhooks, &mut self.poll, INTERVAL));
         cmds
     }
 
@@ -751,10 +748,16 @@ impl Panel for State {
 
     fn view(&self, shared: &Shared) -> Node {
         let mut out = Lines::new(Screen::Webhooks.key_base());
+        let refresh = if self.poll.stopped {
+            "deliveries refresh stopped (r retries)".to_owned()
+        } else if self.poll.paused {
+            "deliveries paused: older pages loaded (r refreshes)".to_owned()
+        } else {
+            format!("deliveries refresh every {} s", INTERVAL.as_secs())
+        };
         let detail = format!(
-            "{} subscriptions · deliveries refresh every {} s · Tab switches tables",
+            "{} subscriptions · {refresh} · Tab switches tables",
             self.webhooks.rows().len(),
-            INTERVAL.as_secs()
         );
         top(&mut out, shared, Screen::Webhooks, &detail, &self.load);
         title(&mut out, "Subscriptions", self.focus == Pane::Webhooks);

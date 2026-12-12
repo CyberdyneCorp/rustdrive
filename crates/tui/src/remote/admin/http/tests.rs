@@ -1,16 +1,26 @@
 //! The admin area over HTTP against the in-process `/v1` router over the application's fakes:
-//! each screen's calls as a tenant admin, and the server's refusal (403) of a member.
+//! each screen's calls as a tenant admin on seeded data (so every row mapping of `convert.rs`
+//! runs), and the server's refusal (403) of a member.
 
 use std::path::Path;
 use std::sync::Arc;
 
 use rustdrive_application::fakes::FakeWorld;
+use rustdrive_application::jobs::testing::dead_job;
+use rustdrive_application::usecases::keys::testing::provision_keys;
 use rustdrive_client::auth::{FileTokenStore, Session, TokenSet, TokenStore};
 use rustdrive_client::resume::ResumeCache;
+use rustdrive_client::types::files::{CreateFileRequest, CreateKind};
+use rustdrive_client::types::hooks::{
+    CreateHookBindingRequest, HookBindingFilter, HookBindingTrigger,
+};
 use uuid::Uuid;
 
-use crate::remote::admin::types::{BindingChange, JobQuery, PinningForm, WebhookForm};
-use crate::remote::http::test_server::{ADMIN, MEMBER, serve};
+use crate::remote::admin::types::{
+    BindingChange, HookSample, JobQuery, JobState, KeyKind, NewAccessKey, PinningForm,
+    RotationState, Shred, WebhookForm,
+};
+use crate::remote::http::test_server::{ADMIN, MEMBER, client, serve};
 use crate::remote::http::{HttpConfig, HttpRemote};
 use crate::remote::{Remote, RemoteError};
 
@@ -45,6 +55,7 @@ fn signed_in(base: &str, token: &str, dir: &Path) -> Arc<dyn Remote> {
 /// The served world with an admin's and a member's remote.
 struct Served {
     world: FakeWorld,
+    base: String,
     admin: Arc<dyn Remote>,
     member: Arc<dyn Remote>,
     dir: tempfile::TempDir,
@@ -57,6 +68,7 @@ async fn admin_and_member() -> Served {
     let member = signed_in(&base, MEMBER, &dir.path().join("member"));
     Served {
         world,
+        base,
         admin,
         member,
         dir,
@@ -71,19 +83,71 @@ fn forbidden<T: std::fmt::Debug>(result: &Result<T, RemoteError>) {
 }
 
 #[tokio::test]
-async fn jobs_and_keys() {
-    let Served { admin, member, .. } = admin_and_member().await;
-    let jobs = admin.list_jobs(JobQuery::default()).await.unwrap();
-    assert!(jobs.next.is_none(), "{jobs:?}");
+async fn dead_jobs_are_listed_and_requeued() {
+    let Served {
+        world,
+        admin,
+        member,
+        ..
+    } = admin_and_member().await;
+    let id = dead_job(&world, "trash.purge").await;
+    let dead = JobQuery {
+        state: Some(JobState::Dead),
+        ..JobQuery::default()
+    };
+    let jobs = admin.list_jobs(dead.clone()).await.unwrap();
+    assert_eq!(jobs.rows.len(), 1, "{jobs:?}");
+    let job = &jobs.rows[0];
+    assert_eq!(job.id, id.as_uuid());
+    assert_eq!(job.kind, "trash.purge");
+    assert_eq!(job.state, JobState::Dead);
+    assert_eq!((job.attempts, job.max_attempts), (1, 1));
+    assert_eq!(job.last_error.as_deref(), Some("boom"));
+    let requeued = admin.requeue_job(job.id).await.unwrap();
+    assert_eq!(requeued.state, JobState::Queued);
+    assert_eq!(admin.list_jobs(dead).await.unwrap().rows, []);
     forbidden(&member.list_jobs(JobQuery::default()).await);
-    forbidden(&member.key_status().await);
-    // A mismatched tenant confirmation is refused by the server and shreds nothing.
+    forbidden(&member.requeue_job(job.id).await);
+}
+
+#[tokio::test]
+async fn key_status_rotation_and_shred_confirmation() {
+    let Served {
+        world,
+        admin,
+        member,
+        ..
+    } = admin_and_member().await;
+    provision_keys(&world).await;
+    let tenant = world.tenant().as_uuid();
+    let status = admin.key_status(None).await.unwrap();
+    assert_eq!(status.tenant, tenant, "read from GET /v1/me");
+    assert_eq!(status.cipher, "xchacha20poly1305");
+    assert_eq!(status.active_version, 1);
+    assert_eq!(status.rotation, None);
+    // A known tenant ID is not asked again: it is passed through as given.
+    let known = Uuid::from_u128(5);
+    assert_eq!(admin.key_status(Some(known)).await.unwrap().tenant, known);
+    forbidden(&member.key_status(None).await);
+
+    let rotation = admin.rotate_keys().await.unwrap();
+    assert_eq!((rotation.from_version, rotation.to_version), (1, 2));
+    assert_eq!(rotation.state, RotationState::Running);
+    let before = admin.key_status(Some(tenant)).await.unwrap();
+    assert_eq!(before.rotation.as_ref().map(|r| r.to_version), Some(2));
+
+    // The server itself checks the typed tenant ID: a mismatch is refused and shreds nothing.
     let wrong = admin
-        .shred(crate::remote::admin::types::Shred::Tenant {
+        .shred(Shred::Tenant {
             confirm: Uuid::from_u128(1),
         })
         .await;
-    assert!(wrong.is_err(), "{wrong:?}");
+    assert!(
+        matches!(&wrong, Err(RemoteError::Rejected { message, .. }) if message.contains("onfirm")),
+        "{wrong:?}"
+    );
+    let after = admin.key_status(Some(tenant)).await.unwrap();
+    assert_eq!(after, before, "nothing was shredded");
 }
 
 #[tokio::test]
@@ -100,9 +164,11 @@ async fn groups_and_members() {
     let duplicate = admin.create_group("design".into()).await;
     assert!(duplicate.is_err(), "{duplicate:?}");
     admin.add_member(group.id, "bob".into()).await.unwrap();
-    let members = admin.list_members(group.id).await.unwrap();
+    let members = admin.list_members(group.id, None).await.unwrap();
+    assert_eq!(members.next, None);
     assert_eq!(
         members
+            .rows
             .iter()
             .map(|m| m.subject.as_str())
             .collect::<Vec<_>>(),
@@ -112,7 +178,8 @@ async fn groups_and_members() {
     let found = listed.rows.iter().find(|g| g.id == group.id).unwrap();
     assert_eq!(found.members, 1);
     admin.remove_member(group.id, "bob".into()).await.unwrap();
-    assert_eq!(admin.list_members(group.id).await.unwrap().len(), 0);
+    let members = admin.list_members(group.id, None).await.unwrap();
+    assert_eq!(members.rows, []);
     forbidden(&member.create_group("x".into()).await);
     admin.delete_group(group.id).await.unwrap();
 }
@@ -171,16 +238,72 @@ async fn egress_and_webhooks() {
 }
 
 #[tokio::test]
-async fn hooks_credits_pinning_aliases_keys_and_sites() {
-    let Served { admin, member, .. } = admin_and_member().await;
-    assert_eq!(admin.list_hooks(None).await.unwrap().rows.len(), 0);
-    assert_eq!(admin.list_bindings().await.unwrap().len(), 0);
+async fn hook_components_runs_and_bindings() {
+    let Served {
+        base,
+        admin,
+        member,
+        dir,
+        ..
+    } = admin_and_member().await;
+    let wasm = dir.path().join("scan.wasm");
+    std::fs::write(&wasm, b"\0asm").unwrap();
+    let component = admin.upload_hook("scan".into(), &wasm).await.unwrap();
+    assert_eq!((component.name.as_str(), component.version), ("scan", 1));
+    let listed = admin.list_hooks(None).await.unwrap();
+    assert_eq!(listed.rows, std::slice::from_ref(&component));
+
+    let sample = HookSample {
+        name: "invoice.json".into(),
+        mime_type: "application/json".into(),
+        body: "{}".into(),
+    };
+    admin.test_hook(component.id, sample).await.unwrap();
+    let runs = admin.hook_runs(component.id).await.unwrap();
+    // One run per phase of the dry run.
+    assert_eq!(runs.rows.len(), 2, "{runs:?}");
+    assert!(runs.rows.iter().all(|r| r.trigger == "test"), "{runs:?}");
+    assert_eq!(runs.next, None);
+
+    let request = CreateHookBindingRequest {
+        component_id: component.id,
+        trigger: HookBindingTrigger::PreCommit,
+        filter: HookBindingFilter::default(),
+        priority: 3,
+        enabled: true,
+        fail_open: false,
+    };
+    let created = client(&base, ADMIN)
+        .create_hook_binding(&request)
+        .await
+        .unwrap();
+    let bindings = admin.list_bindings(None).await.unwrap();
+    assert_eq!(bindings.rows.len(), 1);
+    let binding = &bindings.rows[0];
+    assert_eq!(binding.id, created.id);
+    assert_eq!(binding.component, component.id);
+    assert_eq!(binding.trigger, "pre_commit");
+    assert_eq!(
+        (binding.priority, binding.enabled, binding.fail_open),
+        (3, true, false)
+    );
+    let changed = admin
+        .change_binding(binding.id, BindingChange::FailOpen(true))
+        .await
+        .unwrap();
+    assert!(changed.fail_open);
     let missing = admin
         .change_binding(Uuid::from_u128(9), BindingChange::FailOpen(true))
         .await;
     assert!(matches!(missing, Err(RemoteError::NotFound)), "{missing:?}");
-    forbidden(&member.list_bindings().await);
+    forbidden(&member.list_bindings(None).await);
+    admin.delete_binding(binding.id).await.unwrap();
+    assert_eq!(admin.list_bindings(None).await.unwrap().rows, []);
+}
 
+#[tokio::test]
+async fn credits_pinning_and_anchoring() {
+    let Served { admin, member, .. } = admin_and_member().await;
     let credits = admin.credits(None).await.unwrap();
     assert!(credits.balance.parse::<i128>().is_ok(), "{credits:?}");
     forbidden(&member.credits(None).await);
@@ -199,17 +322,84 @@ async fn hooks_credits_pinning_aliases_keys_and_sites() {
     );
     forbidden(&member.pinning().await);
 
-    let aliases = admin.list_aliases(None).await.unwrap();
-    assert_eq!(aliases.rows.len(), 0);
-    forbidden(&member.list_aliases(None).await);
+    let anchoring = admin.anchoring().await.unwrap();
+    assert!(anchoring.anchors.is_empty(), "{anchoring:?}");
+    let stored = admin.set_anchoring(true, 30).await.unwrap();
+    assert!(stored.enabled);
+    assert_eq!(stored.interval_minutes, 30);
+    let read = admin.anchoring().await.unwrap();
+    assert_eq!((read.enabled, read.interval_minutes), (true, 30));
+    forbidden(&member.set_anchoring(false, 30).await);
+}
 
-    // Creating a key needs the tenant's KEK, which the test server's tenant lacks; listing and
-    // revoking go through.
-    assert_eq!(admin.list_keys(None).await.unwrap().rows.len(), 0);
-    assert_eq!(member.list_keys(None).await.unwrap().rows.len(), 0);
+#[tokio::test]
+async fn bucket_aliases_on_a_folder() {
+    let Served {
+        world,
+        base,
+        admin,
+        member,
+        ..
+    } = admin_and_member().await;
+    let (_, root) = world.shared_drive("Finance", "root").await;
+    let folder = CreateFileRequest {
+        name: "Invoices".into(),
+        parent_id: root.id.as_uuid(),
+        kind: CreateKind::Folder,
+        shortcut_target_id: None,
+        description: None,
+    };
+    let folder = client(&base, ADMIN)
+        .create_file(&folder, None)
+        .await
+        .unwrap();
+    let alias = admin
+        .create_alias("invoices".into(), folder.id)
+        .await
+        .unwrap();
+    assert_eq!((alias.name.as_str(), alias.folder), ("invoices", folder.id));
+    assert_eq!(alias.created_by, "root");
+    let listed = admin.list_aliases(None).await.unwrap();
+    assert_eq!(listed.rows, [alias]);
+    let taken = admin.create_alias("invoices".into(), folder.id).await;
+    assert!(
+        matches!(taken, Err(RemoteError::Rejected { status: 409, .. })),
+        "{taken:?}"
+    );
+    forbidden(&member.list_aliases(None).await);
+    admin.delete_alias("invoices".into()).await.unwrap();
+    assert_eq!(admin.list_aliases(None).await.unwrap().rows, []);
+}
+
+#[tokio::test]
+async fn access_keys_are_created_listed_and_revoked() {
+    let Served {
+        world,
+        admin,
+        member,
+        ..
+    } = admin_and_member().await;
+    // Creating a key needs the tenant's KEK.
+    provision_keys(&world).await;
+    let new = NewAccessKey {
+        kind: KeyKind::Webdav,
+        label: "phone".into(),
+        read_only: true,
+    };
+    let created = admin.create_key(new).await.unwrap();
+    assert_ne!(created.secret, "");
+    assert_eq!(created.key.kind, KeyKind::Webdav);
+    assert_eq!(created.key.label, "phone");
+    assert!(created.key.read_only);
+    let listed = admin.list_keys(None).await.unwrap();
+    assert_eq!(listed.rows, std::slice::from_ref(&created.key));
+    // Keys are the caller's own: the member sees none of the admin's.
+    assert_eq!(member.list_keys(None).await.unwrap().rows, []);
+    admin.revoke_key(created.key.id.clone()).await.unwrap();
+    assert_eq!(admin.list_keys(None).await.unwrap().rows, []);
     let unknown = admin.revoke_key("RDKAAAAAAAAAAAAAAAAA".into()).await;
     assert!(matches!(unknown, Err(RemoteError::NotFound)), "{unknown:?}");
 
-    let sites = admin.list_sites(None).await.unwrap();
-    assert_eq!(sites.rows.len(), 0);
+    // Sites need the publishing layer, which this test server leaves out: the list is empty.
+    assert_eq!(admin.list_sites(None).await.unwrap().rows, []);
 }

@@ -16,6 +16,7 @@ use uuid::Uuid;
 
 use super::style::{self, Lines, Tone, span};
 use crate::keys::Action;
+use crate::remote::Secret;
 use crate::screens::admin::Screen;
 
 /// A typed confirmation's timer ticks this often; one sleeping command at a time, however
@@ -75,13 +76,30 @@ pub enum FieldKind {
     Choice(&'static [&'static str]),
 }
 
-#[derive(Debug, Clone, PartialEq, Eq)]
+/// `Debug` leaves a [`FieldKind::Secret`] value out.
+#[derive(Clone, PartialEq, Eq)]
 pub struct Field {
     pub label: &'static str,
     pub value: String,
     pub kind: FieldKind,
     pub hint: Option<&'static str>,
     pub error: Option<String>,
+}
+
+impl std::fmt::Debug for Field {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        let value: &dyn std::fmt::Debug = match self.kind {
+            FieldKind::Secret => &"***",
+            _ => &self.value,
+        };
+        f.debug_struct("Field")
+            .field("label", &self.label)
+            .field("value", value)
+            .field("kind", &self.kind)
+            .field("hint", &self.hint)
+            .field("error", &self.error)
+            .finish()
+    }
 }
 
 impl Field {
@@ -206,7 +224,7 @@ pub enum Kind {
     Form(Form),
     /// Read-only; `secret` is shown once and copied with `c`.
     Detail {
-        secret: Option<String>,
+        secret: Option<Secret>,
     },
 }
 
@@ -231,7 +249,7 @@ pub enum Outcome {
     Submit(Vec<String>),
     Close,
     /// Copy this to the clipboard.
-    Copy(String),
+    Copy(Secret),
 }
 
 impl Dialog {
@@ -277,7 +295,9 @@ impl Dialog {
 
     pub fn detail(owner: Screen, title: &str, body: Vec<Line>, secret: Option<String>) -> Self {
         Self {
-            kind: Kind::Detail { secret },
+            kind: Kind::Detail {
+                secret: secret.map(Secret::new),
+            },
             ..Self::confirm(owner, title, Intent::Show, body)
         }
     }
@@ -358,7 +378,7 @@ impl Dialog {
             } => {
                 out.spans(vec![
                     span("Secret  ", Tone::Muted),
-                    span(secret.clone(), Tone::Strong),
+                    span(secret.expose().to_owned(), Tone::Strong),
                 ]);
                 out.text(
                     "Shown this once: copy it now. It is not kept once this dialog closes.",
@@ -382,7 +402,7 @@ impl Dialog {
         match &self.kind {
             Kind::Confirm => "y confirm · n or Esc cancel".to_owned(),
             Kind::Form(form) if form.expect.is_some() => {
-                "Type it exactly (pasting is refused) · Enter confirm · Esc cancel · closes after 60 s idle"
+                "Type it exactly, no pasting · Enter confirm · Esc cancel · 60 s idle cancels"
                     .to_owned()
             }
             Kind::Form(form) if form.fields.len() > 1 => {
@@ -578,12 +598,14 @@ mod tests {
             Dialog::detail(Screen::AccessKeys, "Key", Vec::new(), Some("s3cr3t".into()));
         assert_eq!(
             detail.on_action(Action::Admin(Admin::Copy)),
-            Outcome::Copy("s3cr3t".into())
+            Outcome::Copy(Secret::new("s3cr3t"))
         );
+        assert!(!format!("{detail:?}").contains("s3cr3t"));
         let mut field = Field::secret("Token");
-        field.type_char('a');
-        field.type_char('b');
+        field.type_char('x');
+        field.type_char('q');
         assert_eq!(field.shown(), "••");
+        assert!(!format!("{field:?}").contains("xq"), "{field:?}");
     }
 
     #[test]
