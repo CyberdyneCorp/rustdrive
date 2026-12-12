@@ -232,6 +232,79 @@ fn operator_answers_hold_allowlisted_fields_only() {
     }
 }
 
+/// The map-valued fields (`additionalProperties`) an operator answer may carry, as
+/// `Schema.field`: a map's keys are data too, so each one is listed here on purpose.
+const MAP_FIELDS: &[&str] = &["MoveCounts.byStep"];
+
+/// Fields that the property comparison above cannot see: an inline object (nested
+/// `properties`), a map (`additionalProperties`) not in [`MAP_FIELDS`], or a composition
+/// (`allOf`/`anyOf`/`oneOf`) that is more than an enum or a nullable reference.
+fn hidden_fields(name: &str, schema: &Value) -> Vec<String> {
+    let mut found = Vec::new();
+    if schema.get("allOf").is_some() || schema.get("anyOf").is_some() {
+        found.push(format!("{name}: a composed schema"));
+    }
+    if let Some(variants) = schema["oneOf"].as_array()
+        && variants.iter().any(|v| v.get("properties").is_some())
+    {
+        found.push(format!("{name}: a oneOf of objects"));
+    }
+    if let Some(props) = schema["properties"].as_object() {
+        for (field, value) in props {
+            nested(&format!("{name}.{field}"), value, &mut found);
+        }
+    }
+    found
+}
+
+/// Inline objects and unlisted maps anywhere inside the field `at`.
+fn nested(at: &str, value: &Value, found: &mut Vec<String>) {
+    match value {
+        Value::Object(map) => {
+            if map.contains_key("properties") {
+                found.push(format!("{at}: an inline object"));
+            }
+            let is_map = map
+                .get("additionalProperties")
+                .is_some_and(|v| v != &Value::Bool(false));
+            if is_map && !MAP_FIELDS.contains(&at) {
+                found.push(format!("{at}: a map not in MAP_FIELDS"));
+            }
+            map.values().for_each(|v| nested(at, v, found));
+        }
+        Value::Array(items) => items.iter().for_each(|v| nested(at, v, found)),
+        _ => {}
+    }
+}
+
+#[test]
+fn operator_answers_hide_no_fields_in_nested_shapes() {
+    let doc: Value = serde_json::from_str(&rustdrive_http::openapi_json()).unwrap();
+    let hidden: Vec<String> = reachable(&doc)
+        .iter()
+        .flat_map(|name| hidden_fields(name, &doc["components"]["schemas"][name]))
+        .collect();
+    assert!(hidden.is_empty(), "{hidden:#?}");
+}
+
+#[test]
+fn nested_shapes_are_caught() {
+    let inline = serde_json::json!({
+        "properties": {"a": {"type": "object", "properties": {"name": {"type": "string"}}}}
+    });
+    assert_eq!(hidden_fields("S", &inline), ["S.a: an inline object"]);
+    let map = serde_json::json!({
+        "properties": {"m": {"type": "object", "additionalProperties": {"type": "integer"}}}
+    });
+    assert_eq!(hidden_fields("S", &map), ["S.m: a map not in MAP_FIELDS"]);
+    let composed = serde_json::json!({"allOf": [{"$ref": "#/components/schemas/X"}]});
+    assert_eq!(hidden_fields("S", &composed), ["S: a composed schema"]);
+    let listed = serde_json::json!({
+        "properties": {"byStep": {"type": "object", "additionalProperties": {"type": "integer"}}}
+    });
+    assert_eq!(hidden_fields("MoveCounts", &listed), Vec::<String>::new());
+}
+
 #[test]
 fn every_operator_operation_is_a_get_needing_the_admin_scope() {
     let doc: Value = serde_json::from_str(&rustdrive_http::openapi_json()).unwrap();
