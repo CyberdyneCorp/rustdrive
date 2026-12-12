@@ -244,10 +244,6 @@ button:hover:not(:disabled),
 	text-decoration: none;
 }
 
-button:disabled {
-	cursor: not-allowed;
-	opacity: 0.5;
-}
 
 button[aria-pressed='true'] {
 	background: var(--color-selected);
@@ -288,6 +284,24 @@ button[type='submit']:hover:not(:disabled),
 
 :is(button, a, .button).button-danger:hover:not(:disabled) {
 	background: var(--color-danger-soft);
+}
+
+/* Disabled buttons, every variant: muted but readable. Half opacity washed out the accent of a
+   disabled primary button (the Comment button before anything is typed). */
+button:disabled,
+button[type='submit']:disabled,
+:is(button, .button):is(.button-primary, .button-secondary, .button-danger):disabled {
+	cursor: not-allowed;
+	color: var(--color-text-muted);
+	background: var(--color-surface-muted);
+	border-color: var(--color-border);
+	box-shadow: none;
+}
+
+:is(button, .button).button-ghost:disabled {
+	color: var(--color-text-muted);
+	background: transparent;
+	border-color: transparent;
 }
 
 :is(button, a, .button).button-sm {

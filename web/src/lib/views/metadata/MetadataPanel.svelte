@@ -96,8 +96,11 @@
 
 <style>
 	.metadata {
-		margin-top: 1.5rem;
 		max-width: 40rem;
+	}
+	h2 {
+		font-size: 1rem;
+		margin: 0 0 0.5rem;
 	}
 	.namespaces {
 		display: flex;
