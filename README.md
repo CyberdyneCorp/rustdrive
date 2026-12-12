@@ -187,10 +187,14 @@ The access token lives in memory only, the app is served under a strict CSP, and
 
 ## Screenshots
 
+The web app follows the system's light or dark theme:
+
 | | |
 | --- | --- |
-| ![Drive browser](docs/images/web-drive.png) | ![Sharing](docs/images/web-share.png) |
-| Drive browser with labels | Sharing with people and links |
+| ![Drive browser, light theme](docs/images/web-drive.png) | ![Drive browser, dark theme](docs/images/web-drive-dark.png) |
+| Drive browser with labels (light) | The same drive in the dark theme |
+| ![Sharing](docs/images/web-share.png) | ![Row actions](docs/images/web-menu.png) |
+| Sharing with people and links | Row actions in the More actions menu |
 | ![File preview](docs/images/web-details.png) | ![Versions](docs/images/web-versions.png) |
 | Preview with comments and metadata | Version history |
 | ![Search](docs/images/web-search.png) | ![Trash](docs/images/web-trash.png) |
@@ -198,15 +202,17 @@ The access token lives in memory only, the app is served under a strict CSP, and
 | ![Webhooks](docs/images/web-admin.png) | ![Published sites](docs/images/web-sites.png) |
 | Webhooks administration | Published sites |
 
-The `rustdrive` CLI:
+<img src="docs/images/web-mobile.png" alt="Navigation drawer on a phone" width="260">
+
+The `rustdrive` CLI renders tables, panels and a progress bar with [Termite](https://github.com/vanedaltro/termite) on a terminal, and plain text for pipes, `--json` and `NO_COLOR` (`docs/cli.md`):
 
 ![A CLI session](docs/images/cli-demo.gif)
 
 ![Files from the CLI](docs/images/cli-files.png)
 
-![Sharing, links and metadata from the CLI](docs/images/cli-sharing.png)
+![Sharing, links and whoami from the CLI](docs/images/cli-sharing.png)
 
-The operator commands of the same binary:
+The operator commands of the same binary print plain text:
 
 ![Admin commands](docs/images/cli-admin.png)
 
