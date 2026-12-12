@@ -1,0 +1,66 @@
+termite snapshot v1 80x24
+-- text
+|rustdrive | Webhooks                                                            |
+|Webhooks  3 subscriptions · deliveries refresh every 15 s · Tab switches tables |
+|                                                                                |
+|▸ Subscriptions                                                                 |
+|Target                               Events             Status                  |
+|https://ci.example.net/hook          file.created       ▲ failing 01-01 09:40   |
+|https://audit.partner.example.org/in every event        ● active                |
+|https://hooks.example.com/services/… file_request.uploa ✖ disabled: failures    |
+|                                                                                |
+|1 of 3                                                                          |
+|  Deliveries to https://ci.example.net/hook, newest first                       |
+|When         Event                  Result             Try  Code  Error         |
+|01-01 10:00  file.created           ✖ failed           3    502   bad gateway   |
+|01-01 09:57  file.created           ✖ failed           2    —     connection ref|
+|01-01 09:54  file.created           ● succeeded        1    200                 |
+|                                                                                |
+|                                                                                |
+|                                                                                |
+|1 of 3                                                                          |
+|                                                                                |
+|                                                                                |
+|                                                                                |
+|                                                                                |
+|j, Down Move down | k, Up Move up | g g, Home Go to the first row | G, End Go to|
+-- styles
+|AAAAAAAAAAAAAAAAAAAABBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBB|
+|CCCCCCCCDDDDDDDDDDDDDDDDDDDDDDDDDDDDDDDDDDDDDDDDDDDDDDDDDDDDDDDDDDDDDDDDDDDDDDDB|
+|BBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBB|
+|CCCCCCCCCCCCCCCBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBB|
+|AAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAA|
+|EEEEEEEEEEEEEEEEEEEEEEEEEEEFFFFFFFFFFGGGGGGGGGGGGFFFFFFFHHHHHHHHHHHHHHHHHHHHHFFF|
+|CCCCCCCCCCCCCCCCCCCCCCCCCCCCCCCCCCCCFDDDDDDDDDDDFFFFFFFFIIIIIIIIFFFFFFFFFFFFFFFF|
+|CCCCCCCCCCCCCCCCCCCCCCCCCCCCCCCCCCCCFDDDDDDDDDDDDDDDDDDFJJJJJJJJJJJJJJJJJJJJFFFF|
+|BBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBB|
+|DDDDDDBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBB|
+|DDDDDDDDDDDDDDDDDDDDDDDDDDDDDDDDDDDDDDDDDDDDDDDDDDDDDDDDDBBBBBBBBBBBBBBBBBBBBBBB|
+|AAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAA|
+|KKKKKKKKKKKFFLLLLLLLLLLLLFFFFFFFFFFFMMMMMMMMFFFFFFFFFFFLFFFFLLLFFFKKKKKKKKKKKFFF|
+|DDDDDDDDDDDFFFFFFFFFFFFFFFFFFFFFFFFFJJJJJJJJFFFFFFFFFFFFFFFFFFFFFFDDDDDDDDDDDDDD|
+|DDDDDDDDDDDFFFFFFFFFFFFFFFFFFFFFFFFFIIIIIIIIIIIFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFF|
+|BBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBB|
+|BBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBB|
+|BBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBB|
+|DDDDDDBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBB|
+|BBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBB|
+|BBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBB|
+|BBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBB|
+|BBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBB|
+|NNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNN|
+-- legend
+A fg=white bg=default bold
+B fg=default bg=default
+C fg=#78acff bg=default bold
+D fg=#8c94a0 bg=default
+E fg=#78acff bg=#263a60 bold
+F fg=white bg=default
+G fg=#8c94a0 bg=#263a60 bold
+H fg=#e6b040 bg=#263a60 bold
+I fg=#5ecc8c bg=default
+J fg=#f06262 bg=default bold
+K fg=#8c94a0 bg=#343840 bold
+L fg=white bg=#343840 bold
+M fg=#f06262 bg=#343840 bold
+N fg=white bg=default dim

@@ -117,6 +117,7 @@ fn an_access_key_secret_is_shown_once() {
     else {
         panic!("the secret")
     };
+    let secret = secret.expose().to_owned();
     snapshot(&mut runtime, "more", "access_key_secret");
     runtime.press(Key::Char('c')).unwrap();
     runtime.press(Key::Esc).unwrap();

@@ -59,6 +59,9 @@ fn deliveries_page_at_the_end_of_the_table() {
         s.admin.webhooks.deliveries.rows().len() == 63
     });
     assert_eq!(runtime.state().admin.webhooks.deliveries.next, None);
+    // A refresh would drop the older page: it waits for `r`.
+    assert!(runtime.state().admin.webhooks.poll.paused);
+    wait_for_text(&mut runtime, "deliveries paused");
     snapshot(&mut runtime, "webhooks", "deliveries_paged");
 }
 
@@ -97,6 +100,7 @@ fn create_with_an_inline_error_then_the_secret_shown_once() {
     else {
         panic!("the secret")
     };
+    let secret = secret.expose().to_owned();
     let text = runtime.screen_text().unwrap();
     assert!(text.contains(&secret), "{text}");
     snapshot(&mut runtime, "webhooks", "secret_once");
