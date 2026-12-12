@@ -107,7 +107,6 @@ pub(crate) struct Inner {
     feed: feed::FakeFeed,
     /// The report audit verification returns; `None` passes.
     audit: Option<AuditReport>,
-    #[expect(dead_code, reason = "read by the first admin call of the fake")]
     pub(crate) admin: FakeAdmin,
     #[expect(dead_code, reason = "read by the first operator call of the fake")]
     pub(crate) operator: FakeOperator,
