@@ -2,7 +2,8 @@
 //! `<name>.partial` first, and the file appears under its own name only once every byte is
 //! written. A failure (or a drop before [`NewFile::finish`]) removes the partial file, so a
 //! retry under the same name works and nothing half-written looks like a real export. An
-//! existing file is never replaced.
+//! existing file is never replaced. On unix the file is owner-only (0600): an audit log names
+//! subjects and nodes.
 
 use std::ffi::OsString;
 use std::fs::File;
@@ -28,9 +29,11 @@ impl NewFile {
             return Err(local(path, &exists));
         }
         let partial = partial_of(path);
-        let file = std::fs::OpenOptions::new()
-            .write(true)
-            .create_new(true)
+        let mut options = std::fs::OpenOptions::new();
+        options.write(true).create_new(true);
+        #[cfg(unix)]
+        std::os::unix::fs::OpenOptionsExt::mode(&mut options, 0o600);
+        let file = options
             .open(&partial)
             .map_err(|error| local(&partial, &error))?;
         Ok(Self {
@@ -91,6 +94,19 @@ mod tests {
         file.finish().unwrap();
         assert_eq!(std::fs::read(&path).unwrap(), b"{\"seq\":1}\n");
         assert!(!dir.path().join("audit.jsonl.partial").exists());
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn the_export_is_readable_by_its_owner_only() {
+        use std::os::unix::fs::PermissionsExt;
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join("audit.jsonl");
+        let mut file = NewFile::create(&path).unwrap();
+        file.write(b"{\"seq\":1}\n").unwrap();
+        file.finish().unwrap();
+        let mode = std::fs::metadata(&path).unwrap().permissions().mode();
+        assert_eq!(mode & 0o777, 0o600);
     }
 
     #[test]
