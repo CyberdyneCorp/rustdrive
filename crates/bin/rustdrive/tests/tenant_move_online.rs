@@ -29,10 +29,15 @@
 //!   time leaves the tenant unfenced and the move back in `catching_up`, and the next attempt
 //!   fences.
 //!
+//! The exit gate's isolation and fallback tests (tasks 9.1 and 9.4) are in
+//! `tenant_move_online/exit_gate.rs`.
+//!
 //! The logical tests run one at a time and drop the replication objects a failure leaves;
 //! `.github/workflows/online-move.yml` runs them.
 #![allow(clippy::unwrap_used, clippy::expect_used, reason = "test code")]
 
+#[path = "tenant_move_online/exit_gate.rs"]
+mod exit_gate;
 mod support;
 
 use std::collections::{BTreeMap, BTreeSet};

@@ -109,6 +109,14 @@ Every shard that may be a source or destination of an online move needs:
 | `hostssl <db> rustdrive_replication <peer shard CIDR> scram-sha-256` in `pg_hba.conf`, port 5432 open between shard servers | source | the destination server connects to the source server |
 | The CA of the source's certificate on the destination server | destination | `sslmode=verify-full` |
 
+When an item is missing, `--mode online` refuses and names it with its shard and what was found
+(`rustdrive admin shard check-replication <from> <to>` lists the same), and `--mode auto` runs a
+fenced move instead. `.github/workflows/online-move.yml` checks both with a source at
+`wal_level = replica` and every other item met (task 9.4), and, after an online move between
+shards holding other tenants, that neither shard holds a row of a tenant placed elsewhere and
+that the move's publication was exactly the manifest's tables with the tenant's row filter
+(task 9.1).
+
 Secrets, as files on the worker nodes that run the mover only (never API nodes):
 
 | Setting | Holds |

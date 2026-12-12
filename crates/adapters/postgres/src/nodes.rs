@@ -11,6 +11,10 @@
 //! Quarantined nodes (`nodes.quarantined`, decision B9) are filtered out of `get`, `get_many`,
 //! `get_for_update`, `find_child`, `list_children`, `shared_children` and `list_subtree`; only
 //! `get_quarantined_for_update`, `quarantined_before` and `quarantined_among` read them.
+//!
+//! A large delete runs in parts (phase 9, L16): `next_delete_part` locks the next part (leaves,
+//! or the whole rest deepest first once it fits) and `delete_nodes` deletes exactly it. A
+//! trashed node deleted in parts is `nodes.purging` (1290) until its last part.
 
 use std::collections::BTreeMap;
 
@@ -810,28 +814,220 @@ impl TreeRepo for PgTx {
             .collect())
     }
 
-    /// Only tenants `active` on this shard (phase 8, T5; see `residency.rs`).
-    async fn trash_roots_before(
+    /// No sort of the subtree: the first `limit + 1` nodes of the subtree, which are all of it
+    /// when there are at most `limit`; otherwise the first `limit` leaves the scan meets, each
+    /// checked with one probe of `nodes_children` (`OFFSET 0` keeps the planner from turning
+    /// the `NOT EXISTS` into a hash anti-join over the whole table). Both still walk the
+    /// subtree's `nodes_path` entries in a bitmap, about 12 ms per 200,000 nodes on a laptop;
+    /// the heap scan stops at the limit. The rows the first read locks are in the subtree
+    /// being deleted.
+    async fn next_delete_part(
         &mut self,
-        cutoff: Timestamp,
+        tenant: TenantId,
+        id: NodeId,
         limit: u16,
-    ) -> Result<Vec<(TenantId, NodeId)>, AppError> {
-        let rows = sqlx::query!(
-            r#"SELECT tenant_id, id FROM nodes
-               WHERE trash_root_id = id AND trashed_at < $1
-                 AND tenant_id IN (SELECT tenant_id FROM tenant_residency WHERE state = 'active')
-               ORDER BY trashed_at
-               LIMIT $2"#,
-            cutoff,
+    ) -> Result<Vec<Node>, AppError> {
+        let rows = sqlx::query_as!(
+            NodeRow,
+            r#"SELECT d.tenant_id, d.id, d.drive_id, d.parent_id, d.kind, d.shortcut_target_id,
+                      d.name, d.depth, d.mime_type, d.size, d.current_version_id, d.description,
+                      d.confidential, d.revision, d.trashed_at, d.trashed_by, d.trash_root_id,
+                      d.created_by, d.created_at, d.updated_at
+               FROM nodes r
+               JOIN nodes d ON d.tenant_id = r.tenant_id AND d.path <@ r.path
+               WHERE r.tenant_id = $1 AND r.id = $2
+               LIMIT $3
+               FOR UPDATE OF d"#,
+            tenant.as_uuid(),
+            id.as_uuid(),
+            i64::from(limit) + 1,
+        )
+        .fetch_all(self.conn())
+        .await
+        .map_err(db_err)?;
+        if rows.len() <= usize::from(limit) {
+            let mut nodes = into_nodes(rows)?;
+            nodes.sort_by(|a, b| b.depth.cmp(&a.depth).then(a.id.cmp(&b.id)));
+            return Ok(nodes);
+        }
+        let rows = sqlx::query_as!(
+            NodeRow,
+            r#"SELECT d.tenant_id, d.id, d.drive_id, d.parent_id, d.kind, d.shortcut_target_id,
+                      d.name, d.depth, d.mime_type, d.size, d.current_version_id, d.description,
+                      d.confidential, d.revision, d.trashed_at, d.trashed_by, d.trash_root_id,
+                      d.created_by, d.created_at, d.updated_at
+               FROM nodes r
+               JOIN nodes d ON d.tenant_id = r.tenant_id AND d.path <@ r.path
+               WHERE r.tenant_id = $1 AND r.id = $2
+                 AND NOT EXISTS (
+                     SELECT 1 FROM nodes c WHERE c.tenant_id = d.tenant_id AND c.parent_id = d.id
+                     OFFSET 0
+                 )
+               LIMIT $3
+               FOR UPDATE OF d"#,
+            tenant.as_uuid(),
+            id.as_uuid(),
             i64::from(limit),
         )
         .fetch_all(self.conn())
         .await
         .map_err(db_err)?;
-        Ok(rows
+        into_nodes(rows)
+    }
+
+    async fn delete_nodes(
+        &mut self,
+        tenant: TenantId,
+        ids: &[NodeId],
+    ) -> Result<Vec<DeletedNode>, AppError> {
+        let ids: Vec<Uuid> = ids.iter().map(NodeId::as_uuid).collect();
+        // One statement: the parent key is checked once every listed node is gone, and the
+        // versions are read in the statement's snapshot, before their cascade.
+        let rows = sqlx::query!(
+            r#"WITH gone AS (
+                   DELETE FROM nodes WHERE tenant_id = $1 AND id = ANY($2) RETURNING id
+               )
+               SELECT g.id AS "id!", v.blob_id AS "blob_id?"
+               FROM gone g
+               LEFT JOIN versions v ON v.tenant_id = $1 AND v.node_id = g.id"#,
+            tenant.as_uuid(),
+            &ids,
+        )
+        .fetch_all(self.conn())
+        .await
+        .map_err(db_err)?;
+        let mut deleted: BTreeMap<Uuid, Vec<BlobId>> = BTreeMap::new();
+        for row in rows {
+            let blobs = deleted.entry(row.id).or_default();
+            blobs.extend(row.blob_id.map(BlobId::from_uuid));
+        }
+        Ok(deleted
+            .into_iter()
+            .map(|(node, blobs)| DeletedNode {
+                node: NodeId::from_uuid(node),
+                blobs,
+            })
+            .collect())
+    }
+
+    async fn trash_roots_within(
+        &mut self,
+        tenant: TenantId,
+        id: NodeId,
+    ) -> Result<Vec<Node>, AppError> {
+        let rows = sqlx::query_as!(
+            NodeRow,
+            r#"SELECT d.tenant_id, d.id, d.drive_id, d.parent_id, d.kind, d.shortcut_target_id,
+                      d.name, d.depth, d.mime_type, d.size, d.current_version_id, d.description,
+                      d.confidential, d.revision, d.trashed_at, d.trashed_by, d.trash_root_id,
+                      d.created_by, d.created_at, d.updated_at
+               FROM nodes r
+               JOIN nodes d ON d.tenant_id = r.tenant_id AND d.path <@ r.path AND d.id <> r.id
+               WHERE r.tenant_id = $1 AND r.id = $2 AND d.trash_root_id = d.id
+               ORDER BY d.depth, d.id"#,
+            tenant.as_uuid(),
+            id.as_uuid(),
+        )
+        .fetch_all(self.conn())
+        .await
+        .map_err(db_err)?;
+        into_nodes(rows)
+    }
+
+    async fn mark_purging(&mut self, tenant: TenantId, id: NodeId) -> Result<(), AppError> {
+        let done = sqlx::query!(
+            "UPDATE nodes SET purging = true
+             WHERE tenant_id = $1 AND id = $2 AND trashed_at IS NOT NULL",
+            tenant.as_uuid(),
+            id.as_uuid(),
+        )
+        .execute(self.conn())
+        .await
+        .map_err(db_err)?;
+        if done.rows_affected() == 0 {
+            return Err(AppError::internal(
+                "only a trashed node is deleted in parts",
+            ));
+        }
+        Ok(())
+    }
+
+    async fn is_purging(&mut self, tenant: TenantId, id: NodeId) -> Result<bool, AppError> {
+        let purging = sqlx::query_scalar!(
+            "SELECT purging FROM nodes WHERE tenant_id = $1 AND id = $2",
+            tenant.as_uuid(),
+            id.as_uuid(),
+        )
+        .fetch_optional(self.conn())
+        .await
+        .map_err(db_err)?;
+        Ok(purging.unwrap_or(false))
+    }
+
+    async fn purging_in_trash_item(
+        &mut self,
+        tenant: TenantId,
+        root: NodeId,
+    ) -> Result<bool, AppError> {
+        // `nodes_purging` holds the few nodes being deleted in parts.
+        let purging = sqlx::query_scalar!(
+            r#"SELECT EXISTS (
+                   SELECT 1 FROM nodes
+                   WHERE tenant_id = $1 AND purging AND trash_root_id = $2
+               ) AS "purging!""#,
+            tenant.as_uuid(),
+            root.as_uuid(),
+        )
+        .fetch_one(self.conn())
+        .await
+        .map_err(db_err)?;
+        Ok(purging)
+    }
+
+    /// Only tenants `active` on this shard (phase 8, T5; see `residency.rs`). Two reads, each
+    /// an index walk: the purging nodes (`nodes_purging`), then the oldest expired trash roots
+    /// (`nodes_trash_expiry`) up to the rest of `limit`.
+    async fn trash_roots_before(
+        &mut self,
+        cutoff: Timestamp,
+        limit: u16,
+    ) -> Result<Vec<(TenantId, NodeId)>, AppError> {
+        let purging = sqlx::query!(
+            r#"SELECT tenant_id, id FROM nodes
+               WHERE purging
+                 AND tenant_id IN (SELECT tenant_id FROM tenant_residency WHERE state = 'active')
+               LIMIT $1"#,
+            i64::from(limit),
+        )
+        .fetch_all(self.conn())
+        .await
+        .map_err(db_err)?;
+        let mut due: Vec<(TenantId, NodeId)> = purging
             .into_iter()
             .map(|r| (TenantId::from_uuid(r.tenant_id), NodeId::from_uuid(r.id)))
-            .collect())
+            .collect();
+        let rest = usize::from(limit).saturating_sub(due.len());
+        if rest == 0 {
+            return Ok(due);
+        }
+        let expired = sqlx::query!(
+            r#"SELECT tenant_id, id FROM nodes
+               WHERE trash_root_id = id AND trashed_at < $1 AND NOT purging
+                 AND tenant_id IN (SELECT tenant_id FROM tenant_residency WHERE state = 'active')
+               ORDER BY trashed_at
+               LIMIT $2"#,
+            cutoff,
+            i64::try_from(rest).unwrap_or(i64::MAX),
+        )
+        .fetch_all(self.conn())
+        .await
+        .map_err(db_err)?;
+        due.extend(
+            expired
+                .into_iter()
+                .map(|r| (TenantId::from_uuid(r.tenant_id), NodeId::from_uuid(r.id))),
+        );
+        Ok(due)
     }
 
     async fn quarantine(&mut self, tenant: TenantId, id: NodeId) -> Result<(), AppError> {

@@ -45,6 +45,14 @@ name: Online tenant move
 # crates/bin/rustdrive/tests/metrics_contract.rs (task 6.2, decision L18) scrapes a worker node
 # running an online move of a writing tenant there: every L18 series appears, with a shard label
 # where the contract has one and never a tenant label.
+# The exit gate (tasks 9.1 and 9.4) adds, in crates/bin/rustdrive/tests/tenant_move_online/
+# exit_gate.rs: an online move between shards that both hold other tenants, one of them with a
+# row in every table a move copies, after which a sweep of every tenant-keyed table finds no row
+# of a tenant placed elsewhere on either shard, while the move synced the source's publication
+# (pg_publication_tables) being exactly the manifest's tables with the tenant's row filter; and,
+# with s0 on a third server at wal_level = replica (PG_LOGICAL_REPLICA_PORT below), `--mode
+# online` refusing with wal_level as the one missing prerequisite and `--mode auto` moving the
+# tenant fenced.
 # Every test runs by name through scripts/run_named_tests.sh with --require, so a missing
 # variable fails the step instead of letting the tests skip.
 
@@ -63,6 +71,7 @@ on:
       - crates/bin/rustdrive/src/admin/tenant_move.rs
       - crates/bin/rustdrive/src/wiring/moves.rs
       - crates/bin/rustdrive/tests/tenant_move_online.rs
+      - crates/bin/rustdrive/tests/tenant_move_online/**
       - crates/bin/rustdrive/tests/replication_janitor.rs
       - crates/client/tests/move_cursors.rs
       - crates/bin/rustdrive/tests/metrics_contract.rs
@@ -91,6 +100,9 @@ jobs:
   logical-facts:
     runs-on: ubuntu-24.04
     timeout-minutes: 60
+    env:
+      # Also starts the wal_level = replica server of the fallback test (task 9.4).
+      PG_LOGICAL_REPLICA_PORT: "25463"
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
       - uses: ./.github/actions/setup-rust
@@ -143,6 +155,17 @@ jobs:
             a_long_job_delays_the_fence_without_failing_writes \
             a_fence_lock_timeout_retries_without_fencing \
             a_fence_over_the_budget_unfences_then_the_last_attempt_aborts
+      - name: Exit gate on two shards (tasks 9.1, 9.4)
+        run: |
+          scripts/run_named_tests.sh \
+            --require RUSTDRIVE_LOGICAL_PUBLISHER_URL \
+            --require RUSTDRIVE_LOGICAL_SUBSCRIBER_URL \
+            --require RUSTDRIVE_LOGICAL_PUBLISHER_CONNINFO \
+            --require RUSTDRIVE_LOGICAL_REPLICA_URL \
+            --require RUSTDRIVE_LOGICAL_REPLICA_CONNINFO \
+            rustdrive tenant_move_online \
+            exit_gate::an_online_move_brings_no_row_of_another_tenant_and_publishes_the_manifest \
+            exit_gate::a_source_at_wal_level_replica_refuses_online_and_moves_fenced_under_auto
       - name: Cursor continuity across an online move (task 3.6)
         run: |
           scripts/run_named_tests.sh \
@@ -195,6 +218,7 @@ jobs:
         run: |
           docker logs rustdrive-logical-publisher
           docker logs rustdrive-logical-subscriber
+          docker logs rustdrive-logical-replica
       - name: Stop the servers
         if: always()
         run: scripts/pg_logical_pair.sh down

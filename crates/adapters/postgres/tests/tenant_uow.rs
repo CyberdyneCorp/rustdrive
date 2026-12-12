@@ -840,3 +840,177 @@ async fn a_fence_gets_the_gate_while_a_simple_upload_writes_to_the_blob_store() 
         "the second upload dedups and writes nothing"
     );
 }
+
+// --- large deletes never hold the gate for their whole run (phase 9, L16, task 8.5) ------------
+
+/// Subfolders of [`large_trash`]'s folder, and folders in each: 5,000 nodes below it.
+const SUBFOLDERS: i64 = 50;
+const PER_SUBFOLDER: i64 = 99;
+
+/// Seeds `count` folders in each node of `tenant` that `parents` selects (`$2` is `big`).
+async fn seed_folders(db: &Database, tenant: TenantId, big: NodeId, parents: &str, count: i64) {
+    let sql = format!(
+        "INSERT INTO nodes (tenant_id, id, drive_id, parent_id, kind, name, path, depth, \
+         created_by) \
+         SELECT tenant_id, child, drive_id, id, 'folder', 'n' || i, \
+                path || text2ltree(replace(child::text, '-', '')), depth + 1, 'alice' \
+         FROM (SELECT p.*, gen_random_uuid() AS child, i \
+               FROM nodes p CROSS JOIN generate_series(1, {count}) i \
+               WHERE p.tenant_id = $1 AND {parents}) seeded"
+    );
+    sqlx::query(sqlx::AssertSqlSafe(sql))
+        .bind(tenant.as_uuid())
+        .bind(big.as_uuid())
+        .execute(db.pool())
+        .await
+        .unwrap();
+}
+
+/// Folder `big` in the caller's home with [`SUBFOLDERS`] folders of [`PER_SUBFOLDER`] folders
+/// each, trashed by the caller. Returns it and its node count.
+async fn large_trash(s: &Services, ctx: &RequestContext, db: &Database) -> (NodeId, i64) {
+    let cmd = tree::CreateFolder {
+        parent: home(s, ctx).await,
+        name: "big".into(),
+    };
+    let big = tree::create_folder(s, ctx, cmd).await.unwrap().id;
+    seed_folders(db, ctx.tenant, big, "p.id = $2", SUBFOLDERS).await;
+    seed_folders(db, ctx.tenant, big, "p.parent_id = $2", PER_SUBFOLDER).await;
+    tree::trash_node(s, ctx, big).await.unwrap();
+    (big, 1 + SUBFOLDERS * (1 + PER_SUBFOLDER))
+}
+
+/// The two large-delete tests run one at a time: each keeps a shard busy deleting 5,000 nodes,
+/// and on a small CI runner running both at once slows each part of the other.
+static LARGE_DELETES: tokio::sync::Mutex<()> = tokio::sync::Mutex::const_new(());
+
+/// Takes the fence's lock on `tenant`'s gate over and over until `work` ends, as the online
+/// fence does (L16, `move.online` defaults): an attempt waits up to `fence_lock_attempts`
+/// times `fence_lock_timeout` (3 x 500 ms) for the exclusive lock, in a transaction, and holds
+/// it 20 ms when granted. Returns, per attempt, whether it was granted within those waits and
+/// how many nodes of `big`'s trash were left then.
+async fn fence_during<T>(
+    pool: &sqlx::PgPool,
+    tenant: TenantId,
+    big: NodeId,
+    work: &tokio::task::JoinHandle<T>,
+) -> Vec<(bool, i64)> {
+    let online = rustdrive_application::tenancy::moves::OnlineSettings::default();
+    let lock_timeout = format!(
+        "SET LOCAL lock_timeout = '{}ms'",
+        online.fence_lock_timeout.as_millis()
+    );
+    let mut attempts = Vec::new();
+    while !work.is_finished() {
+        let mut granted = None;
+        for _ in 0..online.fence_lock_attempts {
+            let mut tx = pool.begin().await.unwrap();
+            sqlx::query(sqlx::AssertSqlSafe(lock_timeout.clone()))
+                .execute(&mut *tx)
+                .await
+                .unwrap();
+            let fence =
+                sqlx::query("SELECT pg_advisory_xact_lock($1, rustdrive_tenant_lock_key($2))")
+                    .bind(0x5244_0005_i32)
+                    .bind(tenant.as_uuid())
+                    .execute(&mut *tx)
+                    .await;
+            if fence.is_ok() {
+                let left: i64 = sqlx::query_scalar(
+                    "SELECT count(*) FROM nodes WHERE tenant_id = $1 AND trash_root_id = $2",
+                )
+                .bind(tenant.as_uuid())
+                .bind(big.as_uuid())
+                .fetch_one(&mut *tx)
+                .await
+                .unwrap();
+                tokio::time::sleep(std::time::Duration::from_millis(20)).await;
+                granted = Some(left);
+            }
+            tx.rollback().await.unwrap();
+            if granted.is_some() {
+                break;
+            }
+        }
+        attempts.push((granted.is_some(), granted.unwrap_or(-1)));
+        tokio::time::sleep(std::time::Duration::from_millis(5)).await;
+    }
+    attempts
+}
+
+/// Every fence attempt got the gate within its waits, and at least one did while part of the
+/// trash was gone and part was left. The second holds only if the delete commits in parts (one
+/// transaction shows all of the trash or none of it), so it does not depend on the runner's
+/// speed; the first is the fence's budget.
+fn assert_fenced_midway(attempts: &[(bool, i64)], total: i64) {
+    let refused = attempts.iter().filter(|(granted, _)| !granted).count();
+    assert_eq!(refused, 0, "fence attempts refused: {attempts:?}");
+    assert!(
+        attempts.iter().any(|(_, left)| 0 < *left && *left < total),
+        "no attempt while the delete ran: {attempts:?}"
+    );
+}
+
+/// Regression (task 8.5): the trash purge deleted an expired folder with its whole subtree in
+/// one gated transaction, so a fence waited for all of it.
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn a_fence_gets_the_gate_while_a_large_trash_is_purged() {
+    use rustdrive_application::fakes::FakeSingletonLock;
+    use rustdrive_application::jobs::{SingletonRunner, Step};
+    use rustdrive_application::usecases::tree::TrashPurge;
+
+    let _serial = LARGE_DELETES.lock().await;
+
+    let Some(db) = migrated_db().await else {
+        return;
+    };
+    let ctx = sign_in(&db).await;
+    let bound = gated_shard("s0", &db).for_tenant(ctx.tenant, PlacementEpoch::FIRST);
+    let (big, total) = large_trash(&bound, &ctx, &db).await;
+    let clock = Arc::new(FakeClock::default());
+    clock.advance(std::time::Duration::from_hours(24 * 31));
+    let purge = TrashPurge::new(
+        Arc::new(PgUnitOfWork::new(&db)),
+        clock,
+        bound.settings.trash_retention,
+    );
+    let mut runner = SingletonRunner::new(Arc::new(FakeSingletonLock::default()), Arc::new(purge));
+
+    let work = tokio::spawn(async move { runner.step().await.unwrap() });
+    let attempts = fence_during(db.pool(), ctx.tenant, big, &work).await;
+
+    assert_eq!(work.await.unwrap(), Step::Ran);
+    assert_eq!(
+        folders(&db, ctx.tenant).await,
+        1,
+        "only the home folder is left"
+    );
+    assert_fenced_midway(&attempts, total);
+}
+
+/// Regression (task 8.5): emptying the trash deleted every trashed item with its subtree in
+/// one gated transaction.
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn a_fence_gets_the_gate_while_a_large_trash_is_emptied() {
+    let _serial = LARGE_DELETES.lock().await;
+    let Some(db) = migrated_db().await else {
+        return;
+    };
+    let ctx = sign_in(&db).await;
+    let bound = gated_shard("s0", &db).for_tenant(ctx.tenant, PlacementEpoch::FIRST);
+    let (big, total) = large_trash(&bound, &ctx, &db).await;
+    let drive = drives::list_drives(&bound, &ctx).await.unwrap()[0].drive.id;
+    let s = Services::clone(&bound);
+    let caller = ctx.clone();
+
+    let work = tokio::spawn(async move { tree::empty_trash(&s, &caller, drive).await.unwrap() });
+    let attempts = fence_during(db.pool(), ctx.tenant, big, &work).await;
+
+    assert_eq!(work.await.unwrap(), 1);
+    assert_eq!(
+        folders(&db, ctx.tenant).await,
+        1,
+        "only the home folder is left"
+    );
+    assert_fenced_midway(&attempts, total);
+}

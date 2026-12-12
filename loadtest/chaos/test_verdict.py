@@ -92,6 +92,20 @@ class TimelineAndAuditTest(unittest.TestCase):
         self.assertEqual((failed["ok"], failed["failed"]), (False, ["org-b"]))
         self.assertFalse(verdict.audit([])["ok"])
 
+    def test_an_expected_tenant_not_verified_fails(self):
+        self.assertTrue(verdict.audit([["org-a", "0"], ["org-b", "0"]], ["org-b"])["ok"])
+        missing = verdict.audit([["org-a", "0"]], ["org-b"])
+        self.assertEqual((missing["ok"], missing["missing"]), (False, ["org-b"]))
+        self.assertFalse(verdict.audit([["org-a"]])["ok"], "a row without its exit code")
+
+    def test_expect_from_the_command_line(self):
+        work = Path(tempfile.mkdtemp())
+        (work / "audit.tsv").write_text("org-a\t0\norg-b\t0\n")
+        args = ["audit", "--results", str(work / "audit.tsv"), "--out", str(work / "a.json")]
+        self.assertEqual(verdict.main(args + ["--expect", "org-a", "--expect", "org-b"]), 0)
+        self.assertEqual(verdict.main(args + ["--expect", "org-c"]), 1)
+        self.assertEqual(json.loads((work / "a.json").read_text())["missing"], ["org-c"])
+
 
 def probe(sent, status, code=None, took=0.1):
     return {"sent": sent, "answered": sent + took, "status": status, "code": code}

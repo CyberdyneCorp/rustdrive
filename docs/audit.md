@@ -10,8 +10,8 @@ An audit entry comes from an event that was written in the same transaction as t
 | --- | --- |
 | Denied access (403 or 404 because of authorization) | `authz.denied` |
 | An MCP tool call refused for a missing scope or permission (phase 4b) | `mcp.tool_denied` |
-| Permanent deletion of a file or a version | `file.deleted`, `version.deleted` |
-| Emptying the trash | `trash.emptied` |
+| Permanent deletion of a file or a version (a large folder: one `file.deleted` per part of at most 500 nodes, `partial` until the last) | `file.deleted`, `version.deleted` |
+| Emptying the trash (each item also gets its `file.deleted`, `reason: trash_emptied`) | `trash.emptied` |
 | A quarantined upload the virus scan flagged and deleted (with the signature name) | `file.infected` |
 | A quarantined upload never scanned in time, deleted by the quarantine sweep | `file.quarantine_expired` |
 | Shared-drive membership changes | `drive.member_added`, `drive.member_removed` |

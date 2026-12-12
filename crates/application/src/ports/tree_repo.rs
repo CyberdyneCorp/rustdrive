@@ -194,9 +194,55 @@ pub trait TreeRepo: Send {
         id: NodeId,
     ) -> Result<Vec<DeletedNode>, AppError>;
 
-    /// Trash roots trashed before `cutoff`, in any tenant: the retention purge singleton's
-    /// work list. One of the two cross-tenant reads of this port, with
-    /// [`Self::quarantined_before`].
+    /// The next part of a batched delete of the subtree of `id` (phase 9, L16), locked until
+    /// the transaction ends, quarantined nodes included: the whole subtree, deepest first and
+    /// `id` last, when it has at most `limit` nodes; otherwise up to `limit` nodes without a
+    /// child (leaves), which never includes `id`. Either list is closed under descendants, so
+    /// deleting it leaves no child without its parent. What it reads is bounded by about
+    /// `limit` nodes, not by the subtree.
+    async fn next_delete_part(
+        &mut self,
+        tenant: TenantId,
+        id: NodeId,
+        limit: u16,
+    ) -> Result<Vec<Node>, AppError>;
+
+    /// Deletes exactly `ids`, their versions and stars. Returns what was deleted. A node whose
+    /// child is not among `ids` cannot be deleted (the parent key refuses the statement).
+    async fn delete_nodes(
+        &mut self,
+        tenant: TenantId,
+        ids: &[NodeId],
+    ) -> Result<Vec<DeletedNode>, AppError>;
+
+    /// The nodes strictly inside the subtree of `id` that were trashed on their own (trash
+    /// roots other than `id`), parents before children.
+    async fn trash_roots_within(
+        &mut self,
+        tenant: TenantId,
+        id: NodeId,
+    ) -> Result<Vec<Node>, AppError>;
+
+    /// Marks trashed node `id` as being deleted for good in parts (phase 9, L16): from now on
+    /// restoring it, or the trash root it was trashed with, is refused, and the retention purge
+    /// finishes it whatever its age. A live node cannot be marked (an internal error).
+    async fn mark_purging(&mut self, tenant: TenantId, id: NodeId) -> Result<(), AppError>;
+
+    /// Whether `id` was marked with [`Self::mark_purging`].
+    async fn is_purging(&mut self, tenant: TenantId, id: NodeId) -> Result<bool, AppError>;
+
+    /// Whether a node trashed with trash root `root` (`root` included) is marked with
+    /// [`Self::mark_purging`]: `root` cannot be restored while one is.
+    async fn purging_in_trash_item(
+        &mut self,
+        tenant: TenantId,
+        root: NodeId,
+    ) -> Result<bool, AppError>;
+
+    /// Every node being deleted in parts ([`Self::mark_purging`]) whatever its age, then trash
+    /// roots trashed before `cutoff`, oldest first, at most `limit` in all, in any tenant: the
+    /// retention purge singleton's work list. One of the two cross-tenant reads of this port,
+    /// with [`Self::quarantined_before`].
     async fn trash_roots_before(
         &mut self,
         cutoff: Timestamp,
