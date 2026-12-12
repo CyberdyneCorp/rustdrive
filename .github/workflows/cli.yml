@@ -2,7 +2,11 @@ name: CLI and MCP
 
 # Phase 4b (openspec/changes/archive/2026-12-09-phase-4b-mcp-cli, decisions C14 and C15). Its three jobs are
 # meant to be required status checks of `main` (branch protection; docs/ci.md):
-# - `termite-free`: the CLI and the client crate it is built on never depend on Termite (D10).
+# - `termite-free`: Termite stays out of the server crates and the client (visual-refresh V5;
+#   decision D10, "the CLI never depends on Termite", was reversed: the CLI renders its output
+#   with Termite now). The checked crates come from `cargo metadata`: rustdrive-domain,
+#   -application, -api-types, -crypto, -client and every crate under crates/adapters and
+#   crates/interfaces, so new adapters and interfaces are covered without editing this file.
 # - `cli-e2e`: the CLI's end-to-end suite (crates/cli/tests/e2e_*.rs) against a served
 #   `api,worker` node, started the way scripts/smoke/run.sh starts it (the `test_issuer` example
 #   instead of Pyloros). Named steps first run the tests the exit gate names (tasks 3.1-3.8)
@@ -34,15 +38,15 @@ env:
   RUST_BACKTRACE: "1"
 
 jobs:
-  # `cargo tree -i termite-tui` would error while Termite is absent from the lock file, so the
-  # check reads the whole normal and build dependency tree of both crates, for every target.
+  # The check reads the whole normal and build dependency tree of each crate, for every target,
+  # so Termite reached through any other crate (rustdrive-tui, rustdrive-cli) fails it too.
   termite-free:
     runs-on: ubuntu-24.04
     timeout-minutes: 15
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
       - uses: ./.github/actions/setup-rust
-      - name: rustdrive-cli and rustdrive-client have no Termite dependency
+      - name: The server crates and rustdrive-client have no Termite dependency
         run: |
           # Lines are `<package> v<version> [(<source>)]`; any package named termite* fails.
           termite_lines() { grep -iE '^termite' || true; }
@@ -52,14 +56,29 @@ jobs:
             echo "::error::the Termite matcher missed a Termite package line"
             exit 1
           fi
-          tree=$(cargo tree --locked -p rustdrive-cli -p rustdrive-client -e normal,build --target all --prefix none)
+          core='["rustdrive-domain","rustdrive-application","rustdrive-api-types","rustdrive-crypto","rustdrive-client"]'
+          crates=$(cargo metadata --locked --format-version 1 --no-deps | jq -r --argjson core "$core" '
+            .packages[]
+            | select((.name as $n | $core | index($n)) or (.manifest_path | test("/crates/(adapters|interfaces)/")))
+            | .name')
+          # A renamed core crate must not silently drop out of the check.
+          for name in $(jq -r '.[]' <<<"$core"); do
+            if ! grep -qx "$name" <<<"$crates"; then
+              echo "::error::$name is not a workspace package; update the termite-free list"
+              exit 1
+            fi
+          done
+          tree=""
+          for name in $crates; do
+            tree+=$(cargo tree --locked -p "$name" -e normal,build --target all --prefix none)$'\n'
+          done
           found=$(termite_lines <<<"$tree")
           if [ -n "$found" ]; then
-            echo "::error::rustdrive-cli or rustdrive-client depends on Termite (decision D10):"
+            echo "::error::a server crate or rustdrive-client depends on Termite (visual-refresh V5):"
             echo "$found"
             exit 1
           fi
-          echo "checked $(sort -u <<<"$tree" | wc -l) packages: no Termite"
+          echo "checked $(wc -l <<<"$crates") crates, $(sort -u <<<"$tree" | wc -l) packages: no Termite"
 
   cli-e2e:
     runs-on: ubuntu-24.04
