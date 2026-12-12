@@ -955,10 +955,11 @@ fn assert_fenced_midway(attempts: &[(bool, i64)], total: i64) {
 /// one gated transaction, so a fence waited for all of it.
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
 async fn a_fence_gets_the_gate_while_a_large_trash_is_purged() {
-    let _serial = LARGE_DELETES.lock().await;
     use rustdrive_application::fakes::FakeSingletonLock;
     use rustdrive_application::jobs::{SingletonRunner, Step};
     use rustdrive_application::usecases::tree::TrashPurge;
+
+    let _serial = LARGE_DELETES.lock().await;
 
     let Some(db) = migrated_db().await else {
         return;
