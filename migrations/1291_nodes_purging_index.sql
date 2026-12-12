@@ -1,0 +1,12 @@
+-- no-transaction
+-- Phase 9 (decision L16, task 8.5): the nodes being deleted in parts (1290), which the
+-- `trash.purge` singleton reads first and a restore checks. Few are at a time.
+--
+-- `CREATE INDEX CONCURRENTLY` cannot run inside a transaction, so this file is marked
+-- `-- no-transaction` (its first line, read by sqlx) and holds this one statement only, like
+-- 1100.
+--
+-- Duration: two scans of `nodes`, without blocking reads or writes; each phase first waits for
+-- every older transaction to end. An interrupted build leaves an invalid index that
+-- `IF NOT EXISTS` keeps: drop `nodes_purging` and run the migration again.
+CREATE INDEX CONCURRENTLY IF NOT EXISTS nodes_purging ON nodes (tenant_id, id) WHERE purging;
