@@ -1713,6 +1713,154 @@ async fn caller_scoped_operations_and_upload_sessions() {
 }
 
 // ---------------------------------------------------------------------------------------------
+// The operator API (tui-console K11): one permission, `drive.operator.read`, held in the
+// operator organization, plus the `rustdrive:admin` scope. No tenant role reaches it.
+
+/// Who calls an operator endpoint.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum OperatorRole {
+    Guest,
+    Member,
+    /// A tenant admin with every product permission and scope.
+    TenantAdmin,
+    /// Holds the install permission, but the token lacks `rustdrive:admin`.
+    OperatorWithoutAdminScope,
+    Operator,
+}
+
+impl OperatorRole {
+    const ALL: [Self; 5] = [
+        Self::Guest,
+        Self::Member,
+        Self::TenantAdmin,
+        Self::OperatorWithoutAdminScope,
+        Self::Operator,
+    ];
+
+    fn ctx(self, world: &FakeWorld) -> RequestContext {
+        let operator_read = || BTreeSet::from([rustdrive_domain::InstallPermission::OperatorRead]);
+        match self {
+            Self::Guest => TokenRole::Guest.ctx(world),
+            Self::Member => TokenRole::Member.ctx(world),
+            Self::TenantAdmin => world.admin_ctx("root"),
+            Self::OperatorWithoutAdminScope => {
+                let mut ctx = world.ctx("op");
+                ctx.install_permissions = operator_read();
+                ctx
+            }
+            Self::Operator => {
+                let mut ctx = world.admin_ctx("op");
+                ctx.install_permissions = operator_read();
+                ctx
+            }
+        }
+    }
+
+    /// The answer's status and problem code.
+    fn expected(self) -> (u16, Option<&'static str>) {
+        match self {
+            Self::Operator => (200, None),
+            Self::TenantAdmin => (403, Some("forbidden")),
+            _ => (403, Some("insufficient_scope")),
+        }
+    }
+}
+
+fn operator_rows() -> [(&'static str, &'static str); 8] {
+    [
+        ("getOperatorOverview", "/v1/operator/overview"),
+        ("listOperatorShards", "/v1/operator/shards"),
+        ("listOperatorTenants", "/v1/operator/tenants"),
+        ("getOperatorTenant", "/v1/operator/tenants/org-a"),
+        ("listOperatorMoves", "/v1/operator/moves"),
+        (
+            "getOperatorMove",
+            "/v1/operator/moves/00000000-0000-0000-0000-00000000beef",
+        ),
+        ("getOperatorUsage", "/v1/operator/usage"),
+        ("getOperatorJobs", "/v1/operator/jobs"),
+    ]
+}
+
+/// Operator services over empty fakes holding organization `org-a`'s placement.
+fn operator_services() -> Arc<rustdrive_application::operator::OperatorServices> {
+    use rustdrive_application::fakes::tenant_directory::FakeTenantDirectory;
+    use rustdrive_application::fakes::{FakeClock, FakeIds, FakeOperatorCatalog};
+    use rustdrive_application::operator::{AnswerCache, NodeInfo, OperatorServices};
+    use rustdrive_application::ports::Clock as _;
+    use rustdrive_domain::shard::{Placement, PlacementEpoch, PlacementState, ShardId};
+    let directory = FakeTenantDirectory::new(Arc::new(FakeIds::default()));
+    directory.put_placement(Placement {
+        tenant: rustdrive_domain::TenantId::from_uuid(uuid::Uuid::from_u128(1)),
+        org: rustdrive_domain::OrgId::new("org-a"),
+        short_id: "000000000001".into(),
+        shard: ShardId::parse("s0").unwrap(),
+        epoch: PlacementEpoch(1),
+        state: PlacementState::Active,
+    });
+    let clock = Arc::new(FakeClock::default());
+    Arc::new(OperatorServices {
+        catalog: Arc::new(FakeOperatorCatalog::default()),
+        directory: Arc::new(directory),
+        shards: Vec::new(),
+        shard_timeout: Duration::from_secs(5),
+        probe_timeout: Duration::from_secs(1),
+        node: NodeInfo {
+            version: "test".into(),
+            roles: Vec::new(),
+            started_at: clock.now(),
+        },
+        clock,
+        cache: AnswerCache::disabled(),
+        limit: None,
+    })
+}
+
+/// Only an operator (`drive.operator.read` and `rustdrive:admin`) reads the operator API; a
+/// token without the admin scope is `insufficient_scope`, a tenant admin `forbidden`. An
+/// unknown move answers 404 to the operator alone: nobody else learns whether it exists.
+#[tokio::test]
+async fn operator_operations_answer_to_operators_only() {
+    let mut failures = Vec::new();
+    for (op, path) in operator_rows() {
+        for role in OperatorRole::ALL {
+            let world = FakeWorld::new();
+            let auth = FakeAuthenticator::default();
+            auth.insert(TOKEN, role.ctx(&world));
+            let state = AppState {
+                auth: Arc::new(auth),
+                router: Arc::new(TenantRouter::single(world.services.clone())),
+            };
+            let health = ApiState {
+                probes: Vec::new(),
+                draining: Arc::new(AtomicBool::new(false)),
+                probe_timeout: Duration::from_secs(1),
+            };
+            let app = rustdrive_http::router_with_operator(
+                health,
+                state,
+                rustdrive_http::PageTokens::ephemeral(),
+                Some(operator_services()),
+            );
+            let reply = send(&app, TOKEN, &Call::get(path)).await;
+            let (mut want, code) = role.expected();
+            if role == OperatorRole::Operator && op == "getOperatorMove" {
+                want = 404;
+            }
+            let code_ok = code.is_none_or(|c| reply.body["code"] == c);
+            if reply.status.as_u16() != want || !code_ok {
+                failures.push(format!("{op} as {role:?}: {} {}", reply.status, reply.body));
+            }
+        }
+    }
+    assert!(
+        failures.is_empty(),
+        "operator table:\n{}",
+        failures.join("\n")
+    );
+}
+
+// ---------------------------------------------------------------------------------------------
 // Coverage.
 
 /// Public token routes: no caller role is involved, the token alone decides (their negative
@@ -1775,6 +1923,7 @@ fn every_operation_has_a_row() {
     covered.extend(drive_rows().iter().map(|r| r.op));
     covered.extend(product_rows().iter().map(|r| r.op));
     covered.extend(catalog_rows().iter().map(|r| r.op));
+    covered.extend(operator_rows().iter().map(|r| r.0));
     covered.extend([
         "startCursor",
         "listChanges",

@@ -20,4 +20,8 @@ pub struct Me {
     pub permissions: Vec<String>,
     /// The token's Rustdrive scopes, such as `rustdrive:read`.
     pub scopes: Vec<String>,
+    /// Installation-wide permissions: `drive.operator.read` when the operator API is enabled
+    /// and the caller holds it in the operator organization; empty otherwise (tui-console K11).
+    #[serde(default)]
+    pub install_permissions: Vec<String>,
 }

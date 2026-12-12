@@ -194,6 +194,7 @@ mod tests {
     #[test]
     fn whoami_names_the_user_and_the_organization() {
         let me = Me {
+            install_permissions: Vec::new(),
             subject: "alice".into(),
             tenant_id: Uuid::nil(),
             roles: vec!["member".into()],
@@ -214,6 +215,7 @@ mod tests {
     #[test]
     fn whoami_on_a_terminal_is_a_panel() {
         let me = Me {
+            install_permissions: Vec::new(),
             subject: "alice".into(),
             tenant_id: Uuid::nil(),
             roles: vec![],

@@ -42,8 +42,12 @@ fn document_is_openapi_3_1_with_bearer_security() {
     // 38 phase-1 operations; phase 2 adds 6 sharing, 3 link, 4 request, 4 public and 6 group
     // operations; phase 3 adds 4 metadata, 3 schema, 6 label, 5 annotation and 5 comment
     // operations; phase 4a adds 3 access-key and 3 bucket-alias operations, phase 4b `getMe`;
-    // phase 5 adds the change stream, 7 webhook, 5 hook, 4 binding and 2 egress operations.
-    assert_eq!(operations, 123, "every operation of phases 1 to 6");
+    // phase 5 adds the change stream, 7 webhook, 5 hook, 4 binding and 2 egress operations;
+    // tui-console adds the 8 read-only operator operations.
+    assert_eq!(
+        operations, 131,
+        "every operation of phases 1 to 6 and the operator API"
+    );
     assert!(doc["components"]["schemas"]["Problem"].is_object());
 }
 

@@ -2,10 +2,12 @@
 //! file-request routes.
 
 pub mod extractor;
+pub mod operator;
 pub mod permissions;
 pub mod public_token;
 
 pub use extractor::{Admin, Authenticated, Read, RequireScope, ScopeMarker, Write};
+pub use operator::RequireOperator;
 pub use permissions::{
     AdminAudit, AdminGroups, AdminHooks, AdminJobs, AdminKeys, AdminMetadataSchemas, ArweaveUpload,
     CreateSharedDrive, ManageWebhooks, NoPermission, PermissionMarker, PinIpfs, PublishSite,

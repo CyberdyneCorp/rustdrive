@@ -1154,7 +1154,10 @@ export interface paths {
             path?: never;
             cookie?: never;
         };
-        /** Describe the caller: subject, tenant, product roles, effective permissions and token scopes. */
+        /**
+         * Describe the caller: subject, tenant, product roles, effective permissions, token scopes and
+         *     install permissions (`drive.operator.read` for an operator).
+         */
         get: operations["getMe"];
         put?: never;
         post?: never;
@@ -1196,6 +1199,142 @@ export interface paths {
         };
         /** One namespace's schema: the latest version, or `version`. */
         get: operations["getMetadataSchema"];
+        put?: never;
+        post?: never;
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
+    "/v1/operator/jobs": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        /** The job backlog per shard and kind. */
+        get: operations["getOperatorJobs"];
+        put?: never;
+        post?: never;
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
+    "/v1/operator/moves": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        /** One page of tenant moves, newest first. */
+        get: operations["listOperatorMoves"];
+        put?: never;
+        post?: never;
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
+    "/v1/operator/moves/{moveId}": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        /** One move with a summary of its verification. */
+        get: operations["getOperatorMove"];
+        put?: never;
+        post?: never;
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
+    "/v1/operator/overview": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        /** The installation at a glance: shards, tenants, moves, and cross-shard totals. */
+        get: operations["getOperatorOverview"];
+        put?: never;
+        post?: never;
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
+    "/v1/operator/shards": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        /** Every registered shard with its tenant count and this node's readiness of it. */
+        get: operations["listOperatorShards"];
+        put?: never;
+        post?: never;
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
+    "/v1/operator/tenants": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        /** One page of placements with each tenant's storage and routing-key counts. */
+        get: operations["listOperatorTenants"];
+        put?: never;
+        post?: never;
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
+    "/v1/operator/tenants/{orgId}": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        /** One organization's placement with its storage, audit state and moves. */
+        get: operations["getOperatorTenant"];
+        put?: never;
+        post?: never;
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
+    "/v1/operator/usage": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        /** Storage per shard and the largest tenants across shards. */
+        get: operations["getOperatorUsage"];
         put?: never;
         post?: never;
         delete?: never;
@@ -1712,6 +1851,15 @@ export interface components {
         AuditPage: {
             entries: components["schemas"]["AuditEntry"][];
             nextPageToken?: string | null;
+        };
+        AuditTotals: {
+            /**
+             * Format: int64
+             * @description Tenants whose last periodic verification failed.
+             */
+            failed: number;
+            /** Format: int64 */
+            neverVerified: number;
         };
         /** Format: binary */
         Binary: string;
@@ -2378,6 +2526,19 @@ export interface components {
         };
         /** @enum {string} */
         JobState: "queued" | "running" | "succeeded" | "dead";
+        JobTotals: {
+            /** Format: int64 */
+            dead: number;
+            /**
+             * Format: int64
+             * @description The longest wait of a due queued job on any shard that answered.
+             */
+            oldestDueSeconds?: number | null;
+            /** Format: int64 */
+            queued: number;
+            /** Format: int64 */
+            running: number;
+        };
         KeyRotation: {
             /** Format: date-time */
             finishedAt?: string | null;
@@ -2452,6 +2613,11 @@ export interface components {
          *     about other users.
          */
         Me: {
+            /**
+             * @description Installation-wide permissions: `drive.operator.read` when the operator API is enabled
+             *     and the caller holds it in the operator organization; empty otherwise (tui-console K11).
+             */
+            installPermissions?: string[];
             /** @description Effective product permissions, such as `drive.create_shared` or `drive.admin.audit`. */
             permissions: string[];
             /** @description Product roles in that tenant: `admin`, `member`, `guest`. */
@@ -2507,6 +2673,212 @@ export interface components {
         MetadataSchemaList: {
             nextPageToken?: string | null;
             schemas: components["schemas"]["MetadataSchema"][];
+        };
+        MoveCounts: {
+            /** @description Unfinished moves by step. */
+            byStep: {
+                [key: string]: number;
+            };
+            /** Format: int64 */
+            unfinished: number;
+        };
+        /** @description The node that answered. Behind a load balancer each answer may come from another node. */
+        NodeFigures: {
+            /**
+             * Format: int64
+             * @description Plaintext bytes this node sent since it started.
+             */
+            downloadBytes: number;
+            roles: string[];
+            /** Format: date-time */
+            startedAt: string;
+            /**
+             * Format: int64
+             * @description Plaintext bytes this node received since it started.
+             */
+            uploadBytes: number;
+            version: string;
+        };
+        /** @description A tenant's audit chain and its last periodic verification. */
+        OperatorAuditState: {
+            /** Format: int64 */
+            failedSeq?: number | null;
+            /** Format: int64 */
+            headSeq?: number | null;
+            /** @description `ok`, `failed`, or `null` when never verified. */
+            status?: string | null;
+            /** Format: date-time */
+            verifiedAt?: string | null;
+            /** Format: int64 */
+            verifiedSeq: number;
+        };
+        /** @description `GET /v1/operator/jobs`. */
+        OperatorJobs: {
+            /** Format: date-time */
+            generatedAt: string;
+            rows: components["schemas"]["ShardJobs"][];
+            shardsFailed: components["schemas"]["ShardFailed"][];
+        };
+        /** @description One tenant move with its mode's step sequence. */
+        OperatorMove: {
+            abortRequested: boolean;
+            /** @description At most 300 characters. */
+            error?: string | null;
+            /** Format: int64 */
+            estimateSeconds?: number | null;
+            /** Format: int32 */
+            fenceAttempts: number;
+            /** Format: date-time */
+            finishedAt?: string | null;
+            from: string;
+            /** Format: uuid */
+            id: string;
+            /** @description `fenced` or `online`. */
+            mode: string;
+            /** @description `null` when the catalog no longer places the tenant. */
+            orgId?: string | null;
+            /** Format: date-time */
+            startedAt: string;
+            step: string;
+            /**
+             * Format: int32
+             * @description `step`'s index in `steps`; `null` once aborted.
+             */
+            stepIndex?: number | null;
+            /** Format: date-time */
+            stepStartedAt: string;
+            /** @description The mode's steps in order; `aborted` is outside it. */
+            steps: string[];
+            /** Format: uuid */
+            tenantId: string;
+            to: string;
+            verifyMode: string;
+        };
+        /** @description `GET /v1/operator/moves/{moveId}`. */
+        OperatorMoveDetail: {
+            /** Format: date-time */
+            fencedAt?: string | null;
+            force: boolean;
+            /** Format: date-time */
+            generatedAt: string;
+            /** @description Whether a node holds the move's lease (never which node). */
+            leaseHeld: boolean;
+            move: components["schemas"]["OperatorMove"];
+            /**
+             * Format: int64
+             * @description Online moves only: chunks verification pass 1 has compared.
+             */
+            pass1Chunks?: number | null;
+            /** @description Who started the move (`cli:<user>`). */
+            startedBy: string;
+            /**
+             * Format: int32
+             * @description Online moves only.
+             */
+            syncRestarts?: number | null;
+            verification?: components["schemas"]["VerificationSummary"] | null;
+        };
+        /** @description `GET /v1/operator/moves`. */
+        OperatorMovePage: {
+            /** Format: date-time */
+            generatedAt: string;
+            moves: components["schemas"]["OperatorMove"][];
+            nextPageToken?: string | null;
+        };
+        /** @description `GET /v1/operator/overview`. */
+        OperatorOverview: {
+            audit: components["schemas"]["AuditTotals"];
+            /** Format: date-time */
+            generatedAt: string;
+            jobs: components["schemas"]["JobTotals"];
+            moves: components["schemas"]["MoveCounts"];
+            node: components["schemas"]["NodeFigures"];
+            shards: components["schemas"]["ShardCounts"];
+            shardsFailed: components["schemas"]["ShardFailed"][];
+            tenants: components["schemas"]["TenantCounts"];
+            usage: components["schemas"]["UsageTotals"];
+        };
+        /** @description One registered shard. */
+        OperatorShard: {
+            acceptsTenants: boolean;
+            id: string;
+            /** @description The answering node's probe; `null` when the node does not serve the shard. */
+            ready?: boolean | null;
+            /** @description Why the probe failed: `probe_failed` or `probe_timeout`. */
+            reason?: string | null;
+            /** @description `active`, `draining` or `retired`. */
+            state: string;
+            /** Format: int64 */
+            tenants: number;
+            /** Format: int32 */
+            weight: number;
+        };
+        /** @description `GET /v1/operator/shards`. */
+        OperatorShardList: {
+            /** Format: date-time */
+            generatedAt: string;
+            shards: components["schemas"]["OperatorShard"][];
+        };
+        /** @description One tenant of a page. */
+        OperatorTenant: {
+            /** Format: int64 */
+            blobs?: number | null;
+            /**
+             * Format: int64
+             * @description `null` when the tenant's shard did not answer (it is in `shardsFailed`).
+             */
+            bytes?: number | null;
+            /** Format: int64 */
+            epoch: number;
+            orgId: string;
+            /** Format: int64 */
+            quotaBytes?: number | null;
+            routingKeys: components["schemas"]["RoutingKeyCounts"];
+            shard: string;
+            /** @description `provisioning`, `active` or `moving`. */
+            state: string;
+            /** Format: uuid */
+            tenantId: string;
+        };
+        /** @description `GET /v1/operator/tenants/{orgId}`. */
+        OperatorTenantDetail: {
+            audit?: components["schemas"]["OperatorAuditState"] | null;
+            /** Format: int64 */
+            blobs?: number | null;
+            /** Format: int64 */
+            bytes?: number | null;
+            /** Format: int64 */
+            epoch: number;
+            /** Format: date-time */
+            generatedAt: string;
+            /** @description Newest first, at most 20. */
+            moves: components["schemas"]["OperatorMove"][];
+            orgId: string;
+            /** Format: int64 */
+            quotaBytes?: number | null;
+            shard: string;
+            shardsFailed: components["schemas"]["ShardFailed"][];
+            /** @description The tenant's object-key prefix (`t/<shortId>/`). */
+            shortId: string;
+            state: string;
+            /** Format: uuid */
+            tenantId: string;
+        };
+        /** @description `GET /v1/operator/tenants`. */
+        OperatorTenantPage: {
+            /** Format: date-time */
+            generatedAt: string;
+            nextPageToken?: string | null;
+            shardsFailed: components["schemas"]["ShardFailed"][];
+            tenants: components["schemas"]["OperatorTenant"][];
+        };
+        /** @description `GET /v1/operator/usage`. */
+        OperatorUsage: {
+            /** Format: date-time */
+            generatedAt: string;
+            shards: components["schemas"]["ShardUsage"][];
+            shardsFailed: components["schemas"]["ShardFailed"][];
+            top: components["schemas"]["TopTenant"][];
         };
         /** @enum {string} */
         OrderBy: "name" | "modifiedTime" | "size" | "createdTime";
@@ -2711,6 +3083,17 @@ export interface components {
         };
         /** @enum {string} */
         RotationState: "running" | "completed" | "failed";
+        /** @description How many live routing keys of each kind a tenant holds. Counts only, never a key. */
+        RoutingKeyCounts: {
+            /** Format: int64 */
+            accessKey: number;
+            /** Format: int64 */
+            fileRequest: number;
+            /** Format: int64 */
+            shareLink: number;
+            /** Format: int64 */
+            siteSlug: number;
+        };
         /** @description The file's copy in the installation's own storage. */
         RustfsState: {
             /** @description The current version's ciphertext is stored. */
@@ -2726,6 +3109,53 @@ export interface components {
              * @example /status
              */
             pointer: string;
+        };
+        ShardCounts: {
+            /** Format: int64 */
+            active: number;
+            /** Format: int64 */
+            draining: number;
+            /**
+             * Format: int64
+             * @description Served shards whose probe on the answering node passed.
+             */
+            ready: number;
+            /** Format: int64 */
+            retired: number;
+            /** Format: int64 */
+            unready: number;
+        };
+        /**
+         * @description A shard that did not answer a fan-out within the time allowed. Its figures are left out of
+         *     every total, never counted as zero.
+         */
+        ShardFailed: {
+            /** @description Why, at most 300 characters, without connection details. */
+            reason: string;
+            shard: string;
+        };
+        /** @description One shard's backlog of one job kind. */
+        ShardJobs: {
+            /** Format: int64 */
+            dead: number;
+            kind: string;
+            /** Format: int64 */
+            oldestDueSeconds?: number | null;
+            /** Format: int64 */
+            queued: number;
+            /** Format: int64 */
+            running: number;
+            shard: string;
+        };
+        /** @description One shard's storage. */
+        ShardUsage: {
+            /** Format: int64 */
+            blobs: number;
+            /** Format: int64 */
+            bytes: number;
+            shard: string;
+            /** Format: int64 */
+            tenants: number;
         };
         /** @description A share link as its managers see it. The token is never part of it. */
         ShareLink: {
@@ -2894,6 +3324,27 @@ export interface components {
          * @enum {string}
          */
         SubjectType: "user" | "group" | "org";
+        TenantCounts: {
+            /** Format: int64 */
+            active: number;
+            /** Format: int64 */
+            moving: number;
+            /** Format: int64 */
+            provisioning: number;
+        };
+        /** @description One of the largest tenants. */
+        TopTenant: {
+            /** Format: int64 */
+            blobs: number;
+            /** Format: int64 */
+            bytes: number;
+            orgId: string;
+            /** Format: int64 */
+            quotaBytes?: number | null;
+            shard: string;
+            /** Format: uuid */
+            tenantId: string;
+        };
         /**
          * @description `POST /v1/files/{fileId}/transfer-ownership`: make another user of the tenant the owner
          *     (personal drives only; owner only).
@@ -3018,6 +3469,24 @@ export interface components {
         };
         /** @enum {string} */
         UploadType: "media";
+        UsageTotals: {
+            /** Format: int64 */
+            blobs: number;
+            /** Format: int64 */
+            bytes: number;
+            /**
+             * Format: int64
+             * @description The sum of the quotas that are set.
+             */
+            quotaBytes: number;
+        };
+        /** @description What the verifying step found, as counts. */
+        VerificationSummary: {
+            /** Format: int64 */
+            tablesChecked: number;
+            /** Format: int64 */
+            tablesDiffering: number;
+        };
         VerifyAuditReport: {
             anchors?: components["schemas"]["AnchorCheck"] | null;
             /**
@@ -6628,6 +7097,260 @@ export interface operations {
                 };
                 content: {
                     "application/json": components["schemas"]["MetadataSchema"];
+                };
+            };
+            /** @description Error */
+            default: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/problem+json": components["schemas"]["Problem"];
+                };
+            };
+        };
+    };
+    getOperatorJobs: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            /** @description The job backlog */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["OperatorJobs"];
+                };
+            };
+            /** @description Error */
+            default: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/problem+json": components["schemas"]["Problem"];
+                };
+            };
+        };
+    };
+    listOperatorMoves: {
+        parameters: {
+            query?: {
+                /** @description `unfinished` (default), `finished` or `all`. */
+                state?: string;
+                /** @description 1–500, default 100. */
+                pageSize?: number;
+                pageToken?: string;
+            };
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            /** @description One page of moves */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["OperatorMovePage"];
+                };
+            };
+            /** @description Error */
+            default: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/problem+json": components["schemas"]["Problem"];
+                };
+            };
+        };
+    };
+    getOperatorMove: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path: {
+                moveId: string;
+            };
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            /** @description The move */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["OperatorMoveDetail"];
+                };
+            };
+            /** @description Error */
+            default: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/problem+json": components["schemas"]["Problem"];
+                };
+            };
+        };
+    };
+    getOperatorOverview: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            /** @description The overview */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["OperatorOverview"];
+                };
+            };
+            /** @description Error */
+            default: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/problem+json": components["schemas"]["Problem"];
+                };
+            };
+        };
+    };
+    listOperatorShards: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            /** @description The shards */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["OperatorShardList"];
+                };
+            };
+            /** @description Error */
+            default: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/problem+json": components["schemas"]["Problem"];
+                };
+            };
+        };
+    };
+    listOperatorTenants: {
+        parameters: {
+            query?: {
+                /** @description Only tenants placed on this shard. */
+                shard?: string;
+                /** @description Only tenants in this placement state: `provisioning`, `active` or `moving`. */
+                state?: string;
+                /** @description 1–500, default 100. */
+                pageSize?: number;
+                pageToken?: string;
+            };
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            /** @description One page of tenants */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["OperatorTenantPage"];
+                };
+            };
+            /** @description Error */
+            default: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/problem+json": components["schemas"]["Problem"];
+                };
+            };
+        };
+    };
+    getOperatorTenant: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path: {
+                /** @description The organization ID */
+                orgId: string;
+            };
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            /** @description The tenant */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["OperatorTenantDetail"];
+                };
+            };
+            /** @description Error */
+            default: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/problem+json": components["schemas"]["Problem"];
+                };
+            };
+        };
+    };
+    getOperatorUsage: {
+        parameters: {
+            query?: {
+                /** @description How many of the largest tenants to list: 1–100, default 20. */
+                top?: number;
+            };
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            /** @description Storage use */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["OperatorUsage"];
                 };
             };
             /** @description Error */
