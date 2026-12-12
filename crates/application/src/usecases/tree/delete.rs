@@ -1,9 +1,12 @@
 //! Permanent delete and emptying the trash. Both need manage access: the owner of a personal
 //! drive or an organizer of a shared drive (a member who can read gets 403, decision A15).
+//!
+//! Both delete in bounded parts, one transaction each (phase 9, L16; see [`super::parts`]).
 
 use rustdrive_domain::{Access, DomainError, DriveId, EventKind, NewEvent, NodeId, Scope};
 
-use super::{Listing, list_all, lock_node, remove_subtree};
+use super::parts::Deleter;
+use super::{Listing, list_all, lock_node};
 use crate::context::RequestContext;
 use crate::error::AppError;
 use crate::usecases::{Services, access, locks};
@@ -11,32 +14,34 @@ use crate::usecases::{Services, access, locks};
 /// Deletes a node, its subtree, their versions and stars for good, releases their blob
 /// references, and records `file.deleted` (audited). The node may be live or trashed. Items
 /// under it that were trashed on their own stay in the trash, moved to the drive root.
+///
+/// A subtree larger than `delete_part_nodes` is deleted in parts, each with its own
+/// `file.deleted` (`partial` until the last); the first such part moves what is left to the
+/// trash, marked purging, so a stop between two parts leaves it there for the trash purge to
+/// finish, and it can no longer be restored.
 pub async fn delete_node(s: &Services, ctx: &RequestContext, id: NodeId) -> Result<(), AppError> {
     ctx.require_scope(Scope::Write)?;
     access::authorize_node(s, ctx, id, Access::Manage).await?;
+    let deleter = user_deleter(s, ctx, None);
     let mut tx = s.uow.begin().await?;
     let node = lock_node(tx.as_mut(), ctx.tenant, id).await?;
     if node.is_root() {
         return Err(DomainError::DriveRoot.into());
     }
     locks::ensure_detachable(tx.as_mut(), ctx, &node, s.clock.now()).await?;
-    let removed = remove_subtree(tx.as_mut(), ctx.tenant, id).await?;
-    let event = NewEvent::new(
-        ctx.tenant,
-        EventKind::FileDeleted,
-        Some(ctx.subject.clone()),
-    )
-    .node(&node)
-    .field("name", node.name.as_str())
-    .field("nodes", removed);
-    tx.events().append(&event).await?;
-    tx.commit().await
+    let part = deleter.commit_part(tx, &node).await?;
+    if !part.done {
+        deleter.finish(s.uow.as_ref(), ctx.tenant, id).await?;
+    }
+    Ok(())
 }
 
-/// Deletes everything in `drive`'s trash for good and records one `trash.emptied` (audited)
-/// with the number of items and nodes. Returns how many items (trash roots) were deleted.
-/// An item trashed before its folder is deleted on its own, not with the folder, so each
-/// listed item is deleted exactly once.
+/// Deletes everything in `drive`'s trash for good, one trashed item per transaction (a large
+/// one in parts), each with its audited `file.deleted` (`reason: trash_emptied`), then records
+/// one `trash.emptied` (audited) with the number of items and nodes. Returns how many items
+/// (trash roots) were deleted. An item trashed before its folder is deleted on its own, not
+/// with the folder, so each listed item is deleted exactly once; an item restored meanwhile is
+/// skipped.
 pub async fn empty_trash(
     s: &Services,
     ctx: &RequestContext,
@@ -46,9 +51,17 @@ pub async fn empty_trash(
     access::authorize_drive(s, ctx, drive, Access::Manage).await?;
     let mut tx = s.uow.begin().await?;
     let roots = list_all(tx.as_mut(), ctx.tenant, Listing::Trash(drive)).await?;
-    let mut nodes = 0;
+    tx.rollback().await?;
+    let deleter = user_deleter(s, ctx, Some("trash_emptied"));
+    let (mut items, mut nodes) = (0, 0);
     for root in &roots {
-        nodes += remove_subtree(tx.as_mut(), ctx.tenant, root.id).await?;
+        let removed = deleter
+            .delete_trash_root(s.uow.as_ref(), ctx.tenant, root.id)
+            .await?;
+        if let Some(removed) = removed {
+            items += 1;
+            nodes += removed;
+        }
     }
     let event = NewEvent::new(
         ctx.tenant,
@@ -56,11 +69,21 @@ pub async fn empty_trash(
         Some(ctx.subject.clone()),
     )
     .drive(drive)
-    .field("items", roots.len())
+    .field("items", items)
     .field("nodes", nodes);
+    let mut tx = s.uow.begin().await?;
     tx.events().append(&event).await?;
     tx.commit().await?;
-    Ok(roots.len())
+    Ok(items)
+}
+
+fn user_deleter(s: &Services, ctx: &RequestContext, reason: Option<&'static str>) -> Deleter {
+    Deleter {
+        actor: Some(ctx.subject.clone()),
+        reason,
+        limit: s.settings.delete_part_nodes,
+        now: s.clock.now(),
+    }
 }
 
 #[cfg(test)]
@@ -68,8 +91,28 @@ mod tests {
     use super::*;
     use rustdrive_domain::DriveRole;
 
-    use super::super::testing::{file, folder, refcount, stored};
-    use super::super::{UpdateNode, copy_node, trash_node, update_node};
+    use super::super::testing::{
+        assert_consistent, big_folder, file, folder, node_count, refcount, stored,
+    };
+    use super::super::{UpdateNode, copy_node, restore_node, trash_node, update_node};
+    use crate::ports::page::PageRequest;
+
+    /// A world whose deletes remove two nodes per transaction.
+    fn small_parts() -> FakeWorld {
+        let mut world = FakeWorld::new();
+        world.services.settings.delete_part_nodes = 2;
+        world
+    }
+
+    /// The trash roots `drive`'s trash lists.
+    async fn trash_of(world: &FakeWorld, drive: DriveId) -> Vec<NodeId> {
+        let page = PageRequest::first(50);
+        let ctx = world.ctx("alice");
+        let trash = super::super::list_trash(&world.services, &ctx, drive, &page)
+            .await
+            .unwrap();
+        trash.items.iter().map(|v| v.node.id).collect()
+    }
     use crate::error::ErrorCode;
     use crate::fakes::FakeWorld;
 
@@ -221,5 +264,171 @@ mod tests {
             .unwrap();
         let listed: Vec<NodeId> = trash.items.iter().map(|v| v.node.id).collect();
         assert_eq!(listed, vec![x.id], "still listed in the trash");
+    }
+
+    /// Phase 9 (L16, task 8.5): a live folder of nine nodes, two per transaction, goes in five
+    /// parts, each with an audited `file.deleted` by the caller; an item trashed on its own
+    /// inside it is moved to the drive root by the first part and stays in the trash.
+    #[tokio::test]
+    async fn deleting_a_large_folder_runs_in_parts_each_audited() {
+        let world = small_parts();
+        let (drive, root) = world.personal_drive("alice").await;
+        let ctx = world.ctx("alice");
+        let (big, blobs) = big_folder(&world, root.id).await;
+        let (x, kept_blob) = file(&world, &big, "x.pdf", 1).await;
+        trash_node(&world.services, &ctx, x.id).await.unwrap();
+        let before = node_count(&world).await;
+
+        delete_node(&world.services, &ctx, big.id).await.unwrap();
+
+        assert_eq!(node_count(&world).await, before - 9);
+        assert!(stored(&world, big.id).await.is_none());
+        for blob in blobs {
+            assert_eq!(refcount(&world, blob).await, 0);
+        }
+        assert_eq!(refcount(&world, kept_blob).await, 1);
+        assert_eq!(stored(&world, x.id).await.unwrap().parent, Some(root.id));
+        assert_eq!(trash_of(&world, drive.id).await, vec![x.id]);
+        assert_consistent(&world, before).await;
+        let events = world.uow.events_of(EventKind::FileDeleted).await;
+        assert_eq!(events.len(), 5);
+        let partial: Vec<bool> = events
+            .iter()
+            .map(|e| e.payload.contains_key("partial"))
+            .collect();
+        assert_eq!(partial, vec![true, true, true, true, false]);
+        let nodes: u64 = events
+            .iter()
+            .map(|e| e.payload["nodes"].as_u64().unwrap())
+            .sum();
+        assert_eq!(nodes, 9);
+        for event in &events {
+            assert_eq!(event.node, Some(big.id));
+            assert_eq!(event.actor, Some(ctx.subject.clone()));
+            assert!(event.audited);
+        }
+    }
+
+    /// A delete that stops after any of its parts leaves a consistent tree; what is left is in
+    /// the trash, cannot be restored, and deleting it again finishes it.
+    #[tokio::test]
+    async fn a_delete_stopped_after_any_part_is_consistent_and_a_retry_finishes_it() {
+        for committed in 1..5 {
+            let world = small_parts();
+            let (drive, root) = world.personal_drive("alice").await;
+            let ctx = world.ctx("alice");
+            let (big, blobs) = big_folder(&world, root.id).await;
+            let before = node_count(&world).await;
+            world.uow.fail_commit_number(committed + 1);
+
+            let err = delete_node(&world.services, &ctx, big.id)
+                .await
+                .unwrap_err();
+
+            assert_eq!(err.code(), ErrorCode::Unavailable);
+            assert_eq!(node_count(&world).await, before - 2 * committed);
+            assert_consistent(&world, before).await;
+            let left = stored(&world, big.id).await.unwrap();
+            assert_eq!(left.trash.map(|t| t.root), Some(big.id), "{committed}");
+            assert_eq!(trash_of(&world, drive.id).await, vec![big.id]);
+            let refused = restore_node(&world.services, &ctx, big.id).await;
+            assert_eq!(refused.unwrap_err().code(), ErrorCode::Conflict);
+
+            delete_node(&world.services, &ctx, big.id).await.unwrap();
+
+            assert_eq!(node_count(&world).await, before - 9);
+            assert_consistent(&world, before).await;
+            for blob in &blobs {
+                assert_eq!(refcount(&world, *blob).await, 0);
+            }
+            assert_eq!(trash_of(&world, drive.id).await, Vec::<NodeId>::new());
+        }
+    }
+
+    /// Emptying deletes one item per transaction (a large one in parts), each with an audited
+    /// `file.deleted` (`reason: trash_emptied`), then records `trash.emptied`.
+    #[tokio::test]
+    async fn emptying_the_trash_deletes_item_by_item_each_audited() {
+        let world = small_parts();
+        let (drive, root) = world.personal_drive("alice").await;
+        let ctx = world.ctx("alice");
+        let (big, _) = big_folder(&world, root.id).await;
+        let (g, _) = file(&world, &root, "g.pdf", 1).await;
+        trash_node(&world.services, &ctx, big.id).await.unwrap();
+        trash_node(&world.services, &ctx, g.id).await.unwrap();
+        let before = node_count(&world).await;
+
+        let items = empty_trash(&world.services, &ctx, drive.id).await.unwrap();
+
+        assert_eq!(items, 2);
+        assert_eq!(node_count(&world).await, before - 10);
+        assert_consistent(&world, before).await;
+        let deleted = world.uow.events_of(EventKind::FileDeleted).await;
+        assert_eq!(deleted.len(), 6, "one for g, five parts for big");
+        assert!(
+            deleted
+                .iter()
+                .all(|e| e.payload["reason"] == "trash_emptied")
+        );
+        assert!(deleted.iter().all(|e| e.audited));
+        let emptied = world.uow.events_of(EventKind::TrashEmptied).await;
+        assert_eq!(emptied.len(), 1);
+        assert_eq!(emptied[0].payload["items"], 2);
+        assert_eq!(emptied[0].payload["nodes"], 10);
+    }
+
+    /// An empty-trash stopped between two items keeps the items it did not reach (and a
+    /// partly deleted one) in the trash; emptying again finishes.
+    #[tokio::test]
+    async fn an_empty_trash_stopped_midway_is_finished_by_emptying_again() {
+        let world = small_parts();
+        let (drive, root) = world.personal_drive("alice").await;
+        let ctx = world.ctx("alice");
+        let (g, _) = file(&world, &root, "g.pdf", 1).await;
+        let (big, _) = big_folder(&world, root.id).await;
+        trash_node(&world.services, &ctx, g.id).await.unwrap();
+        world.clock.advance(std::time::Duration::from_secs(1));
+        trash_node(&world.services, &ctx, big.id).await.unwrap();
+        let before = node_count(&world).await;
+        // Newest first: big's first two parts commit, the third fails.
+        world.uow.fail_commit_number(3);
+
+        let err = empty_trash(&world.services, &ctx, drive.id)
+            .await
+            .unwrap_err();
+
+        assert_eq!(err.code(), ErrorCode::Unavailable);
+        assert_consistent(&world, before).await;
+        assert_eq!(trash_of(&world, drive.id).await, vec![big.id, g.id]);
+        let emptied = world.uow.events_of(EventKind::TrashEmptied).await;
+        assert_eq!(emptied.len(), 0, "no summary before the last item");
+
+        let items = empty_trash(&world.services, &ctx, drive.id).await.unwrap();
+
+        assert_eq!(items, 2);
+        assert_eq!(trash_of(&world, drive.id).await, Vec::<NodeId>::new());
+        assert_eq!(node_count(&world).await, before - 10);
+        assert_consistent(&world, before).await;
+    }
+
+    /// A trashed item restored before emptying reaches it is skipped, not deleted.
+    #[tokio::test]
+    async fn emptying_skips_an_item_restored_meanwhile() {
+        let world = FakeWorld::new();
+        let (drive, root) = world.personal_drive("alice").await;
+        let ctx = world.ctx("alice");
+        let a = folder(&world, "alice", root.id, "a").await;
+        trash_node(&world.services, &ctx, a.id).await.unwrap();
+        let deleter = user_deleter(&world.services, &ctx, None);
+        restore_node(&world.services, &ctx, a.id).await.unwrap();
+
+        let removed = deleter
+            .delete_trash_root(world.uow.as_ref(), world.tenant(), a.id)
+            .await
+            .unwrap();
+
+        assert_eq!(removed, None);
+        assert!(stored(&world, a.id).await.is_some());
+        assert_eq!(trash_of(&world, drive.id).await, Vec::<NodeId>::new());
     }
 }

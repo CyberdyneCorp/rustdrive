@@ -11,6 +11,7 @@ mod copy;
 mod create;
 mod delete;
 mod ensure_path;
+mod parts;
 mod purge;
 mod read;
 mod trash;
@@ -30,13 +31,11 @@ pub use update::{UpdateNode, update_node};
 
 use std::collections::HashSet;
 
-use rustdrive_domain::{
-    DomainError, DriveId, Node, NodeId, NodeKind, NodeName, RelationshipOp, TenantId,
-};
+use rustdrive_domain::{DomainError, DriveId, Node, NodeId, NodeKind, NodeName, TenantId};
 
 use crate::context::RequestContext;
 use crate::error::AppError;
-use crate::outbox::tuples::{enqueue, parent_of, reparent};
+use crate::outbox::tuples::{enqueue, reparent};
 use crate::ports::page::PageRequest;
 use crate::ports::tree_repo::{ChildQuery, DeletedNode};
 use crate::uow::Tx;
@@ -151,34 +150,11 @@ pub(crate) async fn subtree_nodes(
     list_all(tx, tenant, Listing::Subtree(id)).await
 }
 
-/// Deletes `id` and its subtree for good and releases one blob reference per deleted
-/// version. Returns how many nodes were deleted.
-///
-/// Items inside the subtree that were trashed on their own (before their folder) are trash
-/// roots the user still sees in the trash: they move, still trashed, to the drive root
-/// instead of dying with the folder, so restoring them later lands at the root (decision A13).
-///
-/// The deleted nodes' `parent` relationships are deleted through the outbox.
-pub(crate) async fn remove_subtree(
-    tx: &mut dyn Tx,
-    tenant: TenantId,
-    id: NodeId,
-) -> Result<usize, AppError> {
-    let removed = delete_subtree_rows(tx, tenant, id).await?;
-    let parents = removed
-        .iter()
-        .map(parent_of)
-        .collect::<Result<Vec<_>, _>>()?;
-    enqueue(
-        tx,
-        parents.into_iter().map(RelationshipOp::Delete).collect(),
-    )
-    .await?;
-    Ok(removed.len())
-}
-
-/// [`remove_subtree`] without the graph: returns the deleted nodes, whose `parent`
-/// relationships the caller deletes (a compensation inverts the batches that wrote them).
+/// Deletes `id` and its subtree for good in one transaction and releases one blob reference
+/// per deleted version. Items inside the subtree that were trashed on their own move, still
+/// trashed, to the drive root instead (decision A13). Returns the deleted nodes, whose
+/// `parent` relationships the caller deletes (a compensation inverts the batches that wrote
+/// them). User deletes and the purge use [`parts`] instead, which bounds each transaction.
 pub(crate) async fn delete_subtree_rows(
     tx: &mut dyn Tx,
     tenant: TenantId,

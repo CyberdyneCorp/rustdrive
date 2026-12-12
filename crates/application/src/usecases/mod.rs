@@ -69,6 +69,9 @@ pub struct Settings {
     pub max_depth: DepthLimit,
     /// How long trashed nodes are kept before the purge deletes them.
     pub trash_retention: Duration,
+    /// Nodes a permanent delete, an empty-trash or the trash purge removes per transaction
+    /// (phase 9, L16): a larger subtree is deleted in parts.
+    pub delete_part_nodes: u16,
     /// Largest simple (single-request) upload.
     pub simple_upload_max_bytes: u64,
     /// Largest resumable (tus) upload, advertised as `Tus-Max-Size`.
@@ -97,12 +100,19 @@ pub struct Settings {
     pub sites: sites::publish::SiteSettings,
 }
 
+impl Settings {
+    /// Default of [`Self::delete_part_nodes`]: small enough that a part commits well inside an
+    /// online move's 500 ms fence lock wait (`postgres/tests/tenant_uow.rs`).
+    pub const DELETE_PART_NODES: u16 = 500;
+}
+
 impl Default for Settings {
     fn default() -> Self {
         const DAY: u64 = 24 * 60 * 60;
         Self {
             max_depth: DepthLimit::DEFAULT,
             trash_retention: Duration::from_secs(30 * DAY),
+            delete_part_nodes: Self::DELETE_PART_NODES,
             simple_upload_max_bytes: 32 * 1024 * 1024,
             upload_max_bytes: 1024 * 1024 * 1024 * 1024,
             upload_expiry: Duration::from_secs(DAY),

@@ -91,7 +91,7 @@ mod site_snapshot_repo;
 
 use std::collections::{BTreeMap, BTreeSet};
 use std::sync::Arc;
-use std::sync::atomic::{AtomicBool, Ordering};
+use std::sync::atomic::{AtomicUsize, Ordering};
 
 use async_trait::async_trait;
 use rustdrive_domain::{
@@ -252,8 +252,9 @@ pub enum FakeResidency {
 pub struct FakeUnitOfWork {
     state: Arc<Mutex<FakeState>>,
     clock: Arc<FakeClock>,
-    /// Shared with open transactions: the next commit, of whichever transaction, fails.
-    fail_next_commit: Arc<AtomicBool>,
+    /// Shared with open transactions: commits left until the one that fails, of whichever
+    /// transaction (0: none fails).
+    fail_next_commit: Arc<AtomicUsize>,
 }
 
 impl FakeUnitOfWork {
@@ -265,7 +266,7 @@ impl FakeUnitOfWork {
         Self {
             state: Arc::new(Mutex::new(state)),
             clock,
-            fail_next_commit: Arc::new(AtomicBool::new(false)),
+            fail_next_commit: Arc::new(AtomicUsize::new(0)),
         }
     }
 
@@ -307,7 +308,14 @@ impl FakeUnitOfWork {
     /// use case's commit. A use case that fails before committing leaves the flag set for the
     /// next commit in the test.
     pub fn fail_next_commit(&self) {
-        self.fail_next_commit.store(true, Ordering::SeqCst);
+        self.fail_commit_number(1);
+    }
+
+    /// Makes the `n`-th commit from now fail (1: the next one), like
+    /// [`Self::fail_next_commit`]: a use case committing in several transactions stops after
+    /// `n - 1` of them, as a crash between two would leave it. `0` cancels.
+    pub fn fail_commit_number(&self, n: usize) {
+        self.fail_next_commit.store(n, Ordering::SeqCst);
     }
 }
 
@@ -333,7 +341,7 @@ pub struct FakeTx {
     snapshot: Option<FakeState>,
     /// The transaction's time (what `now()` would be in the database).
     now: Timestamp,
-    fail_commit: Arc<AtomicBool>,
+    fail_commit: Arc<AtomicUsize>,
 }
 
 impl FakeTx {
@@ -505,7 +513,12 @@ impl Tx for FakeTx {
     }
 
     async fn commit(mut self: Box<Self>) -> Result<(), AppError> {
-        if self.fail_commit.swap(false, Ordering::SeqCst) {
+        // Commits are serialized: the transaction holds the state's lock.
+        let left = self.fail_commit.load(Ordering::SeqCst);
+        if left > 0 {
+            self.fail_commit.store(left - 1, Ordering::SeqCst);
+        }
+        if left == 1 {
             return Err(AppError::unavailable("injected commit failure"));
         }
         self.snapshot = None;

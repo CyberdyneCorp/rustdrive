@@ -1,27 +1,31 @@
 //! The trash retention purge: a singleton task (`trash.purge`) that deletes, for good, what has
 //! been in the trash longer than `drive.trash_retention_days`, and releases its blob
-//! references.
+//! references. It also finishes, whatever their age, the items a delete in parts left marked
+//! purging when it stopped between two parts (phase 9, L16).
 
 use std::sync::Arc;
 use std::time::Duration;
 
 use async_trait::async_trait;
-use rustdrive_domain::{EventKind, NewEvent, NodeId, TenantId, Timestamp};
+use rustdrive_domain::{Node, NodeId, TenantId, Timestamp};
 
-use super::remove_subtree;
+use super::parts::{Deleter, is_own_trash_root};
+use crate::Settings;
 use crate::error::AppError;
 use crate::jobs::SingletonTask;
 use crate::ports::Clock;
 use crate::ports::singleton_lock::SingletonGuard;
-use crate::uow::UnitOfWork;
+use crate::uow::{Tx, UnitOfWork};
 
-/// Deletes expired trash, one trashed item per transaction, oldest first.
+/// Deletes expired trash, one trashed item per transaction (a large one in parts), items left
+/// purging first, then the oldest.
 #[derive(Debug)]
 pub struct TrashPurge {
     uow: Arc<dyn UnitOfWork>,
     clock: Arc<dyn Clock>,
     retention: Duration,
     batch: u16,
+    part_nodes: u16,
 }
 
 impl TrashPurge {
@@ -38,6 +42,7 @@ impl TrashPurge {
             clock,
             retention,
             batch: Self::BATCH,
+            part_nodes: Settings::DELETE_PART_NODES,
         }
     }
 
@@ -48,38 +53,69 @@ impl TrashPurge {
         self
     }
 
-    /// Deletes one expired item, unless it was restored (or deleted) in the meantime or the
-    /// shard no longer holds its tenant `active` (phase 8, T5). Returns whether it deleted
-    /// anything.
+    /// Deletes at most `nodes` nodes per transaction (tests use small parts).
+    #[must_use]
+    pub fn with_part_nodes(mut self, nodes: u16) -> Self {
+        self.part_nodes = nodes.max(1);
+        self
+    }
+
+    /// Deletes one expired or purging item part by part, unless it was restored (or deleted)
+    /// in the meantime or the shard no longer holds its tenant `active` (phase 8, T5). Stops
+    /// between two parts when the lock is lost; the item stays purging for the next run.
+    /// Returns whether it deleted anything.
     async fn purge_one(
         &self,
         tenant: TenantId,
         id: NodeId,
         cutoff: Timestamp,
+        guard: &mut dyn SingletonGuard,
     ) -> Result<bool, AppError> {
+        let mut purged = false;
+        while let Some((tx, node, reason)) = self.due(tenant, id, cutoff).await? {
+            let deleter = Deleter {
+                actor: None,
+                reason: Some(reason),
+                limit: self.part_nodes,
+                now: self.clock.now(),
+            };
+            let part = deleter.commit_part(tx, &node).await?;
+            purged = true;
+            if part.done || !guard.still_held().await {
+                break;
+            }
+        }
+        Ok(purged)
+    }
+
+    /// A gated transaction holding item `id` locked, with the reason to delete it: expired
+    /// (`trash_retention`), or left purging by a stopped delete (`delete_resumed`). `None` when
+    /// it is not due or its tenant is not `active` here.
+    async fn due(
+        &self,
+        tenant: TenantId,
+        id: NodeId,
+        cutoff: Timestamp,
+    ) -> Result<Option<(Box<dyn Tx>, Node, &'static str)>, AppError> {
         let mut tx = self.uow.begin().await?;
         if !tx.gate_tenant(tenant, false).await? {
-            return Ok(false);
+            return Ok(None);
         }
         let Some(node) = tx.tree().get_for_update(tenant, id).await? else {
-            return Ok(false);
+            return Ok(None);
         };
-        let expired = node
-            .trash
-            .as_ref()
-            .is_some_and(|t| t.root == id && t.at < cutoff);
-        if !expired {
-            return Ok(false);
+        if !is_own_trash_root(&node) {
+            return Ok(None);
         }
-        let removed = remove_subtree(tx.as_mut(), tenant, id).await?;
-        let event = NewEvent::new(tenant, EventKind::FileDeleted, None)
-            .node(&node)
-            .field("name", node.name.as_str())
-            .field("nodes", removed)
-            .field("reason", "trash_retention");
-        tx.events().append(&event).await?;
-        tx.commit().await?;
-        Ok(true)
+        let expired = node.trash.as_ref().is_some_and(|t| t.at < cutoff);
+        let reason = if expired {
+            "trash_retention"
+        } else if tx.tree().is_purging(tenant, id).await? {
+            "delete_resumed"
+        } else {
+            return Ok(None);
+        };
+        Ok(Some((tx, node, reason)))
     }
 
     async fn expired(&self, cutoff: Timestamp) -> Result<Vec<(TenantId, NodeId)>, AppError> {
@@ -107,7 +143,7 @@ impl SingletonTask for TrashPurge {
                 if !guard.still_held().await {
                     return Ok(());
                 }
-                purged += usize::from(self.purge_one(*tenant, *id, cutoff).await?);
+                purged += usize::from(self.purge_one(*tenant, *id, cutoff, guard).await?);
             }
             // A short batch was the last; a batch of only skipped items cannot repeat forever.
             if batch.len() < usize::from(self.batch) || purged == 0 {
@@ -122,8 +158,11 @@ mod tests {
     use super::*;
     use crate::fakes::{FakeSingletonLock, FakeWorld};
     use crate::jobs::{SingletonRunner, Step};
+    use rustdrive_domain::EventKind;
 
-    use super::super::testing::{file, folder, refcount, stored};
+    use super::super::testing::{
+        assert_consistent, big_folder, file, folder, node_count, refcount, stored,
+    };
     use super::super::{restore_node, trash_node};
 
     const DAY: Duration = Duration::from_hours(24);
@@ -227,9 +266,10 @@ mod tests {
         let purge = purge(&world);
         let cutoff = world.clock.now();
         let missing = NodeId::from_uuid(uuid::Uuid::from_u128(0xDEAD));
+        let mut held = Held(usize::MAX);
         assert!(
             !purge
-                .purge_one(world.tenant(), missing, cutoff)
+                .purge_one(world.tenant(), missing, cutoff, &mut held)
                 .await
                 .unwrap()
         );
@@ -245,19 +285,156 @@ mod tests {
             .unwrap();
         world.clock.advance(40 * DAY);
 
-        let mut lost = Lost;
+        let mut lost = Held(0);
         purge(&world).tick(&mut lost).await.unwrap();
 
         assert!(stored(&world, a.id).await.is_some());
     }
 
+    /// Phase 9 (L16, task 8.5): an expired folder of nine nodes, two per transaction, goes in
+    /// five parts, each with its audited `file.deleted`, deepest nodes first.
+    #[tokio::test]
+    async fn a_large_item_is_purged_in_parts_each_audited() {
+        let world = FakeWorld::new();
+        let (_, root) = world.personal_drive("alice").await;
+        let (big, blobs) = big_folder(&world, root.id).await;
+        trash_node(&world.services, &world.ctx("alice"), big.id)
+            .await
+            .unwrap();
+        world.clock.advance(31 * DAY);
+        let before = node_count(&world).await;
+
+        let mut held = Held(usize::MAX);
+        purge(&world)
+            .with_part_nodes(2)
+            .tick(&mut held)
+            .await
+            .unwrap();
+
+        assert!(stored(&world, big.id).await.is_none());
+        assert_eq!(node_count(&world).await, before - 9);
+        for blob in blobs {
+            assert_eq!(refcount(&world, blob).await, 0);
+        }
+        assert_consistent(&world, before).await;
+        let events = world.uow.events_of(EventKind::FileDeleted).await;
+        let parts: Vec<_> = events
+            .iter()
+            .map(|e| {
+                (
+                    e.payload["nodes"].clone(),
+                    e.payload.get("partial").cloned(),
+                )
+            })
+            .collect();
+        let partial = Some(serde_json::Value::Bool(true));
+        assert_eq!(
+            parts,
+            vec![
+                (2.into(), partial.clone()),
+                (2.into(), partial.clone()),
+                (2.into(), partial.clone()),
+                (2.into(), partial),
+                (1.into(), None),
+            ]
+        );
+        assert!(events.iter().all(|e| e.node == Some(big.id) && e.audited));
+        assert!(
+            events
+                .iter()
+                .all(|e| e.payload["reason"] == "trash_retention")
+        );
+    }
+
+    /// A purge that loses its lock between two parts leaves a consistent tree; the item stays
+    /// in the trash marked purging, cannot be restored, and the next run finishes it.
+    #[tokio::test]
+    async fn a_purge_stopped_between_parts_is_finished_by_the_next_run() {
+        let world = FakeWorld::new();
+        let (_, root) = world.personal_drive("alice").await;
+        let ctx = world.ctx("alice");
+        let (big, blobs) = big_folder(&world, root.id).await;
+        trash_node(&world.services, &ctx, big.id).await.unwrap();
+        world.clock.advance(31 * DAY);
+        let before = node_count(&world).await;
+
+        // Held for the item and after its first part, lost after the second.
+        let mut held = Held(2);
+        let purge = purge(&world).with_part_nodes(2);
+        purge.tick(&mut held).await.unwrap();
+
+        assert_eq!(node_count(&world).await, before - 4);
+        assert_consistent(&world, before).await;
+        assert!(is_purging(&world, big.id).await);
+        let err = restore_node(&world.services, &ctx, big.id)
+            .await
+            .unwrap_err();
+        assert_eq!(err.code(), crate::error::ErrorCode::Conflict);
+        assert!(stored(&world, big.id).await.is_some(), "still in the trash");
+
+        purge.tick(&mut Held(usize::MAX)).await.unwrap();
+
+        assert!(stored(&world, big.id).await.is_none());
+        assert_consistent(&world, before).await;
+        for blob in blobs {
+            assert_eq!(refcount(&world, blob).await, 0);
+        }
+    }
+
+    /// A user's delete stopped between two parts (here: its third commit fails) is finished by
+    /// the next purge run although the item is not expired, with `reason: delete_resumed`.
+    #[tokio::test]
+    async fn a_delete_stopped_between_parts_is_finished_by_the_purge_whatever_its_age() {
+        let mut world = FakeWorld::new();
+        world.services.settings.delete_part_nodes = 2;
+        let (_, root) = world.personal_drive("alice").await;
+        let (big, _) = big_folder(&world, root.id).await;
+        let (young, _) = file(&world, &root, "young.pdf", 1).await;
+        trash_node(&world.services, &world.ctx("alice"), young.id)
+            .await
+            .unwrap();
+        let before = node_count(&world).await;
+        world.uow.fail_commit_number(3);
+
+        let err = super::super::delete_node(&world.services, &world.ctx("alice"), big.id)
+            .await
+            .unwrap_err();
+        assert_eq!(err.code(), crate::error::ErrorCode::Unavailable);
+        assert_eq!(node_count(&world).await, before - 4);
+        assert!(is_purging(&world, big.id).await);
+
+        tick(&world).await;
+
+        assert!(stored(&world, big.id).await.is_none());
+        assert!(stored(&world, young.id).await.is_some(), "not expired");
+        assert_consistent(&world, before).await;
+        let events = world.uow.events_of(EventKind::FileDeleted).await;
+        let resumed: Vec<_> = events
+            .iter()
+            .filter(|e| {
+                e.payload
+                    .get("reason")
+                    .is_some_and(|r| r == "delete_resumed")
+            })
+            .collect();
+        assert_eq!(resumed.len(), 1, "the five nodes left go in one part");
+        assert!(resumed.iter().all(|e| e.actor.is_none()));
+    }
+
+    async fn is_purging(world: &FakeWorld, id: NodeId) -> bool {
+        world.uow.state().await.tree.purging.contains(&id)
+    }
+
+    /// A singleton guard still held for its next `.0` checks.
     #[derive(Debug)]
-    struct Lost;
+    struct Held(usize);
 
     #[async_trait]
-    impl SingletonGuard for Lost {
+    impl SingletonGuard for Held {
         async fn still_held(&mut self) -> bool {
-            false
+            let held = self.0 > 0;
+            self.0 = self.0.saturating_sub(1);
+            held
         }
 
         async fn release(self: Box<Self>) -> Result<(), AppError> {

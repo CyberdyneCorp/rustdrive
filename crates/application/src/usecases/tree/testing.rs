@@ -2,8 +2,8 @@
 
 use rustdrive_domain::{
     Blob, BlobId, BlobState, Cipher, GroupId, KekVersion, NewNode, Node, NodeId, NodeKind,
-    NodeName, ObjectRef, Relationship, ScopedSubject, ShareRole, Subject, SubjectId, Version,
-    VersionId,
+    NodeName, ObjectRef, Relationship, RelationshipOp, ScopedSubject, ShareRole, Subject,
+    SubjectId, Version, VersionId,
 };
 
 use super::{CreateFolder, create_folder};
@@ -148,4 +148,51 @@ pub(super) async fn quarantine(world: &FakeWorld, node: &Node) {
     let mut tx = world.uow.begin().await.unwrap();
     tx.tree().quarantine(node.tenant, node.id).await.unwrap();
     tx.commit().await.unwrap();
+}
+
+/// Seeds folder `big` in `parent` as alice, holding folders `a` and `b` with three files each:
+/// nine nodes; returns it with the files' six blobs (one reference each).
+pub(super) async fn big_folder(world: &FakeWorld, parent: NodeId) -> (Node, Vec<BlobId>) {
+    let big = folder(world, "alice", parent, "big").await;
+    let mut blobs = Vec::new();
+    for name in ["a", "b"] {
+        let sub = folder(world, "alice", big.id, name).await;
+        for i in 0..3 {
+            let (_, blob) = file(world, &sub, &format!("{name}{i}.pdf"), 1).await;
+            blobs.push(blob);
+        }
+    }
+    (big, blobs)
+}
+
+/// The number of nodes stored.
+pub(super) async fn node_count(world: &FakeWorld) -> usize {
+    world.uow.state().await.tree.nodes.len()
+}
+
+/// What a delete in parts leaves after every committed part: no node without its parent,
+/// every blob's reference count equal to the versions that use it, and one `parent`
+/// relationship delete enqueued per node deleted since `before` nodes were stored (moves,
+/// which delete and write, are not counted).
+pub(super) async fn assert_consistent(world: &FakeWorld, before: usize) {
+    let state = world.uow.state().await;
+    let nodes = &state.tree.nodes;
+    for node in nodes.values() {
+        if let Some(parent) = node.parent {
+            assert!(nodes.contains_key(&parent), "{} lost its parent", node.name);
+        }
+    }
+    for (id, blob) in &state.blobs.blobs {
+        let refs = state.versions.versions.values().filter(|v| v.blob == *id);
+        assert_eq!(blob.refcount, refs.count() as u64, "refcount of {id:?}");
+    }
+    let deletes: usize = state
+        .outbox
+        .entries
+        .values()
+        .map(|e| e.batch.ops())
+        .filter(|ops| ops.iter().all(|op| matches!(op, RelationshipOp::Delete(_))))
+        .map(<[RelationshipOp]>::len)
+        .sum();
+    assert_eq!(deletes, before - nodes.len(), "a parent delete per node");
 }
