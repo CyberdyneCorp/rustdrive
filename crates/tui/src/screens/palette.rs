@@ -212,7 +212,13 @@ mod tests {
 
     #[test]
     fn it_lists_every_action_of_the_table() {
-        let state = open(&[keys::AUDIT_PERMISSION]);
+        // A caller holding everything any binding needs.
+        let mut caps = Capabilities::default();
+        for need in keys::bindings().filter_map(|b| b.need) {
+            caps.grant(need);
+        }
+        let mut state = State::default();
+        update(&mut state, Msg::Open { caps });
         assert_eq!(state.entries().len(), keys::bindings().count());
     }
 
@@ -297,11 +303,12 @@ mod tests {
         assert_eq!(keys_of(find(Action::AuditVerify)), "(palette)");
         assert_eq!(
             scope_of(find(Action::Down)),
-            "Browser, Transfers, Activity, Search, Commands, Home"
+            "Browser, Transfers, Activity, Search, Commands, Home, Jobs, Groups, Audit, Egress, \
+             Webhooks, Hooks, Credits, Buckets, Access keys, Sites"
         );
         assert_eq!(
             scope_of(find(Action::Submit)),
-            "Sign in, Search, Commands, Share"
+            "Sign in, Search, Commands, Share, Edit"
         );
     }
 

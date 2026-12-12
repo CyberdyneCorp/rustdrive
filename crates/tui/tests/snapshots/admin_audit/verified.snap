@@ -1,0 +1,74 @@
+termite snapshot v1 100x30
+-- text
+|rustdrive | Audit                                                                                   |
+|Audit  from sequence 100                                                                            |
+|                                                                                                    |
+|Seq     When         Actor      Action               Target                                         |
+|100     01-01 18:20  root       group.member_added   node:0e74                                      |
+|101     01-01 18:31  system     keys.rotated         node:0e99                                      |
+|102     01-01 18:42  dana       webhook.created      node:0ebe                                      |
+|103     01-01 18:53  system     checkpoint.signed    node:0ee3                                      |
+|104     01-01 19:04  alice      file.created         node:0f08                                      |
+|105     01-01 19:15  alice      grant.added          node:0f2d                                      |
+|106     01-01 19:26  bob        link.created         node:0f52                                      |
+|107     01-01 19:37  carol      file.deleted         node:0f77                                      |
+|1 of 21                                                                                             |
+|                                                                                                    |
+|Verification ● verified from the start                                                              |
+|             120 entries and 7 checkpoints checked, through sequence 120                            |
+|Anchoring    ● on, every 60 min  · A changes it                                                     |
+|             checkpoint 112   ● confirmed   bNbA3TEQVL60xlgCcqdz4ZP…                                |
+|             checkpoint 96    ● confirmed   Zg4dHn_3vTq8wF2mVb7yC1r…                                |
+|             checkpoint 80    ▲ submitted   Q2xv7bH9sJkLmN4pR1tUwXy…                                |
+|                                                                                                    |
+|                                                                                                    |
+|                                                                                                    |
+|                                                                                                    |
+|                                                                                                    |
+|                                                                                                    |
+|                                                                                                    |
+|                                                                                                    |
+|                                                                                                    |
+|j, Down Move down | k, Up Move up | g g, Home Go to the first row | G, End Go to the last row | r Re|
+-- styles
+|AAAAAAAAAAAAAAAAABBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBB|
+|CCCCCDDDDDDDDDDDDDDDDDDDBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBB|
+|BBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBB|
+|AAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAABBBBBBBBBBBBBBBBBBBBBB|
+|EEEFFFFFGGGGGGGGGGGFFEEEEFFFFFFFEEEEEEEEEEEEEEEEEEFFFGGGGGGGGGFFFFFFFFFFFFFFFFBBBBBBBBBBBBBBBBBBBBBB|
+|FFFFFFFFDDDDDDDDDDDFFFFFFFFFFFFFAAAAAAAAAAAAFFFFFFFFFDDDDDDDDDFFFFFFFFFFFFFFFFBBBBBBBBBBBBBBBBBBBBBB|
+|FFFFFFFFDDDDDDDDDDDFFFFFFFFFFFFFAAAAAAAAAAAAAAAFFFFFFDDDDDDDDDFFFFFFFFFFFFFFFFBBBBBBBBBBBBBBBBBBBBBB|
+|FFFFFFFFDDDDDDDDDDDFFFFFFFFFFFFFAAAAAAAAAAAAAAAAAFFFFDDDDDDDDDFFFFFFFFFFFFFFFFBBBBBBBBBBBBBBBBBBBBBB|
+|FFFFFFFFDDDDDDDDDDDFFFFFFFFFFFFFAAAAAAAAAAAAFFFFFFFFFDDDDDDDDDFFFFFFFFFFFFFFFFBBBBBBBBBBBBBBBBBBBBBB|
+|FFFFFFFFDDDDDDDDDDDFFFFFFFFFFFFFAAAAAAAAAAAFFFFFFFFFFDDDDDDDDDFFFFFFFFFFFFFFFFBBBBBBBBBBBBBBBBBBBBBB|
+|FFFFFFFFDDDDDDDDDDDFFFFFFFFFFFFFAAAAAAAAAAAAFFFFFFFFFDDDDDDDDDFFFFFFFFFFFFFFFFBBBBBBBBBBBBBBBBBBBBBB|
+|FFFFFFFFDDDDDDDDDDDFFFFFFFFFFFFFAAAAAAAAAAAAFFFFFFFFFDDDDDDDDDFFFFFFFFFFFFFFFFBBBBBBBBBBBBBBBBBBBBBB|
+|DDDDDDDBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBB|
+|BBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBB|
+|DDDDDDDDDDDDDHHHHHHHHHHHHHHHHHHHHHHHHHBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBB|
+|DDDDDDDDDDDDDDDDDDDDDDDDDDDDDDDDDDDDDDDDDDDDDDDDDDDDDDDDDDDDDDDDDDDDDDDDBBBBBBBBBBBBBBBBBBBBBBBBBBBB|
+|DDDDDDDDDDDDDHHHHHHHHHHHHHHHHHHDDDDDDDDDDDDDDDDBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBB|
+|DDDDDDDDDDDDDFFFFFFFFFFFFFFFFFHHHHHHHHHHHHHHCCCCCCCCCCCCCCCCCCCCCCCCBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBB|
+|DDDDDDDDDDDDDFFFFFFFFFFFFFFFFFHHHHHHHHHHHHHHCCCCCCCCCCCCCCCCCCCCCCCCBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBB|
+|DDDDDDDDDDDDDFFFFFFFFFFFFFFFFFIIIIIIIIIIIIIICCCCCCCCCCCCCCCCCCCCCCCCBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBB|
+|BBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBB|
+|BBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBB|
+|BBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBB|
+|BBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBB|
+|BBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBB|
+|BBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBB|
+|BBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBB|
+|BBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBB|
+|BBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBB|
+|JJJJJJJJJJJJJJJJJJJJJJJJJJJJJJJJJJJJJJJJJJJJJJJJJJJJJJJJJJJJJJJJJJJJJJJJJJJJJJJJJJJJJJJJJJJJJJJJJJJJ|
+-- legend
+A fg=white bg=default bold
+B fg=default bg=default
+C fg=#78acff bg=default bold
+D fg=#8c94a0 bg=default
+E fg=white bg=#263a60 bold
+F fg=white bg=default
+G fg=#8c94a0 bg=#263a60 bold
+H fg=#5ecc8c bg=default
+I fg=#e6b040 bg=default
+J fg=white bg=default dim

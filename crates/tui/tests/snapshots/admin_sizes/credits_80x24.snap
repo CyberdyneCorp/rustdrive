@@ -1,0 +1,62 @@
+termite snapshot v1 80x24
+-- text
+|rustdrive | Credits                                                             |
+|Credits  read-only · pays for Arweave uploads                                   |
+|                                                                                |
+|Balance  2.4500 AR   (2450000000000 winston)                                    |
+|                                                                                |
+|When         Entry    Amount           Reference                    By          |
+|01-01 00:00  grant    5.0000 AR                                     root        |
+|12-31 22:30  reserve  -1.8000 AR       arweave_archive              alice       |
+|12-31 21:00  settle   -1.6500 AR       arweave_archive              system      |
+|12-31 19:30  refund   0.1500 AR        arweave_archive              system      |
+|12-31 18:00  reserve  -1.2500 AR       site_snapshot                bob         |
+|12-31 16:30  settle   -1.2000 AR       site_snapshot                system      |
+|12-31 15:00  refund   0.0500 AR        site_snapshot                system      |
+|                                                                                |
+|                                                                                |
+|                                                                                |
+|                                                                                |
+|                                                                                |
+|1 of 7                                                                          |
+|                                                                                |
+|                                                                                |
+|                                                                                |
+|                                                                                |
+|j, Down Move down | k, Up Move up | g g, Home Go to the first row | G, End Go to|
+-- styles
+|AAAAAAAAAAAAAAAAAAABBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBB|
+|CCCCCCCDDDDDDDDDDDDDDDDDDDDDDDDDDDDDDDDDDDDDDBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBB|
+|BBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBB|
+|DDDDDDDDDEEEEEEEEEDDDDDDDDDDDDDDDDDDDDDDDDDDBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBB|
+|BBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBB|
+|AAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAB|
+|FFFFFFFFFFFGGHHHHHGGGGHHHHHHHHHGGGGGGGGGGGGGGGGGGGGGGGGGGGGGGGGGGGGGFFFFGGGGGGGB|
+|DDDDDDDDDDDGGIIIIIIIGGIIIIIIIIIIGGGGGGGDDDDDDDDDDDDDDDGGGGGGGGGGGGGGDDDDDGGGGGGB|
+|DDDDDDDDDDDGGIIIIIIGGGIIIIIIIIIIGGGGGGGDDDDDDDDDDDDDDDGGGGGGGGGGGGGGDDDDDDGGGGGB|
+|DDDDDDDDDDDGGEEEEEEGGGEEEEEEEEEGGGGGGGGDDDDDDDDDDDDDDDGGGGGGGGGGGGGGDDDDDDGGGGGB|
+|DDDDDDDDDDDGGIIIIIIIGGIIIIIIIIIIGGGGGGGDDDDDDDDDDDDDGGGGGGGGGGGGGGGGDDDGGGGGGGGB|
+|DDDDDDDDDDDGGIIIIIIGGGIIIIIIIIIIGGGGGGGDDDDDDDDDDDDDGGGGGGGGGGGGGGGGDDDDDDGGGGGB|
+|DDDDDDDDDDDGGEEEEEEGGGEEEEEEEEEGGGGGGGGDDDDDDDDDDDDDGGGGGGGGGGGGGGGGDDDDDDGGGGGB|
+|BBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBB|
+|BBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBB|
+|BBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBB|
+|BBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBB|
+|BBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBB|
+|DDDDDDBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBB|
+|BBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBB|
+|BBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBB|
+|BBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBB|
+|BBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBB|
+|JJJJJJJJJJJJJJJJJJJJJJJJJJJJJJJJJJJJJJJJJJJJJJJJJJJJJJJJJJJJJJJJJJJJJJJJJJJJJJJJ|
+-- legend
+A fg=white bg=default bold
+B fg=default bg=default
+C fg=#78acff bg=default bold
+D fg=#8c94a0 bg=default
+E fg=#5ecc8c bg=default
+F fg=#8c94a0 bg=#263a60 bold
+G fg=white bg=default
+H fg=#5ecc8c bg=#263a60 bold
+I fg=#e6b040 bg=default
+J fg=white bg=default dim

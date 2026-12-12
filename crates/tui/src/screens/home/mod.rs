@@ -559,6 +559,8 @@ mod tests {
                 to_version: 2,
                 state: RotationState::Running,
                 rewrapped: 3,
+                started_at: time::OffsetDateTime::UNIX_EPOCH,
+                finished_at: None,
             }),
             ..Default::default()
         };
