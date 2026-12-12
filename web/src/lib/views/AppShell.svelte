@@ -78,7 +78,8 @@
 			</nav>
 		</div>
 		{#if navOpen}
-			<button type="button" class="scrim" tabindex="-1" aria-hidden="true" onclick={() => (navOpen = false)}></button>
+			<!-- A pointer shortcut only: Escape and the links close the navigation for the keyboard. -->
+			<div class="scrim" aria-hidden="true" onclick={() => (navOpen = false)}></div>
 		{/if}
 	{/if}
 
@@ -132,7 +133,7 @@
 		gap: var(--space-4);
 		height: 100dvh;
 		padding: var(--space-4) var(--space-3);
-		overflow-y: auto;
+		overflow: hidden;
 		background: var(--color-surface);
 		border-right: 1px solid var(--color-border);
 	}
@@ -197,9 +198,14 @@
 		color: var(--color-text-muted);
 	}
 	.folders {
-		min-height: 0;
+		flex: 0 1 auto;
+		min-height: 4rem;
+		overflow-y: auto;
+		margin: 0 calc(-1 * var(--space-3));
+		padding: 0 var(--space-3);
 	}
 	.manage {
+		flex: none;
 		margin-top: auto;
 		padding-top: var(--space-3);
 		border-top: 1px solid var(--color-border);
@@ -262,13 +268,7 @@
 			position: fixed;
 			inset: 0;
 			z-index: 35;
-			width: 100%;
-			height: 100%;
-			padding: 0;
-			border: none;
-			border-radius: 0;
 			background: var(--color-overlay);
-			box-shadow: none;
 		}
 		.signed-in .topbar-brand,
 		.topbar :global(.nav-toggle) {
