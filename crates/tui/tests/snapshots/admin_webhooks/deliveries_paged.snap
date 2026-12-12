@@ -1,0 +1,89 @@
+termite snapshot v1 120x30
+-- text
+| ◆ rustdrive  console                                                                           admin   ◐ dark   ? help |
+| 1 Home  2 Files  3 Activity  4 Admin                                                                                   |
+|━━━━━━━━━━━━━━━━━━━━━━━━━━━━━╸━━━━━━━╺━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━|
+|                   │ Jobs  Keys  Groups  Audit  Egress  Webhooks  Hooks  Credits  IPFS  Buckets  Access keys  Sites    [|
+| SECTIONS          │ Webhooks  3 subscriptions · deliveries paused: older pages loaded (r refreshes) · Tab switches tab |
+|                   │ les                                                                                                |
+|  1 Home           │                                                                                                    |
+|  2 Files          │   Subscriptions                                                                                    |
+|     Browser       │ Target                               Events             Status                   Owner             |
+|     Transfers     │ https://ci.example.net/hook          file.created       ▲ failing 01-01 09:40    dana              |
+|  3 Activity       │ https://audit.partner.example.org/in every event        ● active                 dana              |
+|  4 Admin          │ https://hooks.example.com/services/… file_request.uplo… ✖ disabled: failures     dana              |
+|     Jobs          │                                                                                                    |
+|     Keys          │ 1 of 3                                                                                             |
+|     Groups        │ ▸ Deliveries to https://ci.example.net/hook, newest first                                          |
+|     Audit         │ When         Event                  Result             Try  Code  Error                            |
+|     Egress        │ 01-01 05:19  file.updated           ✖ failed           1    500   server error #41                 |
+|   › Webhooks      │ 01-01 05:18  file.updated           ✖ failed           1    500   server error #42                 |
+|     Hooks         │ 01-01 05:17  file.updated           ✖ failed           1    500   server error #43                 |
+|     Credits       │ 01-01 05:16  file.updated           ✖ failed           1    500   server error #44                 |
+|     IPFS          │ 01-01 05:15  file.updated           ✖ failed           1    500   server error #45                 |
+|     Buckets       │ 01-01 05:14  file.updated           ✖ failed           1    500   server error #46                 |
+|     Access keys   │ 50 of 63                                                                                           |
+|     Sites         │                                                                                                    |
+|                   │                                                                                                    |
+|                   │                                                                                                    |
+|                   │                                                                                                    |
+|                   │                                                                                                    |
+|                                                                                                                        |
+| j down   k up   g g top   G bottom   r Reload   s Sort by the next column   f Filter the rows                          |
+-- styles
+|ABBBBBBBBBBBCCCCCCCCCAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAADDDDDDDEEEEEEEEEEEEEEEEEA|
+|FFFFFFFFFFFFFFFFFFFFFFFFFFFFFGGGGGGGGGHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHH|
+|IIIIIIIIIIIIIIIIIIIIIIIIIIIIIIJJJJJJJIIIIIIIIIIIIIIIIIIIIIIIIIIIIIIIIIIIIIIIIIIIIIIIIIIIIIIIIIIIIIIIIIIIIIIIIIIIIIIIIIII|
+|AAAAAAAAAAAAAAAAAAAKHFFFFHHFFFFHHFFFFFFHHFFFFFHHFFFFFFHLDDDDDDDDLHFFFFFHHFFFFFFFHHFFFFHHFFFFFFFHHFFFFFFFFFFFHHFFFFFHHFFF|
+|ACCCCCCCCAAAAAAAAAAKHMMMMMMMMFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFH|
+|AAAAAAAAAAAAAAAAAAAKHFFFHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHH|
+|AANNNNNNAAAAAAAAAAAKHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHH|
+|AANNNNNNNAAAAAAAAAAKHFFFFFFFFFFFFFFFHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHH|
+|ABBBBNNNNNNNAAAAAAAKHOOOOOOOOOOOOOOOOOOOOOOOOOOOOOOOOOOOOOOOOOOOOOOOOOOOOOOOOOOOOOOOOOOOOOOOOOOOOOOOOOOOOOOOOOOHHHHHHHHH|
+|ABBBBNNNNNNNNNAAAAAKHPPPPPPPPPPPPPPPPPPPPPPPPPPPQQQQQQQQQQRRRRRRRRRRRRQQQQQQQSSSSSSSSSSSSSSSSSSSSSQQQQRRRRQQQQQHHHHHHHHH|
+|AANNNNNNNNNNAAAAAAAKHMMMMMMMMMMMMMMMMMMMMMMMMMMMMMMMMMMMMQFFFFFFFFFFFQQQQQQQQTTTTTTTTQQQQQQQQQQQQQQQQQFFFFQQQQQHHHHHHHHH|
+|ALDDDDDDDLLLLLLLLLAKHMMMMMMMMMMMMMMMMMMMMMMMMMMMMMMMMMMMMQFFFFFFFFFFFFFFFFFFQUUUUUUUUUUUUUUUUUUUUQQQQQFFFFQQQQQHHHHHHHHH|
+|ABBBBNNNNAAAAAAAAAAKHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHH|
+|ABBBBNNNNAAAAAAAAAAKHFFFFFFHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHH|
+|ABBBBNNNNNNAAAAAAAAKHMMMMMMMMMMMMMMMMMMMMMMMMMMMMMMMMMMMMMMMMMMMMMMMMMMMMMMMMMHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHH|
+|ABBBBNNNNNAAAAAAAAAKHOOOOOOOOOOOOOOOOOOOOOOOOOOOOOOOOOOOOOOOOOOOOOOOOOOOOOOOOOOOOOOOOOOOOOOOOOOOOOOOOOOOOOOOOOOOOOOOOOHH|
+|ABBBBNNNNNNAAAAAAAAKHFFFFFFFFFFFQQQQQQQQQQQQQQQQQQQQQQQQQUUUUUUUUQQQQQQQQQQQQQQQQQQQQQQFFFFFFFFFFFFFFFFQQQQQQQQQQQQQQQHH|
+|ABBBBVVVVVVVVAAAAAAKHFFFFFFFFFFFQQQQQQQQQQQQQQQQQQQQQQQQQUUUUUUUUQQQQQQQQQQQQQQQQQQQQQQFFFFFFFFFFFFFFFFQQQQQQQQQQQQQQQHH|
+|ABBBBNNNNNAAAAAAAAAKHFFFFFFFFFFFQQQQQQQQQQQQQQQQQQQQQQQQQUUUUUUUUQQQQQQQQQQQQQQQQQQQQQQFFFFFFFFFFFFFFFFQQQQQQQQQQQQQQQHH|
+|ABBBBNNNNNNNAAAAAAAKHFFFFFFFFFFFQQQQQQQQQQQQQQQQQQQQQQQQQUUUUUUUUQQQQQQQQQQQQQQQQQQQQQQFFFFFFFFFFFFFFFFQQQQQQQQQQQQQQQHH|
+|ABBBBNNNNAAAAAAAAAAKHFFFFFFFFFFFQQQQQQQQQQQQQQQQQQQQQQQQQUUUUUUUUQQQQQQQQQQQQQQQQQQQQQQFFFFFFFFFFFFFFFFQQQQQQQQQQQQQQQHH|
+|ABBBBNNNNNNNAAAAAAAKHWWWWWWWWWWWQQXXXXXXXXXXXXQQQQQQQQQQQYYYYYYYYQQQQQQQQQQQXQQQQXXXQQQWWWWWWWWWWWWWWWWQQQQQQQQQQQQQQQHH|
+|ABBBBNNNNNNNNNNNAAAKHFFFFFFFFHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHH|
+|ABBBBNNNNNAAAAAAAAAKHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHH|
+|AAAAAAAAAAAAAAAAAAAKHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHH|
+|AAAAAAAAAAAAAAAAAAAKHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHH|
+|AAAAAAAAAAAAAAAAAAAKHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHH|
+|AAAAAAAAAAAAAAAAAAAKHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHH|
+|HHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHH|
+|ABEEEEEEEEBEEEEEEBBBEEEEEEEBEEEEEEEEEEBEEEEEEEEEEBEEEEEEEEEEEEEEEEEEEEEEEEEEEBEEEEEEEEEEEEEEEEEEEAAAAAAAAAAAAAAAAAAAAAAA|
+-- legend
+A fg=default bg=#12141c
+B fg=#8f97fb bg=#12141c bold
+C fg=#9ba2b4 bg=#12141c bold
+D fg=#0e1016 bg=#8f97fb bold
+E fg=#9ba2b4 bg=#12141c
+F fg=#9ba2b4 bg=#0e1016
+G fg=cyan bg=#0e1016 bold
+H fg=default bg=#0e1016
+I fg=idx(8) bg=#0e1016
+J fg=cyan bg=#0e1016
+K fg=#2b3040 bg=#12141c
+L fg=default bg=#8f97fb
+M fg=#8f97fb bg=#0e1016 bold
+N fg=#e6e8ef bg=#12141c
+O fg=#e6e8ef bg=#0e1016 bold
+P fg=#8f97fb bg=#2b3040 bold
+Q fg=#e6e8ef bg=#0e1016
+R fg=#9ba2b4 bg=#2b3040 bold
+S fg=#f5b54a bg=#2b3040 bold
+T fg=#57d38a bg=#0e1016
+U fg=#f47b7b bg=#0e1016 bold
+V fg=#8f97fb bg=#12141c
+W fg=#9ba2b4 bg=#232750 bold
+X fg=#e6e8ef bg=#232750 bold
+Y fg=#f47b7b bg=#232750 bold

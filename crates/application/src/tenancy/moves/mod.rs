@@ -59,7 +59,7 @@ pub use machine::{
     FENCE_ATTEMPTS, FENCED_BUCKETS, FENCED_SECONDS, MOVES, Mover, MoverTask, Progress,
     STEP_BUCKETS, STEP_SECONDS,
 };
-pub use online::{OnlineSettings, POST_VERIFY, UnwiredReplicator, source_held};
+pub use online::{OnlineSettings, POST_VERIFY, ReplicationCounts, UnwiredReplicator, source_held};
 
 /// How a move runs (`move.*`, T15).
 #[derive(Debug, Clone, PartialEq)]

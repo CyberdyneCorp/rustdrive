@@ -53,6 +53,8 @@ pub(crate) mod files_ipfs;
 pub(crate) mod files_storage;
 pub(crate) mod folders_site;
 pub(crate) mod sites;
+// tui-console: the read-only operator API (K12).
+pub(crate) mod operator;
 
 use utoipa_axum::router::OpenApiRouter;
 use utoipa_axum::routes;
@@ -82,6 +84,20 @@ pub(crate) fn api() -> Api {
     let api = groups(public_links_and_requests(sharing(api)));
     let api = annotations_and_comments(metadata_and_labels(api));
     publishing(events_and_hooks(caller(protocol_credentials(api))))
+}
+
+/// `/v1/operator/*` (tui-console K12): mounted by the runtime only with `operator.enabled`,
+/// described by the OpenAPI document always.
+pub(crate) fn operator() -> Api {
+    OpenApiRouter::new()
+        .routes(routes!(operator::get_overview))
+        .routes(routes!(operator::list_shards))
+        .routes(routes!(operator::list_tenants))
+        .routes(routes!(operator::get_tenant))
+        .routes(routes!(operator::list_moves))
+        .routes(routes!(operator::get_move))
+        .routes(routes!(operator::get_usage))
+        .routes(routes!(operator::get_jobs))
 }
 
 /// Phase 6: IPFS pins and storage state (W2-IPFS-PIN), Arweave archives and credits

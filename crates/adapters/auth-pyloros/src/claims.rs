@@ -7,12 +7,14 @@
 //!
 //! Role names arrive as `<roles client id>:<name>`. Only the configured roles client's roles
 //! are accepted; anything else, and every unknown role, permission or scope, is dropped.
+//! Install permissions (`drive.operator.read`, tui-console K11) are read from the same
+//! permission claims; whether one counts is the authenticator's call (operator org only).
 
 use std::collections::{BTreeMap, BTreeSet};
 use std::str::FromStr;
 
 use rustdrive_application::ports::auth::{Grants, Identity};
-use rustdrive_domain::{OrgId, Permission, Role, Scope, SubjectId};
+use rustdrive_domain::{InstallPermission, OrgId, Permission, Role, Scope, SubjectId};
 use serde::Deserialize;
 
 /// The claims Rustdrive reads. Registered claims (`exp`, `aud`, ...) are checked by the
@@ -120,6 +122,10 @@ impl ClaimMapper {
                 .iter()
                 .filter_map(|p| self.permission(p))
                 .collect(),
+            install: permissions
+                .iter()
+                .filter_map(|p| self.install_permission(p))
+                .collect(),
         }
     }
 
@@ -134,6 +140,12 @@ impl ClaimMapper {
     pub fn permission(&self, wire: &str) -> Option<Permission> {
         let name = wire.strip_prefix(&self.prefix).unwrap_or(wire);
         Permission::from_str(name).ok()
+    }
+
+    /// An install permission name, read like [`Self::permission`]. No role implies one.
+    pub fn install_permission(&self, wire: &str) -> Option<InstallPermission> {
+        let name = wire.strip_prefix(&self.prefix).unwrap_or(wire);
+        InstallPermission::from_str(name).ok()
     }
 }
 
@@ -192,6 +204,39 @@ mod tests {
         );
         assert_eq!(m.permission("cyb_other:drive.admin.keys"), None);
         assert_eq!(m.permission("drive.unknown"), None);
+    }
+
+    #[test]
+    fn install_permissions_are_read_like_permissions_and_never_from_roles() {
+        let m = mapper();
+        let op = Some(InstallPermission::OperatorRead);
+        assert_eq!(m.install_permission("drive.operator.read"), op);
+        assert_eq!(m.install_permission("cyb_roles:drive.operator.read"), op);
+        assert_eq!(m.install_permission("cyb_other:drive.operator.read"), None);
+        assert_eq!(m.install_permission("drive.operator.write"), None);
+        assert_eq!(
+            m.permission("drive.operator.read"),
+            None,
+            "no product permission"
+        );
+        let id = m.identity(claims(json!({
+            "sub": "u1",
+            "org": {"id": "o1"},
+            "orgs": [{"id": "o1"}],
+            "roles": ["cyb_roles:admin"],
+            "permissions": [],
+            "org_roles": {"o1": ["cyb_roles:admin"]},
+            "org_permissions": {"o2": ["drive.operator.read"]},
+        })));
+        assert!(
+            id.org_grants[&OrgId::new("o1")].install.is_empty(),
+            "admin role"
+        );
+        assert!(id.global_grants.unwrap().install.is_empty());
+        assert_eq!(
+            id.org_grants[&OrgId::new("o2")].install,
+            [InstallPermission::OperatorRead].into()
+        );
     }
 
     #[test]

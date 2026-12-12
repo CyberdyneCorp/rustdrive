@@ -175,6 +175,7 @@ dashboards and alerts may name only metrics listed there (`scripts/check_metrics
 | `rustdrive_jobs_finished_total` | counter | `kind`, `outcome` | worker |
 | `rustdrive_authz_check_duration_seconds` | histogram | `backend` | api, s3, dav, mcp |
 | `rustdrive_authz_cache_requests_total` | counter | `result` | api, s3, dav, mcp |
+| `rustdrive_operator_requests_total` | counter | `endpoint`, `outcome` | api with `operator.enabled` (tui-console) |
 | `rustdrive_sse_streams` | gauge | | api |
 | `rustdrive_webhook_deliveries_total` | counter | `outcome` | worker |
 | `rustdrive_webhook_auto_disabled_total` | counter | | worker |

@@ -1,189 +1,46 @@
 //! The calls the screens make to the server (decision D-4c.7 C3).
 //!
-//! Screens never call HTTP: their commands go through [`Remote`]. `remote/http/<area>.rs`
-//! implements it over `rustdrive_client::Client`, one file per area, and [`fake::FakeRemote`]
-//! serves the `update` and replay tests. Each area adds its methods in its own section of the
-//! trait; the types here are view models, so a wire change stays in the HTTP implementation.
+//! Screens never call HTTP: their commands go through [`Remote`], the union of one trait per
+//! area (decision K6). The REST implementation ([`http::HttpRemote`]) works over
+//! `rustdrive_client::Client`, and the in-memory [`fake::FakeRemote`] serves `--demo`, the
+//! `update` and the replay tests. The types here are view models of the drive and feed areas;
+//! the admin and operator areas keep theirs in `admin/types.rs` and `operator/types.rs`. A wire
+//! change therefore stays in the HTTP implementation.
 
+pub mod admin;
+pub mod drive;
 pub mod fake;
+pub mod feed;
 pub mod http;
+pub mod operator;
 
 use std::collections::BTreeSet;
 use std::fmt;
-use std::path::{Path, PathBuf};
+use std::path::PathBuf;
 use std::time::Duration;
 
-use async_trait::async_trait;
 use rustdrive_client::types::ErrorCode;
 use time::OffsetDateTime;
 use uuid::Uuid;
 
+pub use self::admin::AdminRemote;
+pub use self::drive::DriveRemote;
+pub use self::feed::FeedRemote;
+pub use self::operator::OperatorRemote;
+
 pub type RemoteResult<T> = Result<T, RemoteError>;
 
-/// What the screens may ask the server. Every answer only ever contains nodes the caller can
-/// read: the server filters them, and implementations never add any back.
-#[async_trait]
-pub trait Remote: Send + Sync + fmt::Debug {
-    // Files (browser): the remote pane.
+/// Everything the screens may ask the server: one trait per area (decision K6), so each area
+/// implements its own trait in its own files and this never changes. Every type implementing
+/// the four is a `Remote`.
+///
+/// - [`DriveRemote`] (`remote/drive/`): files, content, sharing, search, transfers, sign-in;
+/// - [`FeedRemote`] (`remote/feed/`): the change feed;
+/// - [`AdminRemote`] (`remote/admin/`): tenant administration;
+/// - [`OperatorRemote`] (`remote/operator/`): the read-only operator API.
+pub trait Remote: DriveRemote + FeedRemote + AdminRemote + OperatorRemote {}
 
-    /// The root folder of the caller's personal drive.
-    async fn personal_root(&self) -> RemoteResult<RemoteFolder>;
-
-    /// The children of a folder the caller can read.
-    async fn list_folder(&self, folder: Uuid) -> RemoteResult<Vec<RemoteEntry>>;
-
-    // Content, sharing, search, feed and admin have no default answers: an implementation that
-    // leaves one out (such as `HttpRemote` missing a forward to `http::content`) does not
-    // compile, instead of answering "not supported" at run time.
-
-    // Content (preview).
-
-    /// A node's name, type, size and the metadata namespaces the caller may read.
-    async fn file_details(&self, file: Uuid) -> RemoteResult<FileDetails>;
-
-    /// The first `limit` bytes of a file's current version as text; `None` when they are not
-    /// UTF-8.
-    async fn read_text(&self, file: Uuid, limit: u64) -> RemoteResult<Option<String>>;
-
-    /// A file's annotations, oldest first.
-    async fn annotations(&self, file: Uuid) -> RemoteResult<Vec<AnnotationRow>>;
-
-    // Sharing (share modal): grants, share links and file requests of a node.
-
-    /// The node's grants: direct ones and those inherited from its folders.
-    async fn list_grants(&self, node: Uuid) -> RemoteResult<Vec<Grant>>;
-
-    async fn add_grant(&self, node: Uuid, grant: NewGrant) -> RemoteResult<Grant>;
-
-    /// Revokes a direct grant.
-    async fn remove_grant(&self, node: Uuid, grant: Uuid) -> RemoteResult<()>;
-
-    async fn list_links(&self, node: Uuid) -> RemoteResult<Vec<ShareLink>>;
-
-    /// Creates a share link; the answer is the only time its URL is known.
-    async fn create_link(&self, node: Uuid, link: NewLink) -> RemoteResult<CreatedLink>;
-
-    async fn revoke_link(&self, link: Uuid) -> RemoteResult<()>;
-
-    async fn list_file_requests(&self, folder: Uuid) -> RemoteResult<Vec<FileRequestRow>>;
-
-    /// Creates an upload-only file request; the answer is the only time its URL is known.
-    async fn create_file_request(
-        &self,
-        folder: Uuid,
-        request: NewFileRequest,
-    ) -> RemoteResult<CreatedFileRequest>;
-
-    /// Closes a file request: its link stops accepting uploads; uploaded files stay.
-    async fn close_file_request(&self, request: Uuid) -> RemoteResult<()>;
-
-    // Search, feed and admin (the palette stream): search, activity and audit verify.
-
-    /// The first page of files and folders matching a filter-language query, from every drive
-    /// and share the caller reads (`GET /v1/files?q=`).
-    async fn search(&self, query: &str) -> RemoteResult<SearchPage>;
-
-    /// The next change-feed events after the activity feed's persisted cursor (decision
-    /// D-4c.7 C10), waiting while the feed is quiet. The same events come back until
-    /// [`Remote::commit_activity`], so a restart in between loses nothing. An empty batch
-    /// means nothing arrived for a while: ask again.
-    async fn next_activity(&self) -> RemoteResult<ActivityBatch>;
-
-    /// Persists the cursor after the batch [`Remote::next_activity`] handed out last.
-    async fn commit_activity(&self) -> RemoteResult<()>;
-
-    /// Runs server-side audit-log verification (`POST /v1/admin/audit/verify`); needs
-    /// `drive.admin.audit`, which the server enforces.
-    async fn verify_audit(&self) -> RemoteResult<AuditReport>;
-
-    // The calls below have default answers ([`unsupported`]), so a test double that covers one
-    // area (such as a remote that panics on listings) implements only that area and the
-    // required calls above.
-
-    // Files (browser): the local pane. The local disk is reached through the remote too, so
-    // the tests replace both with the fake.
-
-    /// A local directory's entries; `None` lists the directory the TUI started in.
-    async fn list_local(&self, dir: Option<PathBuf>) -> RemoteResult<LocalFolder> {
-        let _ = dir;
-        unsupported("list_local")
-    }
-
-    // Auth (login): the device flow and the caller. Tokens stay inside the implementation;
-    // nothing here returns one.
-
-    /// Starts a device authorization: the URL and code to show.
-    async fn start_login(&self) -> RemoteResult<DeviceCode> {
-        unsupported("start_login")
-    }
-
-    /// Waits until the user approves the code [`Remote::start_login`] returned, then keeps the
-    /// session, stored the way `rustdrive login` stores it.
-    async fn finish_login(&self) -> RemoteResult<()> {
-        unsupported("finish_login")
-    }
-
-    /// The signed-in caller (`GET /v1/me`).
-    async fn me(&self) -> RemoteResult<Caller> {
-        unsupported("me")
-    }
-
-    // Transfers (queue). Uploads resume through the tus resume cache shared with the CLI;
-    // downloads read one pinned version into a partial file and resume from its length.
-
-    /// Starts or resumes the upload of `source` as `name` into `folder`: the upload and the
-    /// server's offset to send from.
-    async fn start_upload(&self, source: &Path, folder: Uuid, name: &str) -> RemoteResult<Upload> {
-        let _ = (source, folder, name);
-        unsupported("start_upload")
-    }
-
-    /// Sends the next chunk of `source` from `offset`.
-    async fn upload_chunk(&self, source: &Path, upload: Uuid, offset: u64) -> RemoteResult<Step> {
-        let _ = (source, upload, offset);
-        unsupported("upload_chunk")
-    }
-
-    /// Discards an unfinished upload on the server and in the resume cache: `upload` when this
-    /// run knows it, else the one the resume cache names for `transfer` (after a restart or a
-    /// failure). Nothing to discard is fine.
-    async fn cancel_upload(&self, transfer: &Transfer, upload: Option<Uuid>) -> RemoteResult<()> {
-        let _ = (transfer, upload);
-        unsupported("cancel_upload")
-    }
-
-    /// Where a download continues: the bytes already in the partial file this TUI keeps for
-    /// `transfer`, named after the file version so no other file is taken for one. An existing
-    /// destination is refused: downloads never overwrite a local file.
-    async fn start_download(&self, transfer: &Transfer) -> RemoteResult<u64> {
-        let _ = transfer;
-        unsupported("start_download")
-    }
-
-    /// Fetches the next chunk of `transfer`'s file version from `offset` into its partial
-    /// file, and moves that to the destination after the last one, never over an existing file.
-    async fn download_chunk(&self, transfer: &Transfer, offset: u64) -> RemoteResult<Step> {
-        let _ = (transfer, offset);
-        unsupported("download_chunk")
-    }
-
-    /// Removes the partial file of a cancelled download.
-    async fn cancel_download(&self, transfer: &Transfer) -> RemoteResult<()> {
-        let _ = transfer;
-        unsupported("cancel_download")
-    }
-
-    /// The unfinished transfers an earlier run saved.
-    async fn load_queue(&self) -> RemoteResult<Vec<Transfer>> {
-        unsupported("load_queue")
-    }
-
-    /// Saves the unfinished transfers, replacing what was saved.
-    async fn save_queue(&self, transfers: Vec<Transfer>) -> RemoteResult<()> {
-        let _ = transfers;
-        unsupported("save_queue")
-    }
-}
+impl<T> Remote for T where T: DriveRemote + FeedRemote + AdminRemote + OperatorRemote + ?Sized {}
 
 /// The default answer of a call an implementation does not offer.
 fn unsupported<T>(call: &str) -> RemoteResult<T> {
@@ -259,12 +116,21 @@ pub struct DeviceCode {
     pub expires_in: Duration,
 }
 
-/// The signed-in caller, from `GET /v1/me`.
-#[derive(Debug, Clone, PartialEq, Eq)]
+/// The signed-in caller, from `GET /v1/me`. The grants only decide which actions are offered
+/// (decision K8); the server enforces them.
+#[derive(Debug, Clone, Default, PartialEq, Eq)]
 pub struct Caller {
     pub subject: String,
-    /// They only decide which actions are offered; the server enforces them.
+    /// Product permissions in the selected organization.
     pub permissions: BTreeSet<String>,
+    /// Product roles there: `admin`, `member`, `guest`.
+    pub roles: BTreeSet<String>,
+    /// The token's Rustdrive scopes, such as `rustdrive:admin`: what was issued, not what the
+    /// sign-in asked for (K22).
+    pub scopes: BTreeSet<String>,
+    /// Installation permissions (`installPermissions`), such as `drive.operator.read`; empty
+    /// when the server does not report them.
+    pub install: BTreeSet<String>,
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -333,6 +199,8 @@ pub struct ActivityBatch {
     /// The persisted cursor had expired, so the feed restarted at its end and the changes in
     /// between are not delivered.
     pub missed: bool,
+    /// Said once: live updates stopped, and the feed is polled instead.
+    pub warning: Option<String>,
 }
 
 /// One change-feed event on a node the caller can read.

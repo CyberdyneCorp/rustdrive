@@ -1,0 +1,89 @@
+termite snapshot v1 120x30
+-- text
+| ◆ rustdrive  console                                                                           admin   ◐ dark   ? help |
+| 1 Home  2 Files  3 Activity  4 Admin                                                                                   |
+|━━━━━━━━━━━━━━━━━━━━━━━━━━━━━╸━━━━━━━╺━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━|
+|                   │ Jobs  Keys  Groups  Audit  Egress  Webhooks  Hooks  Credits  IPFS  Buckets  Access keys  Sites    [|
+| SECTIONS          │ Webhooks  3 subscriptions · deliveries refresh every 15 s · Tab switches tables                    |
+|                   │                                                                                                    |
+|  1 Home           │ ▸ Subscriptions                                                                                    |
+|  2 Files          │ Target                               Events             Status                   Owner             |
+|     Browser       │ https://ci.example.net/hook          file.created       ▲ failing 01-01 09:40    dana              |
+|     Transfers     │ https://audit.partner.example.org/in every event        ● active                 dana              |
+|  3 Activity       │ https://hooks.example.com/services/… file_request.uplo… ✖ disabled: failures     dana              |
+|  4 Admin          │                                                                                                    |
+|     Jobs          │ 1 of 3                                                                                             |
+|     Keys          │   Deliveries to https://ci.example.net/hook, newest first                                          |
+|     Groups        │ When         Event                  Result             Try  Code  Error                            |
+|     Audit         │ 01-01 10:00  file.created           ✖ failed           3    502   bad gateway                      |
+|     Egress        │ 01-01 09:57  file.created           ✖ failed           2    —     connection refused               |
+|   › Webhooks      │ 01-01 09:54  file.created           ● succeeded        1    200                                    |
+|     Hooks         │                                                                                                    |
+|     Credits       │                                                                                                    |
+|     IPFS          │                                                                                                    |
+|     Buckets       │ 1 of 3                                                                                             |
+|     Access keys   │                                                                                                    |
+|     Sites         │                                                                                                    |
+|                   │                                                                                                    |
+|                   │                                                                                                    |
+|                   │                                                                                                    |
+|                   │                                                                                                    |
+|                                                                                                                        |
+| j down   k up   g g top   G bottom   r Reload   s Sort by the next column   f Filter the rows                          |
+-- styles
+|ABBBBBBBBBBBCCCCCCCCCAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAADDDDDDDEEEEEEEEEEEEEEEEEA|
+|FFFFFFFFFFFFFFFFFFFFFFFFFFFFFGGGGGGGGGHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHH|
+|IIIIIIIIIIIIIIIIIIIIIIIIIIIIIIJJJJJJJIIIIIIIIIIIIIIIIIIIIIIIIIIIIIIIIIIIIIIIIIIIIIIIIIIIIIIIIIIIIIIIIIIIIIIIIIIIIIIIIIII|
+|AAAAAAAAAAAAAAAAAAAKHFFFFHHFFFFHHFFFFFFHHFFFFFHHFFFFFFHLDDDDDDDDLHFFFFFHHFFFFFFFHHFFFFHHFFFFFFFHHFFFFFFFFFFFHHFFFFFHHFFF|
+|ACCCCCCCCAAAAAAAAAAKHMMMMMMMMFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFHHHHHHHHHHHHHHHHHHHH|
+|AAAAAAAAAAAAAAAAAAAKHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHH|
+|AANNNNNNAAAAAAAAAAAKHMMMMMMMMMMMMMMMHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHH|
+|AANNNNNNNAAAAAAAAAAKHOOOOOOOOOOOOOOOOOOOOOOOOOOOOOOOOOOOOOOOOOOOOOOOOOOOOOOOOOOOOOOOOOOOOOOOOOOOOOOOOOOOOOOOOOOHHHHHHHHH|
+|ABBBBNNNNNNNAAAAAAAKHPPPPPPPPPPPPPPPPPPPPPPPPPPPQQQQQQQQQQRRRRRRRRRRRRQQQQQQQSSSSSSSSSSSSSSSSSSSSSQQQQRRRRQQQQQHHHHHHHHH|
+|ABBBBNNNNNNNNNAAAAAKHMMMMMMMMMMMMMMMMMMMMMMMMMMMMMMMMMMMMQFFFFFFFFFFFQQQQQQQQTTTTTTTTQQQQQQQQQQQQQQQQQFFFFQQQQQHHHHHHHHH|
+|AANNNNNNNNNNAAAAAAAKHMMMMMMMMMMMMMMMMMMMMMMMMMMMMMMMMMMMMQFFFFFFFFFFFFFFFFFFQUUUUUUUUUUUUUUUUUUUUQQQQQFFFFQQQQQHHHHHHHHH|
+|ALDDDDDDDLLLLLLLLLAKHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHH|
+|ABBBBNNNNAAAAAAAAAAKHFFFFFFHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHH|
+|ABBBBNNNNAAAAAAAAAAKHFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHH|
+|ABBBBNNNNNNAAAAAAAAKHOOOOOOOOOOOOOOOOOOOOOOOOOOOOOOOOOOOOOOOOOOOOOOOOOOOOOOOOOOOOOOOOOOOOOOOOOOOOOOOOOOOOOOOOOOOOOOOOOHH|
+|ABBBBNNNNNAAAAAAAAAKHVVVVVVVVVVVQQWWWWWWWWWWWWQQQQQQQQQQQXXXXXXXXQQQQQQQQQQQWQQQQWWWQQQVVVVVVVVVVVQQQQQQQQQQQQQQQQQQQQHH|
+|ABBBBNNNNNNAAAAAAAAKHFFFFFFFFFFFQQQQQQQQQQQQQQQQQQQQQQQQQUUUUUUUUQQQQQQQQQQQQQQQQQQQQQQFFFFFFFFFFFFFFFFFFQQQQQQQQQQQQQHH|
+|ABBBBYYYYYYYYAAAAAAKHFFFFFFFFFFFQQQQQQQQQQQQQQQQQQQQQQQQQTTTTTTTTTTTQQQQQQQQQQQQQQQQQQQQQQQQQQQQQQQQQQQQQQQQQQQQQQQQQQHH|
+|ABBBBNNNNNAAAAAAAAAKHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHH|
+|ABBBBNNNNNNNAAAAAAAKHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHH|
+|ABBBBNNNNAAAAAAAAAAKHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHH|
+|ABBBBNNNNNNNAAAAAAAKHFFFFFFHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHH|
+|ABBBBNNNNNNNNNNNAAAKHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHH|
+|ABBBBNNNNNAAAAAAAAAKHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHH|
+|AAAAAAAAAAAAAAAAAAAKHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHH|
+|AAAAAAAAAAAAAAAAAAAKHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHH|
+|AAAAAAAAAAAAAAAAAAAKHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHH|
+|AAAAAAAAAAAAAAAAAAAKHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHH|
+|HHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHH|
+|ABEEEEEEEEBEEEEEEBBBEEEEEEEBEEEEEEEEEEBEEEEEEEEEEBEEEEEEEEEEEEEEEEEEEEEEEEEEEBEEEEEEEEEEEEEEEEEEEAAAAAAAAAAAAAAAAAAAAAAA|
+-- legend
+A fg=default bg=#12141c
+B fg=#8f97fb bg=#12141c bold
+C fg=#9ba2b4 bg=#12141c bold
+D fg=#0e1016 bg=#8f97fb bold
+E fg=#9ba2b4 bg=#12141c
+F fg=#9ba2b4 bg=#0e1016
+G fg=cyan bg=idx(4) bold
+H fg=default bg=#0e1016
+I fg=idx(8) bg=#0e1016
+J fg=cyan bg=#0e1016
+K fg=#2b3040 bg=#12141c
+L fg=default bg=#8f97fb
+M fg=#8f97fb bg=#0e1016 bold
+N fg=#e6e8ef bg=#12141c
+O fg=#e6e8ef bg=#0e1016 bold
+P fg=#8f97fb bg=#232750 bold
+Q fg=#e6e8ef bg=#0e1016
+R fg=#9ba2b4 bg=#232750 bold
+S fg=#f5b54a bg=#232750 bold
+T fg=#57d38a bg=#0e1016
+U fg=#f47b7b bg=#0e1016 bold
+V fg=#9ba2b4 bg=#2b3040 bold
+W fg=#e6e8ef bg=#2b3040 bold
+X fg=#f47b7b bg=#2b3040 bold
+Y fg=#8f97fb bg=#12141c

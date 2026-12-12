@@ -1,0 +1,71 @@
+termite snapshot v1 80x24
+-- text
+| ◆ rustdrive  console                                   admin   ◐ dark   ? help |
+| 1 Home  2 Files  3 Activity  4 Admin                                           |
+|━━━━━━━━━━━━━━━━━━━━━━━━━━━━━╸━━━━━━━╺━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━|
+| Jobs  Keys  Groups  Audit  Egress  Webhooks  Hooks  Credits  IPFS  Buckets  Acc|
+| Groups  3 groups · Tab switches tables                                         |
+|                                                                                |
+| ▸ Groups                                 Members of finance                    |
+| Group        Members By       Created  Member           Added by  Added        |
+| finance      3       root     12-02    alice            root      12-03 00:00  |
+| engineering  5       root     12-02    carol            root      12-03 00:07  |
+| contractors  0       root     12-02    dana             root      12-03 00:14  |
+|                                                                                |
+|                                                                                |
+|                                                                                |
+|                                                                                |
+|                                                                                |
+|                                                                                |
+|                                                                                |
+|                                                                                |
+|                                                                                |
+|                                                                                |
+| 1 of 3                                 1 of 3                                  |
+|                                                                                |
+| j down   k up   g g top   G bottom   r Reload   s Sort by the next column   f… |
+-- styles
+|ABBBBBBBBBBBCCCCCCCCCAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAADDDDDDDEEEEEEEEEEEEEEEEEA|
+|FFFFFFFFFFFFFFFFFFFFFFFFFFFFFGGGGGGGGGHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHH|
+|IIIIIIIIIIIIIIIIIIIIIIIIIIIIIIJJJJJJJIIIIIIIIIIIIIIIIIIIIIIIIIIIIIIIIIIIIIIIIIII|
+|HFFFFHHFFFFHKDDDDDDKHFFFFFHHFFFFFFHHFFFFFFFFHHFFFFFHHFFFFFFFHHFFFFHHFFFFFFFHHFFF|
+|HLLLLLLFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHH|
+|HHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHH|
+|HLLLLLLLLHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHFFFFFFFFFFFFFFFFFFFFHHHHHHHHHHHHHHHHHHHH|
+|HMMMMMMMMMMMMMMMMMMMMMMMMMMMMMMMMMMMMMMHMMMMMMMMMMMMMMMMMMMMMMMMMMMMMMMMMMMMMMMH|
+|HNNNNNNNOOOOOONOOOOOOOPPPPOOOOOPPPPPOOOHQQQQQOOOOOOOOOOOORRRROOOOOORRRRRRRRRRROH|
+|HMMMMMMMMMMMOOOOOOOOOOFFFFOOOOOFFFFFOOOHOOOOOOOOOOOOOOOOOFFFFOOOOOOFFFFFFFFFFFOH|
+|HMMMMMMMMMMMOOOOOOOOOOFFFFOOOOOFFFFFOOOHOOOOOOOOOOOOOOOOOFFFFOOOOOOFFFFFFFFFFFOH|
+|HHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHH|
+|HHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHH|
+|HHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHH|
+|HHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHH|
+|HHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHH|
+|HHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHH|
+|HHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHH|
+|HHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHH|
+|HHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHH|
+|HHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHH|
+|HFFFFFFHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHFFFFFFHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHH|
+|HHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHH|
+|ABEEEEEEEEBEEEEEEBBBEEEEEEEBEEEEEEEEEEBEEEEEEEEEEBEEEEEEEEEEEEEEEEEEEEEEEEEEEBSA|
+-- legend
+A fg=default bg=#12141c
+B fg=#8f97fb bg=#12141c bold
+C fg=#9ba2b4 bg=#12141c bold
+D fg=#0e1016 bg=#8f97fb bold
+E fg=#9ba2b4 bg=#12141c
+F fg=#9ba2b4 bg=#0e1016
+G fg=cyan bg=idx(4) bold
+H fg=default bg=#0e1016
+I fg=idx(8) bg=#0e1016
+J fg=cyan bg=#0e1016
+K fg=default bg=#8f97fb
+L fg=#8f97fb bg=#0e1016 bold
+M fg=#e6e8ef bg=#0e1016 bold
+N fg=#e6e8ef bg=#232750 bold
+O fg=#e6e8ef bg=#0e1016
+P fg=#9ba2b4 bg=#232750 bold
+Q fg=#e6e8ef bg=#2b3040 bold
+R fg=#9ba2b4 bg=#2b3040 bold
+S fg=#e6e8ef bg=#12141c

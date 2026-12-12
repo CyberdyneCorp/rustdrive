@@ -205,6 +205,7 @@ async fn sign_in(db: &Database) -> RequestContext {
 fn member(tenant: TenantId, subject: &str) -> RequestContext {
     let roles = BTreeSet::from([Role::Member]);
     RequestContext {
+        install_permissions: std::collections::BTreeSet::new(),
         tenant,
         subject: SubjectId::new(subject),
         permissions: permissions_for(&roles),

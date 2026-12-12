@@ -24,6 +24,7 @@ use crate::tenant_a::{FOLDER, IDEMPOTENCY_KEY, Markers, TenantA, children, folde
 
 mod links;
 mod metadata;
+mod operator;
 mod pending;
 mod phase_five;
 mod phase_six;
@@ -341,6 +342,7 @@ impl Attacker {
         cases.extend(self.protocols(a).await);
         cases.extend(self.phase_five(a).await);
         cases.extend(self.phase_six(a).await);
+        cases.extend(self.operator(a).await);
         cases
     }
 

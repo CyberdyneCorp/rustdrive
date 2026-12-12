@@ -1,0 +1,77 @@
+termite snapshot v1 100x26
+-- text
+| ◆ rustdrive  console                                                       admin   ◐ dark   ? help |
+| 1 Home  2 Files  3 Activity  4 Admin                                                               |
+|━━━━━━━━━━━━━━━━━━━━━━━━━━━━━╸━━━━━━━╺━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━|
+|                   │ Jobs  Keys  Groups  Audit  Egress  Webhooks  Hooks  Credits  IPFS  Buckets  Acc|
+| SECTIONS          │ Credits  read-only · pays for Arweave uploads                                  |
+|                   │                                                                                |
+|  1 Home           │ Balance  2.4500 AR   (2450000000000 winston)                                   |
+|  2 Files          │                                                                                |
+|     Browser       │ When         Entry    Amount           Reference                    By         |
+|     Transfers     │ 01-01 00:00  grant    5.0000 AR                                     root       |
+|  3 Activity       │ 12-31 22:30  reserve  -1.8000 AR       arweave_archive              alice      |
+|  4 Admin          │ 12-31 21:00  settle   -1.6500 AR       arweave_archive              system     |
+|     Jobs          │ 12-31 19:30  refund   0.1500 AR        arweave_archive              system     |
+|     Keys          │ 12-31 18:00  reserve  -1.2500 AR       site_snapshot                bob        |
+|     Groups        │ 12-31 16:30  settle   -1.2000 AR       site_snapshot                system     |
+|     Audit         │ 12-31 15:00  refund   0.0500 AR        site_snapshot                system     |
+|     Egress        │                                                                                |
+|     Webhooks      │                                                                                |
+|     Hooks         │                                                                                |
+|   › Credits       │                                                                                |
+|     IPFS          │                                                                                |
+|     Buckets       │ 1 of 7                                                                         |
+|     Access keys   │                                                                                |
+|                   │                                                                                |
+|                                                                                                    |
+| j down   k up   g g top   G bottom   r Reload   s Sort by the next column   f Filter the rows      |
+-- styles
+|ABBBBBBBBBBBCCCCCCCCCAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAADDDDDDDEEEEEEEEEEEEEEEEEA|
+|FFFFFFFFFFFFFFFFFFFFFFFFFFFFFGGGGGGGGGHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHH|
+|IIIIIIIIIIIIIIIIIIIIIIIIIIIIIIJJJJJJJIIIIIIIIIIIIIIIIIIIIIIIIIIIIIIIIIIIIIIIIIIIIIIIIIIIIIIIIIIIIIII|
+|AAAAAAAAAAAAAAAAAAAKHFFFFHHFFFFHHFFFFFFHHFFFFFHHFFFFFFHHFFFFFFFFHHFFFFFHLDDDDDDDLHFFFFHHFFFFFFFHHFFF|
+|ACCCCCCCCAAAAAAAAAAKHMMMMMMMFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHH|
+|AAAAAAAAAAAAAAAAAAAKHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHH|
+|AANNNNNNAAAAAAAAAAAKHFFFFFFFFFOOOOOOOOOFFFFFFFFFFFFFFFFFFFFFFFFFFHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHH|
+|AANNNNNNNAAAAAAAAAAKHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHH|
+|ABBBBNNNNNNNAAAAAAAKHPPPPPPPPPPPPPPPPPPPPPPPPPPPPPPPPPPPPPPPPPPPPPPPPPPPPPPPPPPPPPPPPPPPPPPPPPPPPPPH|
+|ABBBBNNNNNNNNNAAAAAKHQQQQQQQQQQQRRSSSSSRRRRSSSSSSSSSRRRRRRRRRRRRRRRRRRRRRRRRRRRRRRRRRRRRRQQQQRRRRRRH|
+|AANNNNNNNNNNAAAAAAAKHFFFFFFFFFFFRRTTTTTTTRRTTTTTTTTTTRRRRRRRFFFFFFFFFFFFFFFRRRRRRRRRRRRRRFFFFFRRRRRH|
+|ALDDDDDDDLLLLLLLLLAKHFFFFFFFFFFFRRTTTTTTRRRTTTTTTTTTTRRRRRRRFFFFFFFFFFFFFFFRRRRRRRRRRRRRRFFFFFFRRRRH|
+|ABBBBNNNNAAAAAAAAAAKHFFFFFFFFFFFRROOOOOORRROOOOOOOOORRRRRRRRFFFFFFFFFFFFFFFRRRRRRRRRRRRRRFFFFFFRRRRH|
+|ABBBBNNNNAAAAAAAAAAKHFFFFFFFFFFFRRTTTTTTTRRTTTTTTTTTTRRRRRRRFFFFFFFFFFFFFRRRRRRRRRRRRRRRRFFFRRRRRRRH|
+|ABBBBNNNNNNAAAAAAAAKHFFFFFFFFFFFRRTTTTTTRRRTTTTTTTTTTRRRRRRRFFFFFFFFFFFFFRRRRRRRRRRRRRRRRFFFFFFRRRRH|
+|ABBBBNNNNNAAAAAAAAAKHFFFFFFFFFFFRROOOOOORRROOOOOOOOORRRRRRRRFFFFFFFFFFFFFRRRRRRRRRRRRRRRRFFFFFFRRRRH|
+|ABBBBNNNNNNAAAAAAAAKHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHH|
+|ABBBBNNNNNNNNAAAAAAKHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHH|
+|ABBBBNNNNNAAAAAAAAAKHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHH|
+|ABBBBUUUUUUUAAAAAAAKHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHH|
+|ABBBBNNNNAAAAAAAAAAKHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHH|
+|ABBBBNNNNNNNAAAAAAAKHFFFFFFHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHH|
+|ABBBBNNNNNNNNNNNAAAKHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHH|
+|AAAAAAAAAAAAAAAAAAAKHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHH|
+|HHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHH|
+|ABEEEEEEEEBEEEEEEBBBEEEEEEEBEEEEEEEEEEBEEEEEEEEEEBEEEEEEEEEEEEEEEEEEEEEEEEEEEBEEEEEEEEEEEEEEEEEEEAAA|
+-- legend
+A fg=default bg=#12141c
+B fg=#8f97fb bg=#12141c bold
+C fg=#9ba2b4 bg=#12141c bold
+D fg=#0e1016 bg=#8f97fb bold
+E fg=#9ba2b4 bg=#12141c
+F fg=#9ba2b4 bg=#0e1016
+G fg=cyan bg=idx(4) bold
+H fg=default bg=#0e1016
+I fg=idx(8) bg=#0e1016
+J fg=cyan bg=#0e1016
+K fg=#2b3040 bg=#12141c
+L fg=default bg=#8f97fb
+M fg=#8f97fb bg=#0e1016 bold
+N fg=#e6e8ef bg=#12141c
+O fg=#57d38a bg=#0e1016
+P fg=#e6e8ef bg=#0e1016 bold
+Q fg=#9ba2b4 bg=#232750 bold
+R fg=#e6e8ef bg=#0e1016
+S fg=#57d38a bg=#232750 bold
+T fg=#f5b54a bg=#0e1016
+U fg=#8f97fb bg=#12141c

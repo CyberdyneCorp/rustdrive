@@ -1,0 +1,121 @@
+termite snapshot v1 160x48
+-- text
+| ◆ rustdrive  console                                                                                                          admin   ◐ high-contrast   ? help |
+| 1 Home  2 Files  3 Activity  4 Admin  5 Operator                                                                                                               |
+|╸━━━━━━╺━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━|
+|                   │ ╭  Throughput · 5 min  ──────────╮╭  Jobs · this organization  ─────╮╭  Keys  ────────────────────────╮╭  Install  ──────────────────────╮ |
+| SECTIONS          │ │ ↑ 1.3 MiB/s   ↓ 210.0 KiB/s    ││ ! 3 dead                        ││ KEK v3 · xchacha20poly1305     ││ ●●○ 2/3 shards ready            │ |
+|                   │ │ up   ▁▁▁▁▁▅▇▇█▇▂▁▁▁▁▄▅▅▄▄      ││ 3 queued · oldest 12 min        ││ ✓ rotated v2→v3 · 18,342 DEKs  ││ 38 tenants · 1 moving           │ |
+|  1 Home           │ │ down ▁▁▅▁▁▁▁▁▁▁▁▁█▃▁▁▁▁▁▁      ││                                 ││                                ││ 152 queued · 2 dead (install)   │ |
+|  2 Files          │ │                                ││                                 ││                                ││ █████░░░░░░░░░ 38% of quota     │ |
+|     Browser       │ ╰────────────────────────────────╯╰─────────────────────────────────╯╰────────────────────────────────╯╰─────────────────────────────────╯ |
+|     Transfers     │ ╭  Recent files  ───────────────────────────────────────────────────╮╭  Activity · 60 min  ──────────────────────────────────────────────╮ |
+|  3 Activity       │ │ ■ whiteboard.jpg               900.0 KiB  2026-01-10 00:00        ││ 69 events in the last hour · peak 6/min                           │ |
+|  4 Admin          │ │ ■ offsite-2026.png               1.7 MiB  2026-01-09 00:00        ││                                  █                                │ |
+|     Jobs          │ │ ■ notes.txt                        312 B  2026-01-08 00:00        ││               █                  █                                │ |
+|     Keys          │ │ ■ plan.md                        5.0 KiB  2026-01-07 00:00        ││               ██                ██                                │ |
+|     Groups        │ │ ■ budget.xlsx                   47.0 KiB  2026-01-06 00:00        ││              ███                ███                  █     █      │ |
+|     Audit         │ │ ■ README.md                      2.0 KiB  2026-01-05 00:00        ││      █       ████         █    █████          █     ███   ██      │ |
+|     Egress        │ │                                                                   ││  █  ███  █  ██████ █   ██ ██  ███████ █  █  ████  █ ████ ███      │ |
+|     Webhooks      │ │                                                                   ││ 60 min ago                                               now      │ |
+|     Hooks         │ │                                                                   ││ 2026-01-01 09:30 upload received receipts.pdf                     │ |
+|     Credits       │ │                                                                   ││ 2026-01-01 09:00 created         plan.md                          │ |
+|     IPFS          │ │                                                                   ││                                                                   │ |
+|     Buckets       │ │                                                                   ││                                                                   │ |
+|     Access keys   │ │                                                                   ││                                                                   │ |
+|     Sites         │ │                                                                   ││                                                                   │ |
+|  5 Operator       │ │                                                                   ││                                                                   │ |
+|     Overview      │ │                                                                   ││                                                                   │ |
+|     Shards        │ │                                                                   ││                                                                   │ |
+|     Tenants       │ │                                                                   ││                                                                   │ |
+|     Moves         │ │                                                                   ││                                                                   │ |
+|     Usage         │ │                                                                   ││                                                                   │ |
+|     Jobs          │ │                                                                   ││                                                                   │ |
+|                   │ │                                                                   ││                                                                   │ |
+|                   │ │                                                                   ││                                                                   │ |
+|                   │ │                                                                   ││                                                                   │ |
+|                   │ │                                                                   ││                                                                   │ |
+|                   │ │                                                                   ││                                                                   │ |
+|                   │ │                                                                   ││                                                                   │ |
+|                   │ │                                                                   ││                                                                   │ |
+|                   │ │                                                                   ││                                                                   │ |
+|                   │ │                                                                   ││                                                                   │ |
+|                   │ ╰───────────────────────────────────────────────────────────────────╯╰───────────────────────────────────────────────────────────────────╯ |
+|                   │ ╭  Alerts · 3  ──────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────╮ |
+|                   │ │ › ✖ Jobs      3 dead jobs  ⏎ open                                                                                                      │ |
+|                   │ │   ▲ Install   1 shard not ready  ⏎ open                                                                                                │ |
+|                   │ │   ▲ Install   shard s3 did not answer (timeout)  ⏎ open                                                                                │ |
+|                   │ ╰────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────╯ |
+|                                                                                                                                                                |
+| j down   k up   g g top   G bottom   l open   q quit   Esc back                                                                                                |
+-- styles
+|ABBBBBBBBBBBCCCCCCCCCAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAADDDDDDDEEEEEEEEEEEEEEEEEEEEEEEEEEA|
+|FFFFFFFFEEEEEEEEEEEEEEEEEEEEEEEEEEEEEEEEEEEEEEEEEEAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAA|
+|GHHHHHHGGGGGGGGGGGGGGGGGGGGGGGGGGGGGGGGGGGGGGGGGGGGGGGGGGGGGGGGGGGGGGGGGGGGGGGGGGGGGGGGGGGGGGGGGGGGGGGGGGGGGGGGGGGGGGGGGGGGGGGGGGGGGGGGGGGGGGGGGGGGGGGGGGGGGGGGG|
+|AAAAAAAAAAAAAAAAAAAEAECCCCCCCCCCCCCCCCCCCCCCEEEEEEEEEEEECCCCCCCCCCCCCCCCCCCCCCCCCCCCEEEEEEECCCCCCCCEEEEEEEEEEEEEEEEEEEEEEEEEECCCCCCCCCCCEEEEEEEEEEEEEEEEEEEEEEEA|
+|ACCCCCCCCAAAAAAAAAAEAEABBEEEEEEEEEEEEIIEEEEEEEEEEEAAAAEEAJJJEEEEEAAAAAAAAAAAAAAAAAAAAAAAAEEACCCCCCEEEEEEEEEEEEEEEEEEEEAAAAAEEAKKLEEEEEEEEEEEEEEEEEAAAAAAAAAAAAEA|
+|AAAAAAAAAAAAAAAAAAAEAEAEEEEEMMMMMMMMMMMMMMMMMMMMAAAAAAEEACEEEEEEEEEEEEEEEEEEEEEEEAAAAAAAAEEANNNNNNNNNEEEEEEEEEEEEEEEEEEEEAAEEACCEEEEEEEEEEEEEEEEEEEAAAAAAAAAAAEA|
+|AODDDDDDOOOOOOOOOOAEAEAEEEEEPPPPPPPPPPPPPPPPPPPPAAAAAAEEAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAEEAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAEEACCCEEEEEEEEEEJEEEEEEEEEEEEEEEAAAEA|
+|AAEEEEEEEAAAAAAAAAAEAEAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAEEAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAEEAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAEEAMMMMMEEEEEEEEEEEEEEEEEEEEEEAAAAAEA|
+|ABBBBEEEEEEEAAAAAAAEAEEEEEEEEEEEEEEEEEEEEEEEEEEEEEEEEEEEEEEEEEEEEEEEEEEEEEEEEEEEEEEEEEEEEEEEEEEEEEEEEEEEEEEEEEEEEEEEEEEEEEEEEEEEEEEEEEEEEEEEEEEEEEEEEEEEEEEEEEEA|
+|ABBBBEEEEEEEEEAAAAAEAECCCCCCCCCCCCCCCCEEEEEEEEEEEEEEEEEEEEEEEEEEEEEEEEEEEEEEEEEEEEEEEEEEEEECCCCCCCCCCCCCCCCCCCCCEEEEEEEEEEEEEEEEEEEEEEEEEEEEEEEEEEEEEEEEEEEEEEEA|
+|AAEEEEEEEEEEAAAAAAAEAEAKKEEEEEEEEEEEEEEEEEEEEEEEEEEEEEEEEEEEEEEEEEEEEEEEEEEEEEEEEAAAAAAAAEEACCEEEEEEEEEEEEEEEEEEEEEEEEEEEEEEEECEEEEAAAAAAAAAAAAAAAAAAAAAAAAAAAEA|
+|AAEEEEEEEAAAAAAAAAAEAEAKKEEEEEEEEEEEEEEEEEEEEEEEEEEEEEEEEEEEEEEEEEEEEEEEEEEEEEEEEAAAAAAAAEEAMMMMMMMMMMMMMMMMMMMMMMMMMMMMMMMMMMMMMMMMMMMMMMMMMMMMMMMMMMMMAAAAAAEA|
+|ABBBBEEEEAAAAAAAAAAEAEAPPEEEEEEEEEEEEEEEEEEEEEEEEEEEEEEEEEEEEEEEEEEEEEEEEEEEEEEEEAAAAAAAAEEAMMMMMMMMMMMMMMMMMMMMMMMMMMMMMMMMMMMMMMMMMMMMMMMMMMMMMMMMMMMMAAAAAAEA|
+|ABBBBEEEEAAAAAAAAAAEAEAPPEEEEEEEEEEEEEEEEEEEEEEEEEEEEEEEEEEEEEEEEEEEEEEEEEEEEEEEEAAAAAAAAEEAMMMMMMMMMMMMMMMMMMMMMMMMMMMMMMMMMMMMMMMMMMMMMMMMMMMMMMMMMMMMAAAAAAEA|
+|ABBBBEEEEEEAAAAAAAAEAEAEEEEEEEEEEEEEEEEEEEEEEEEEEEEEEEEEEEEEEEEEEEEEEEEEEEEEEEEEEAAAAAAAAEEAMMMMMMMMMMMMMMMMMMMMMMMMMMMMMMMMMMMMMMMMMMMMMMMMMMMMMMMMMMMMAAAAAAEA|
+|ABBBBEEEEEAAAAAAAAAEAEAPPEEEEEEEEEEEEEEEEEEEEEEEEEEEEEEEEEEEEEEEEEEEEEEEEEEEEEEEEAAAAAAAAEEAMMMMMMMMMMMMMMMMMMMMMMMMMMMMMMMMMMMMMMMMMMMMMMMMMMMMMMMMMMMMAAAAAAEA|
+|ABBBBEEEEEEAAAAAAAAEAEAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAEEAMMMMMMMMMMMMMMMMMMMMMMMMMMMMMMMMMMMMMMMMMMMMMMMMMMMMMMMMMMMMAAAAAAEA|
+|ABBBBEEEEEEEEAAAAAAEAEAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAEEAEEEEEEEEEEEEEEEEEEEEEEEEEEEEEEEEEEEEEEEEEEEEEEEEEEEEEEEEEEEEAAAAAAEA|
+|ABBBBEEEEEAAAAAAAAAEAEAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAEEAEEEEEEEEEEEEEEEEEPPPPPPPPPPPPPPPPEEEEEEEEEEEEAAAAAAAAAAAAAAAAAAAAAEA|
+|ABBBBEEEEEEEAAAAAAAEAEAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAEEAEEEEEEEEEEEEEEEEEPPPPPPPPPPPPPPPPEEEEEEEAAAAAAAAAAAAAAAAAAAAAAAAAAEA|
+|ABBBBEEEEAAAAAAAAAAEAEAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAEEAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAEA|
+|ABBBBEEEEEEEAAAAAAAEAEAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAEEAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAEA|
+|ABBBBEEEEEEEEEEEAAAEAEAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAEEAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAEA|
+|ABBBBEEEEEAAAAAAAAAEAEAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAEEAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAEA|
+|AAEEEEEEEEEEAAAAAAAEAEAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAEEAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAEA|
+|ABBBBEEEEEEEEAAAAAAEAEAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAEEAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAEA|
+|ABBBBEEEEEEAAAAAAAAEAEAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAEEAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAEA|
+|ABBBBEEEEEEEAAAAAAAEAEAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAEEAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAEA|
+|ABBBBEEEEEAAAAAAAAAEAEAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAEEAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAEA|
+|ABBBBEEEEEAAAAAAAAAEAEAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAEEAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAEA|
+|ABBBBEEEEAAAAAAAAAAEAEAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAEEAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAEA|
+|AAAAAAAAAAAAAAAAAAAEAEAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAEEAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAEA|
+|AAAAAAAAAAAAAAAAAAAEAEAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAEEAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAEA|
+|AAAAAAAAAAAAAAAAAAAEAEAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAEEAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAEA|
+|AAAAAAAAAAAAAAAAAAAEAEAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAEEAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAEA|
+|AAAAAAAAAAAAAAAAAAAEAEAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAEEAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAEA|
+|AAAAAAAAAAAAAAAAAAAEAEAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAEEAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAEA|
+|AAAAAAAAAAAAAAAAAAAEAEAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAEEAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAEA|
+|AAAAAAAAAAAAAAAAAAAEAEAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAEEAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAEA|
+|AAAAAAAAAAAAAAAAAAAEAEAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAEEAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAEA|
+|AAAAAAAAAAAAAAAAAAAEAEEEEEEEEEEEEEEEEEEEEEEEEEEEEEEEEEEEEEEEEEEEEEEEEEEEEEEEEEEEEEEEEEEEEEEEEEEEEEEEEEEEEEEEEEEEEEEEEEEEEEEEEEEEEEEEEEEEEEEEEEEEEEEEEEEEEEEEEEEA|
+|AAAAAAAAAAAAAAAAAAAEAMBCCCCCCCCCCCCBMMMMMMMMMMMMMMMMMMMMMMMMMMMMMMMMMMMMMMMMMMMMMMMMMMMMMMMMMMMMMMMMMMMMMMMMMMMMMMMMMMMMMMMMMMMMMMMMMMMMMMMMMMMMMMMMMMMMMMMMMMMA|
+|AAAAAAAAAAAAAAAAAAAEAMAQQRRSSSSSSSSSSTTTTTTTTTTTTTTTTTTTUUUUUUUUUUUUUUUUUUUUUUUUUUUUUUUUUUUUUUUUUUUUUUUUUUUUUUUUUUUUUUUUUUUUUUUUUUUUUUUUUUUUUUUUUUUUUUUUUUUUUAMA|
+|AAAAAAAAAAAAAAAAAAAEAMABBBBCCCCCCCCCCEEEEEEEEEEEEEEEEEEEEEEEEEAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAMA|
+|AAAAAAAAAAAAAAAAAAAEAMABBBBCCCCCCCCCCEEEEEEEEEEEEEEEEEEEEEEEEEEEEEEEEEEEEEEEEEAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAMA|
+|AAAAAAAAAAAAAAAAAAAEAMMMMMMMMMMMMMMMMMMMMMMMMMMMMMMMMMMMMMMMMMMMMMMMMMMMMMMMMMMMMMMMMMMMMMMMMMMMMMMMMMMMMMMMMMMMMMMMMMMMMMMMMMMMMMMMMMMMMMMMMMMMMMMMMMMMMMMMMMMA|
+|AAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAA|
+|ABEEEEEEEEBEEEEEEBBBEEEEEEEBEEEEEEEEEEBEEEEEEEEBEEEEEEEEBBBEEEEEEEEAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAA|
+-- legend
+A fg=default bg=#000000
+B fg=#ffff00 bg=#000000 bold
+C fg=#ffffff bg=#000000 bold
+D fg=#000000 bg=#ffff00 bold
+E fg=#ffffff bg=#000000
+F fg=cyan bg=idx(4) bold
+G fg=idx(8) bg=#000000
+H fg=cyan bg=#000000
+I fg=#00ffff bg=#000000 bold
+J fg=#ff7070 bg=#000000 bold
+K fg=#00ff7f bg=#000000
+L fg=#ff7070 bg=#000000
+M fg=#ffff00 bg=#000000
+N fg=#00ff7f bg=#000000 bold
+O fg=default bg=#ffff00
+P fg=#00ffff bg=#000000
+Q fg=#ffff00 bg=#3a3a00 bold
+R fg=#ff7070 bg=#3a3a00 bold
+S fg=#ffffff bg=#3a3a00 bold
+T fg=#ffffff bg=#3a3a00
+U fg=default bg=#3a3a00

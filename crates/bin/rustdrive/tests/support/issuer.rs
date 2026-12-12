@@ -108,6 +108,23 @@ impl TestIssuer {
         self.token_for(audience, subject, org, "member", scope, lifetime)
     }
 
+    /// A token for `subject`, an admin of `org` with the admin scope who also holds the
+    /// install permission `drive.operator.read` there, as Pyloros puts a role-derived
+    /// permission in `org_permissions` (tui-console K11): the operator of a server whose
+    /// `operator.org_id` is `org`.
+    #[allow(
+        dead_code,
+        reason = "only the test_issuer example mints operator tokens"
+    )]
+    pub fn operator_token(&self, subject: &str, org: &str, lifetime: Duration) -> String {
+        let scopes = "rustdrive:read rustdrive:write rustdrive:admin";
+        let mut claims = self.claims(AUDIENCE, subject, org, "admin", scopes, lifetime);
+        // Per-organization claims replace the global ones for that organization.
+        claims["org_roles"] = json!({ org: [format!("{ROLES_CLIENT}:admin")] });
+        claims["org_permissions"] = json!({ org: ["drive.operator.read"] });
+        self.sign(&claims)
+    }
+
     fn token_for(
         &self,
         audience: &str,
@@ -117,6 +134,20 @@ impl TestIssuer {
         scope: &str,
         lifetime: Duration,
     ) -> String {
+        self.sign(&self.claims(audience, subject, org, role, scope, lifetime))
+    }
+
+    /// The claims of a token for `subject` with `role` in `org`; records the grant for the
+    /// role read.
+    fn claims(
+        &self,
+        audience: &str,
+        subject: &str,
+        org: &str,
+        role: &str,
+        scope: &str,
+        lifetime: Duration,
+    ) -> Value {
         self.grants
             .lock()
             .expect("grants lock")
@@ -127,7 +158,7 @@ impl TestIssuer {
             .duration_since(UNIX_EPOCH)
             .expect("clock after 1970")
             .as_secs();
-        self.sign(&json!({
+        json!({
             "iss": self.url,
             "aud": audience,
             "sub": subject,
@@ -136,7 +167,7 @@ impl TestIssuer {
             "org": { "id": org },
             "roles": [format!("{ROLES_CLIENT}:{role}")],
             "scope": scope,
-        }))
+        })
     }
 
     fn jwk(&self) -> Value {

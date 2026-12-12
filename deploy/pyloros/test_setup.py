@@ -37,7 +37,7 @@ sys.path.insert(0, str(HERE))
 import rebac  # noqa: E402
 from login import decode_claims  # noqa: E402
 from pyloros_cli import Cyberauth, read_env  # noqa: E402
-from setup import PRODUCT_PERMISSIONS, ROLE_PERMISSIONS, keys  # noqa: E402
+from setup import PERMISSION_CATALOG, ROLE_PERMISSIONS, ROLES, keys  # noqa: E402
 
 PROJECT = os.environ.get("TEST_COMPOSE_PROJECT", "rd-pyloros-test")
 PG_PORT = os.environ.get("TEST_PG_PORT", "35433")
@@ -108,12 +108,14 @@ def test(env_file: Path) -> None:
 
     first = script("seed-dev.sh", *file_arg)
     check(first.returncode == 0, "first seed-dev run succeeds", first)
-    # 7 scopes, 2 resources, 3 clients, the env file, 3 roles, the catalog, 2 role grants, the model
-    changes = 7 + 2 + 3 + 1 + 3 + len(PRODUCT_PERMISSIONS) + 2 + 1
+    # 7 scopes, 2 resources, 3 clients, the env file, the roles, the catalog, the role grants
+    # (admin, member and operator; guest grants nothing), the model
+    grants = sum(1 for granted in ROLE_PERMISSIONS.values() if granted)
+    changes = 7 + 2 + 3 + 1 + len(ROLES) + len(PERMISSION_CATALOG) + grants + 1
     check(
         f"setup: {changes} change(s)" in first.stdout,
-        f"first setup run creates 7 scopes, 2 resources, 3 clients, env file, 3 roles, "
-        f"{len(PRODUCT_PERMISSIONS)} permissions, 2 role grants, the model",
+        f"first setup run creates 7 scopes, 2 resources, 3 clients, env file, {len(ROLES)} roles, "
+        f"{len(PERMISSION_CATALOG)} permissions, {grants} role grants, the model",
         first,
     )
     env = read_env(env_file)
@@ -138,7 +140,7 @@ def test(env_file: Path) -> None:
         service = clients["rustdrive-service"]
         check(service["client_type"] == "confidential" and {"rebac:manage", "rebac:check", "rebac:read", "roles:read"} <= set(service["allowed_scopes"]), "service client is confidential with rebac and roles:read scopes")
         roles = {r["role_key"] for r in cli.run("clients", "roles", "list", service["client_id"])["roles"]}
-        check(roles == {"admin", "member", "guest"}, "role catalog admin, member, guest exists")
+        check(roles == set(ROLES), f"role catalog {sorted(ROLES)} exists")
         test_role_permissions(cli, service["client_id"])
 
     before = env_file.read_text()
@@ -180,7 +182,7 @@ def test(env_file: Path) -> None:
 def test_role_permissions(cli: Cyberauth, service_id: str) -> None:
     """The role catalog's product permissions (task 1.3)."""
     catalog = set(keys(cli.run("clients", "permissions", "list", service_id)["permissions"]))
-    check(catalog == set(ROLE_PERMISSIONS["admin"]), f"permission catalog is {sorted(catalog)}")
+    check(catalog == set(PERMISSION_CATALOG), f"permission catalog is {sorted(catalog)}")
     for role, want in ROLE_PERMISSIONS.items():
         granted = keys(cli.run("clients", "role-permissions", "get", service_id, role)["permissions"])
         check(granted == want, f"role {role} grants {want}")
@@ -198,7 +200,7 @@ def test_catalog_drift(env: dict, file_arg: list[str], service_id: str) -> None:
         check(repaired.returncode == 0 and "setup: 3 change(s)" in repaired.stdout, "setup repairs a drifted permission catalog", repaired)
         listed = cli.run("clients", "permissions", "list", service_id)["permissions"]
         catalog = {item["key"]: item["description"] for item in listed}
-        check(catalog == PRODUCT_PERMISSIONS, "the catalog equals PRODUCT_PERMISSIONS again, descriptions included")
+        check(catalog == PERMISSION_CATALOG, "the catalog equals PERMISSION_CATALOG again, descriptions included")
         test_role_permissions(cli, service_id)
 
 

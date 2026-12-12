@@ -4,7 +4,6 @@
 use std::sync::Mutex;
 use std::time::Duration;
 
-use rustdrive_client::Client;
 use rustdrive_client::auth::{AuthError, LoginOptions, PendingLogin, TokenSource, start_login};
 use tokio::sync::watch;
 
@@ -67,8 +66,9 @@ impl Login {
 
 impl HttpRemote {
     /// Discovers the issuer through the server and starts a device authorization. Only the URL
-    /// and user code leave: the device code stays in [`Login`].
-    pub(super) async fn begin_login(&self) -> RemoteResult<DeviceCode> {
+    /// and user code leave: the device code stays in [`Login`]. An `admin` sign-in also asks for
+    /// the `rustdrive:admin` scope (K22).
+    pub(super) async fn begin_login(&self, admin: bool) -> RemoteResult<DeviceCode> {
         let mut attempt = 0;
         self.login.attempt.send_modify(|n| {
             *n += 1;
@@ -76,6 +76,7 @@ impl HttpRemote {
         });
         let options = LoginOptions {
             server: self.config.server.clone(),
+            scope: LoginOptions::login_scope(admin),
             ..LoginOptions::default()
         };
         let pending = start_login(&self.http, &options)
@@ -134,12 +135,17 @@ fn superseded() -> RemoteError {
     }
 }
 
-/// `GET /v1/me`: who the caller is and which product permissions they hold.
-pub(super) async fn me(client: &Client) -> RemoteResult<Caller> {
+/// `GET /v1/me` through `client`: who the caller is, and their roles, permissions, scopes and
+/// installation permissions (K8). A server without `installPermissions` grants none.
+pub(super) async fn me(client: &rustdrive_client::Client) -> RemoteResult<Caller> {
     let me = client.get_me().await?;
+    let set = |items: Vec<String>| items.into_iter().collect();
     Ok(Caller {
         subject: me.subject,
-        permissions: me.permissions.into_iter().collect(),
+        permissions: set(me.permissions),
+        roles: set(me.roles),
+        scopes: set(me.scopes),
+        install: set(me.install_permissions),
     })
 }
 
@@ -196,11 +202,17 @@ mod tests {
         base
     }
 
-    async fn device(State(base): State<String>) -> Json<serde_json::Value> {
+    /// The device authorization. It echoes the scope asked for in `verification_uri_complete`,
+    /// so a test can see what a sign-in requested.
+    async fn device(
+        State(base): State<String>,
+        Form(form): Form<HashMap<String, String>>,
+    ) -> Json<serde_json::Value> {
         Json(json!({
             "device_code": DEVICE_CODE,
             "user_code": "WDJB-MJHT",
             "verification_uri": format!("{base}/activate"),
+            "verification_uri_complete": format!("{base}/activate?scope={}", form["scope"]),
             "expires_in": 600,
             "interval": 1,
         }))
@@ -239,7 +251,7 @@ mod tests {
         let remote = remote(&base, Arc::clone(&store), dir.path());
         assert!(!remote.signed_in());
 
-        let code = remote.begin_login().await.unwrap();
+        let code = remote.begin_login(false).await.unwrap();
         assert_eq!(code.user_code, "WDJB-MJHT");
         assert_eq!(code.verification_uri, format!("{base}/activate"));
         // The waiting attempt takes its device code; then Enter asks for a fresh one.
@@ -250,7 +262,7 @@ mod tests {
         while lock(&remote.login.pending).is_some() {
             tokio::task::yield_now().await;
         }
-        remote.begin_login().await.unwrap();
+        remote.begin_login(false).await.unwrap();
         let superseded = first.await.unwrap();
         assert!(
             matches!(&superseded, Err(RemoteError::Protocol { message }) if message.contains("newer")),
@@ -274,17 +286,116 @@ mod tests {
         let dir = tempfile::tempdir().unwrap();
         let store = Arc::new(FileTokenStore::new(dir.path().join("tokens.json")));
         let remote = remote(&base, store, dir.path());
-        let code = remote.begin_login().await.unwrap();
+        let code = remote.begin_login(false).await.unwrap();
         let shown = format!("{code:?}");
         assert!(!shown.contains(DEVICE_CODE), "{shown}");
         let caller = Caller {
             subject: "user-1".into(),
-            permissions: std::collections::BTreeSet::new(),
+            ..Caller::default()
         };
         let shown = format!("{caller:?}");
         for secret in [DEVICE_CODE, ACCESS_TOKEN, REFRESH_TOKEN] {
             assert!(!shown.contains(secret));
         }
+    }
+
+    /// The scope the mock issuer was asked for, from the code it answered.
+    fn scope_asked(code: &DeviceCode) -> String {
+        let complete = code.verification_uri_complete.as_deref().unwrap_or("");
+        complete.split("scope=").nth(1).unwrap_or("").to_owned()
+    }
+
+    #[tokio::test]
+    async fn only_the_admin_sign_in_asks_for_the_admin_scope() {
+        let base = serve().await;
+        let dir = tempfile::tempdir().unwrap();
+        let store = Arc::new(FileTokenStore::new(dir.path().join("tokens.json")));
+        let remote = remote(&base, store, dir.path());
+        let plain = scope_asked(&remote.begin_login(false).await.unwrap());
+        assert!(plain.contains("rustdrive:read"), "{plain}");
+        assert!(!plain.contains("rustdrive:admin"), "{plain}");
+        let admin = scope_asked(&remote.begin_login(true).await.unwrap());
+        assert!(admin.contains("rustdrive:read"), "{admin}");
+        assert!(admin.split(' ').any(|s| s == "rustdrive:admin"), "{admin}");
+    }
+
+    /// `GET /v1/me` of a server with the operator API: the install permissions arrive.
+    async fn serve_me(answer: serde_json::Value, status: u16) -> String {
+        let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let base = format!("http://{}", listener.local_addr().unwrap());
+        let app = Router::new().route(
+            "/v1/me",
+            get(move || {
+                let answer = answer.clone();
+                async move {
+                    let status = axum::http::StatusCode::from_u16(status).unwrap();
+                    let headers = [
+                        ("content-type", "application/problem+json"),
+                        ("retry-after", "7"),
+                    ];
+                    if status.is_success() {
+                        (status, Json(answer)).into_response()
+                    } else {
+                        (status, headers, answer.to_string()).into_response()
+                    }
+                }
+            }),
+        );
+        tokio::spawn(async move { axum::serve(listener, app).await.unwrap() });
+        base
+    }
+
+    #[tokio::test]
+    async fn me_reads_roles_scopes_and_install_permissions_when_present() {
+        let base = serve_me(
+            json!({
+                "subject": "op", "tenantId": uuid::Uuid::nil(), "roles": ["admin"],
+                "permissions": ["drive.admin.jobs"], "scopes": ["rustdrive:admin"],
+                "installPermissions": ["drive.operator.read"],
+            }),
+            200,
+        )
+        .await;
+        let client = rustdrive_client::Client::new(&base)
+            .unwrap()
+            .with_token("t");
+        let caller = me(&client.with_tenant("org".to_owned())).await.unwrap();
+        assert_eq!(caller.subject, "op");
+        assert!(caller.roles.contains("admin"));
+        assert!(caller.permissions.contains("drive.admin.jobs"));
+        assert!(caller.scopes.contains("rustdrive:admin"));
+        assert!(caller.install.contains("drive.operator.read"));
+    }
+
+    #[tokio::test]
+    async fn a_server_without_install_permissions_grants_none() {
+        let (_, base) = crate::remote::http::test_server::serve().await;
+        let client = crate::remote::http::test_server::client(
+            &base,
+            crate::remote::http::test_server::ADMIN,
+        );
+        let caller = me(&client).await.unwrap();
+        assert!(caller.roles.contains("admin"), "{caller:?}");
+        assert!(caller.install.is_empty());
+    }
+
+    #[tokio::test]
+    async fn an_undetermined_me_is_unavailable_never_a_denial() {
+        let problem = json!({
+            "type": "about:blank", "title": "Role claims missing", "status": 503,
+            "code": "role_claims_missing",
+        });
+        let base = serve_me(problem, 503).await;
+        let client = rustdrive_client::Client::new(&base)
+            .unwrap()
+            .with_token("t");
+        let error = me(&client).await.unwrap_err();
+        assert_eq!(
+            error,
+            RemoteError::Unavailable {
+                retry_after: Some(Duration::from_secs(7))
+            }
+        );
     }
 
     #[test]

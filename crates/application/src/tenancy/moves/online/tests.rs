@@ -1368,3 +1368,16 @@ async fn a_higher_limit_lets_two_online_moves_run_together() {
         assert_eq!(rested.step, MoveStep::Syncing);
     }
 }
+
+/// The operator API's counts are read with the record's own parser, so they follow its format.
+#[tokio::test]
+async fn the_replication_counts_read_what_the_steps_record() {
+    let online = Online::new();
+    let mut m = online.start().await;
+    let mut replication = super::Replication::of(&m);
+    replication.sync_restarts = 3;
+    replication.pass1.chunks = 9;
+    m.replication = Some(replication.to_value());
+    let progress = super::ReplicationCounts::of(&m);
+    assert_eq!((progress.sync_restarts, progress.pass1_chunks), (3, 9));
+}

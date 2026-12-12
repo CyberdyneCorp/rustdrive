@@ -42,7 +42,7 @@ Every phase of [ROADMAP.md](ROADMAP.md) is implemented and tested in CI. What re
 | 3 · Metadata and search | Metadata and schemas, annotations, comments, labels, search | Built; CI Pyloros check pending |
 | 4a · S3 and WebDAV | Access keys, app passwords, S3 API, WebDAV | Done |
 | 4b · MCP and CLI | MCP server, CLI with device-flow login and sync | Done |
-| 4c · TUI | Terminal UI on Termite | Done |
+| 4c · TUI | Terminal UI on Termite; an operations console since `tui-console` | Done |
 | 5 · Events and hooks | SSE, signed webhooks, WASM hooks, SSRF-safe egress | Done |
 | 6 · Decentralized publishing | IPFS, Arweave, anchored checkpoints, static sites | Done |
 | 7 · Scale and ops | Multi-node, leader election, GC, telemetry, load tests, Helm | Built; reference-cluster run pending |
@@ -215,6 +215,17 @@ The `rustdrive` CLI renders tables, panels and a progress bar with [Termite](htt
 The operator commands of the same binary print plain text:
 
 ![Admin commands](docs/images/cli-admin.png)
+
+`rustdrive tui` is a console on the same binary: Home, Files, Activity, the tenant's Admin screens and, for the install's operators, a read-only Operator view of shards, tenants and moves (`docs/tui.md`). These frames come from `rustdrive tui --demo`:
+
+| | |
+| --- | --- |
+| ![TUI Home, dark theme](docs/images/tui-home-dark.png) | ![TUI Home, light theme](docs/images/tui-home-light.png) |
+| Home: transfers, jobs, keys, the install and alerts (dark) | The same Home in the light theme |
+| ![TUI Admin Jobs](docs/images/tui-admin-jobs.png) | ![TUI Operator Moves](docs/images/tui-operator-moves.png) |
+| Admin → Jobs with states and last errors | Operator → Moves with each move's step track |
+
+![TUI Home, high-contrast theme](docs/images/tui-high-contrast.png)
 
 ## Quick start
 

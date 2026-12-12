@@ -1,0 +1,85 @@
+termite snapshot v1 100x30
+-- text
+| ◆ rustdrive  console                                                       admin   ◐ dark   ? help |
+| 1 Home  2 Files  3 Activity  4 Admin                                                               |
+|━━━━━━━━━━━━━━━━━━━━━━━━━━━━━╸━━━━━━━╺━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━|
+|                   │ Jobs  Keys  Groups  Audit  Egress  Webhooks  Hooks  Credits  IPFS  Buckets  Acc|
+| SECTIONS          │ Audit  from sequence 100                                                       |
+|                   │                                                                                |
+|  1 Home           │ Seq     When         Actor      Action               Target                    |
+|  2 Files          │ 100     01-01 18:20  root       group.member_added   node:0e74                 |
+|     Browser       │ 101     01-01 18:31  system     keys.rotated         node:0e99                 |
+|     Transfers     │ 102     01-01 18:42  dana       webhook.created      node:0ebe                 |
+|  3 Activity       │ 103     01-01 18:53  system     checkpoint.signed    node:0ee3                 |
+|  4 Admin          │ 104     01-01 19:04  alice      file.created         node:0f08                 |
+|     Jobs          │ 105     01-01 19:15  alice      grant.added          node:0f2d                 |
+|     Keys          │ 106     01-01 19:26  bob        link.created         node:0f52                 |
+|     Groups        │ 107     01-01 19:37  carol      file.deleted         node:0f77                 |
+|   › Audit         │ 1 of 21                                                                        |
+|     Egress        │                                                                                |
+|     Webhooks      │ Verification ● verified from the start                                         |
+|     Hooks         │              120 entries and 7 checkpoints checked, through sequence 120       |
+|     Credits       │ Anchoring    ● on, every 60 min  · A changes it                                |
+|     IPFS          │              checkpoint 112   ● confirmed   bNbA3TEQVL60xlgCcqdz4ZP…           |
+|     Buckets       │              checkpoint 96    ● confirmed   Zg4dHn_3vTq8wF2mVb7yC1r…           |
+|     Access keys   │              checkpoint 80    ▲ submitted   Q2xv7bH9sJkLmN4pR1tUwXy…           |
+|     Sites         │                                                                                |
+|                   │                                                                                |
+|                   │                                                                                |
+|                   │                                                                                |
+|                   │                                                                                |
+|                                                                                                    |
+| j down   k up   g g top   G bottom   r Reload   s Sort by the next column   f Filter the rows      |
+-- styles
+|ABBBBBBBBBBBCCCCCCCCCAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAADDDDDDDEEEEEEEEEEEEEEEEEA|
+|FFFFFFFFFFFFFFFFFFFFFFFFFFFFFGGGGGGGGGHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHH|
+|IIIIIIIIIIIIIIIIIIIIIIIIIIIIIIJJJJJJJIIIIIIIIIIIIIIIIIIIIIIIIIIIIIIIIIIIIIIIIIIIIIIIIIIIIIIIIIIIIIII|
+|AAAAAAAAAAAAAAAAAAAKHFFFFHHFFFFHHFFFFFFHLDDDDDLHFFFFFFHHFFFFFFFFHHFFFFFHHFFFFFFFHHFFFFHHFFFFFFFHHFFF|
+|ACCCCCCCCAAAAAAAAAAKHMMMMMFFFFFFFFFFFFFFFFFFFHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHH|
+|AAAAAAAAAAAAAAAAAAAKHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHH|
+|AANNNNNNAAAAAAAAAAAKHOOOOOOOOOOOOOOOOOOOOOOOOOOOOOOOOOOOOOOOOOOOOOOOOOOOOOOOOOOOOOOOOOOOOOOOOOOOOOOH|
+|AANNNNNNNAAAAAAAAAAKHPPPQQQQQRRRRRRRRRRRQQPPPPQQQQQQQPPPPPPPPPPPPPPPPPPQQQRRRRRRRRRQQQQQQQQQQQQQQQQH|
+|ABBBBNNNNNNNAAAAAAAKHQQQQQQQQFFFFFFFFFFFQQQQQQQQQQQQQOOOOOOOOOOOOQQQQQQQQQFFFFFFFFFQQQQQQQQQQQQQQQQH|
+|ABBBBNNNNNNNNNAAAAAKHQQQQQQQQFFFFFFFFFFFQQQQQQQQQQQQQOOOOOOOOOOOOOOOQQQQQQFFFFFFFFFQQQQQQQQQQQQQQQQH|
+|AANNNNNNNNNNAAAAAAAKHQQQQQQQQFFFFFFFFFFFQQQQQQQQQQQQQOOOOOOOOOOOOOOOOOQQQQFFFFFFFFFQQQQQQQQQQQQQQQQH|
+|ALDDDDDDDLLLLLLLLLAKHQQQQQQQQFFFFFFFFFFFQQQQQQQQQQQQQOOOOOOOOOOOOQQQQQQQQQFFFFFFFFFQQQQQQQQQQQQQQQQH|
+|ABBBBNNNNAAAAAAAAAAKHQQQQQQQQFFFFFFFFFFFQQQQQQQQQQQQQOOOOOOOOOOOQQQQQQQQQQFFFFFFFFFQQQQQQQQQQQQQQQQH|
+|ABBBBNNNNAAAAAAAAAAKHQQQQQQQQFFFFFFFFFFFQQQQQQQQQQQQQOOOOOOOOOOOOQQQQQQQQQFFFFFFFFFQQQQQQQQQQQQQQQQH|
+|ABBBBNNNNNNAAAAAAAAKHQQQQQQQQFFFFFFFFFFFQQQQQQQQQQQQQOOOOOOOOOOOOQQQQQQQQQFFFFFFFFFQQQQQQQQQQQQQQQQH|
+|ABBBBSSSSSAAAAAAAAAKHFFFFFFFHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHH|
+|ABBBBNNNNNNAAAAAAAAKHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHH|
+|ABBBBNNNNNNNNAAAAAAKHFFFFFFFFFFFFFTTTTTTTTTTTTTTTTTTTTTTTTTHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHH|
+|ABBBBNNNNNAAAAAAAAAKHFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFHHHHHHH|
+|ABBBBNNNNNNNAAAAAAAKHFFFFFFFFFFFFFTTTTTTTTTTTTTTTTTTFFFFFFFFFFFFFFFFHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHH|
+|ABBBBNNNNAAAAAAAAAAKHFFFFFFFFFFFFFQQQQQQQQQQQQQQQQQTTTTTTTTTTTTTTMMMMMMMMMMMMMMMMMMMMMMMMHHHHHHHHHHH|
+|ABBBBNNNNNNNAAAAAAAKHFFFFFFFFFFFFFQQQQQQQQQQQQQQQQQTTTTTTTTTTTTTTMMMMMMMMMMMMMMMMMMMMMMMMHHHHHHHHHHH|
+|ABBBBNNNNNNNNNNNAAAKHFFFFFFFFFFFFFQQQQQQQQQQQQQQQQQUUUUUUUUUUUUUUMMMMMMMMMMMMMMMMMMMMMMMMHHHHHHHHHHH|
+|ABBBBNNNNNAAAAAAAAAKHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHH|
+|AAAAAAAAAAAAAAAAAAAKHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHH|
+|AAAAAAAAAAAAAAAAAAAKHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHH|
+|AAAAAAAAAAAAAAAAAAAKHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHH|
+|AAAAAAAAAAAAAAAAAAAKHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHH|
+|HHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHH|
+|ABEEEEEEEEBEEEEEEBBBEEEEEEEBEEEEEEEEEEBEEEEEEEEEEBEEEEEEEEEEEEEEEEEEEEEEEEEEEBEEEEEEEEEEEEEEEEEEEAAA|
+-- legend
+A fg=default bg=#12141c
+B fg=#8f97fb bg=#12141c bold
+C fg=#9ba2b4 bg=#12141c bold
+D fg=#0e1016 bg=#8f97fb bold
+E fg=#9ba2b4 bg=#12141c
+F fg=#9ba2b4 bg=#0e1016
+G fg=cyan bg=idx(4) bold
+H fg=default bg=#0e1016
+I fg=idx(8) bg=#0e1016
+J fg=cyan bg=#0e1016
+K fg=#2b3040 bg=#12141c
+L fg=default bg=#8f97fb
+M fg=#8f97fb bg=#0e1016 bold
+N fg=#e6e8ef bg=#12141c
+O fg=#e6e8ef bg=#0e1016 bold
+P fg=#e6e8ef bg=#232750 bold
+Q fg=#e6e8ef bg=#0e1016
+R fg=#9ba2b4 bg=#232750 bold
+S fg=#8f97fb bg=#12141c
+T fg=#57d38a bg=#0e1016
+U fg=#f5b54a bg=#0e1016

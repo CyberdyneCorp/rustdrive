@@ -2,7 +2,7 @@
 
 use std::collections::BTreeSet;
 
-use rustdrive_domain::{Permission, Role, Scope, SubjectId, TenantId};
+use rustdrive_domain::{InstallPermission, Permission, Role, Scope, SubjectId, TenantId};
 
 use crate::error::{AppError, ErrorCode};
 
@@ -15,6 +15,10 @@ pub struct RequestContext {
     pub roles: BTreeSet<Role>,
     /// Effective product permissions: role table ∪ `org_permissions` (decision A4).
     pub permissions: BTreeSet<Permission>,
+    /// Install permissions held in the operator organization (tui-console K11): empty unless
+    /// the operator API is enabled and the caller holds one there, whatever tenant the request
+    /// selected.
+    pub install_permissions: BTreeSet<InstallPermission>,
     pub scopes: BTreeSet<Scope>,
     /// Correlation ID of the request, for logs.
     pub request_id: Option<String>,
@@ -57,6 +61,11 @@ impl RequestContext {
     pub fn is_guest_only(&self) -> bool {
         !self.roles.iter().any(|r| r.has_personal_drive())
     }
+
+    /// Whether the caller holds `permission` in the operator organization (K11).
+    pub fn has_install_permission(&self, permission: InstallPermission) -> bool {
+        self.install_permissions.contains(&permission)
+    }
 }
 
 #[cfg(test)]
@@ -70,6 +79,7 @@ mod tests {
             subject: SubjectId::new("alice"),
             roles: roles.iter().copied().collect(),
             permissions: BTreeSet::from([Permission::CreateSharedDrive]),
+            install_permissions: BTreeSet::new(),
             scopes: scopes.iter().copied().collect(),
             request_id: None,
         }

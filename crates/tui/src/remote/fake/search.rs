@@ -3,8 +3,31 @@
 //! nothing, against the names of the nodes the caller can read, case-insensitively, sorted by
 //! name. Like the server, it never returns a node the caller cannot read.
 
+use time::OffsetDateTime;
+
 use super::Inner;
-use crate::remote::{SearchHit, SearchPage};
+use crate::remote::{EntryKind, SearchHit, SearchPage};
+
+/// Home's recent files: the readable files, newest first. The fake's files carry fixed dates
+/// (its epoch), so it ignores `since`: the demo and the snapshots show the same files any day.
+pub(super) fn recent(inner: &Inner, _since: OffsetDateTime, limit: usize) -> Vec<SearchHit> {
+    let mut hits: Vec<SearchHit> = inner
+        .folders
+        .values()
+        .flatten()
+        .filter(|(entry, readable)| *readable && entry.kind == EntryKind::File)
+        .map(|(entry, _)| SearchHit {
+            id: entry.id,
+            name: entry.name.clone(),
+            kind: entry.kind,
+            size: entry.size,
+            modified: entry.modified,
+        })
+        .collect();
+    hits.sort_by(|a, b| b.modified.cmp(&a.modified).then(a.name.cmp(&b.name)));
+    hits.truncate(limit);
+    hits
+}
 
 pub(super) fn search(inner: &Inner, query: &str) -> SearchPage {
     let needle = needle(query).to_lowercase();
@@ -37,7 +60,7 @@ fn needle(query: &str) -> &str {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::remote::Remote;
+    use crate::remote::DriveRemote;
     use crate::remote::fake::FakeRemote;
 
     #[test]

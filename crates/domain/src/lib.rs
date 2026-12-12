@@ -39,7 +39,7 @@ pub mod upload;
 pub mod version;
 pub mod webhook;
 
-pub use access::{Access, Permission, Role, Scope};
+pub use access::{Access, InstallPermission, Permission, Role, Scope};
 pub use annotation::{Anchor, Annotation, AnnotationBody, Resolution, ensure_annotatable};
 pub use blob::{Blob, BlobState, Locator};
 pub use comment::{Comment, CommentBody, thread_of};

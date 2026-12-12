@@ -1,7 +1,9 @@
-//! Scopes, product roles, product permissions and node access levels.
+//! Scopes, product roles, product permissions, install permissions and node access levels.
 //!
 //! Effective product permissions are the static role → permission table (in the application
-//! layer) united with the token's `org_permissions` claim (decision A4).
+//! layer) united with the token's `org_permissions` claim (decision A4). Install permissions
+//! ([`InstallPermission`]) are a separate type: no role implies them, and they count only in
+//! the configured operator organization (tui-console K11).
 
 use std::fmt;
 use std::str::FromStr;
@@ -118,6 +120,26 @@ impl Permission {
     }
 }
 
+/// Install-wide permissions (tui-console K11). Deliberately not [`Permission`] variants:
+/// `Permission::ALL`, which the admin role maps to, can never contain them, and a route's
+/// product-permission marker cannot name them.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord, Hash)]
+pub enum InstallPermission {
+    /// Read the operator API (`/v1/operator/*`): shards, placements, moves and cross-shard
+    /// reports, never tenant content.
+    OperatorRead,
+}
+
+impl InstallPermission {
+    pub const ALL: [InstallPermission; 1] = [InstallPermission::OperatorRead];
+
+    pub fn as_str(self) -> &'static str {
+        match self {
+            InstallPermission::OperatorRead => "drive.operator.read",
+        }
+    }
+}
+
 macro_rules! parse_by_name {
     ($ty:ty, $name:ident) => {
         impl FromStr for $ty {
@@ -142,6 +164,7 @@ macro_rules! parse_by_name {
 parse_by_name!(Scope, as_str);
 parse_by_name!(Role, name);
 parse_by_name!(Permission, as_str);
+parse_by_name!(InstallPermission, as_str);
 
 /// A scope, role or permission name this build does not know. Callers ignore unknown names.
 #[derive(Debug, Clone, PartialEq, Eq, thiserror::Error)]
@@ -216,6 +239,22 @@ mod tests {
         ] {
             assert_eq!(name.parse::<Permission>(), Ok(permission));
         }
+    }
+
+    #[test]
+    fn install_permissions_round_trip_and_are_no_product_permission() {
+        for p in InstallPermission::ALL {
+            assert_eq!(p.to_string().parse::<InstallPermission>().unwrap(), p);
+            assert!(
+                p.as_str().parse::<Permission>().is_err(),
+                "{p} must not parse as a product permission"
+            );
+        }
+        assert_eq!(
+            "drive.operator.read".parse::<InstallPermission>(),
+            Ok(InstallPermission::OperatorRead)
+        );
+        assert!("drive.admin.audit".parse::<InstallPermission>().is_err());
     }
 
     #[test]

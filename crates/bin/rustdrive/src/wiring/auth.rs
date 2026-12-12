@@ -17,15 +17,31 @@ use rustdrive_auth_pyloros::{IntrospectionCredentials, PylorosAuth, PylorosConfi
 use super::unavailable_in_build;
 use crate::config::{Config, IdentityConfig};
 
+/// The api role's authenticator. With `operator.enabled` it grants `drive.operator.read` to
+/// the members of `operator.org_id` holding it there (tui-console K11.3).
 pub fn authenticator(
     config: &Config,
     tenants: Arc<dyn TenantResolver>,
 ) -> Arc<dyn RequestAuthenticator> {
-    authenticator_for_audience(&config.identity, &config.identity.audience, tenants)
+    let audience = &config.identity.audience;
+    match token_verifier(&config.identity, audience) {
+        Ok(tokens) => {
+            let mut auth = Authenticator::new(Arc::new(tokens), tenants);
+            if let Some(org) = config.operator.operator_org() {
+                auth = auth.with_operator_org(org);
+            }
+            Arc::new(auth)
+        }
+        Err(reason) => {
+            tracing::error!(reason, "token verification is disabled");
+            Arc::new(PendingAuthenticator { reason })
+        }
+    }
 }
 
 /// Like [`authenticator`], for tokens whose `aud` must be `audience`: the mcp role's second
-/// authenticator takes `mcp.audience` (phase 4b C3), so an api token is refused there.
+/// authenticator takes `mcp.audience` (phase 4b C3), so an api token is refused there. It
+/// never grants an install permission: the mcp role serves no operator route.
 pub fn authenticator_for_audience(
     identity: &IdentityConfig,
     audience: &str,

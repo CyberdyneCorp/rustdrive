@@ -351,6 +351,27 @@ async fn explicit_issuer_and_client_skip_server_discovery() {
 }
 
 #[tokio::test]
+async fn only_an_admin_login_asks_the_issuer_for_the_admin_scope() {
+    let mock = Mock::with(&[]);
+    let server = mock.clone().serve().await;
+    let http = http();
+    start_login(&http, &options(&server)).await.unwrap();
+    let admin = LoginOptions {
+        scope: LoginOptions::login_scope(true),
+        ..options(&server)
+    };
+    start_login(&http, &admin).await.unwrap();
+    let asked = mock.state().scopes_asked.clone();
+    let has_admin = |scope: &str| scope.split(' ').any(|s| s == "rustdrive:admin");
+    assert!(!has_admin(&asked[0]), "the default login: {}", asked[0]);
+    assert!(has_admin(&asked[1]), "login --admin: {}", asked[1]);
+    assert!(
+        asked[1].contains("rustdrive:share"),
+        "and the default scopes"
+    );
+}
+
+#[tokio::test]
 async fn an_issuer_claiming_another_name_is_refused() {
     let mock = Mock::with(&[]);
     mock.state().claimed_issuer = Some("https://evil.example".into());

@@ -189,6 +189,7 @@ async fn live_root(s: &Services, link: &ShareLink) -> Result<Node, AppError> {
 /// The link's creator as `AuthzPort` sees a caller: their tenant and subject only.
 fn creator(link: &ShareLink) -> RequestContext {
     RequestContext {
+        install_permissions: std::collections::BTreeSet::new(),
         tenant: link.tenant,
         subject: link.created_by.clone(),
         roles: BTreeSet::new(),

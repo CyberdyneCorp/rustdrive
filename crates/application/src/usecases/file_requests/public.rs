@@ -82,6 +82,7 @@ async fn creator_can_write(s: &Services, request: &FileRequest) -> Result<(), Ap
 /// files they add are created by the creator, whoever sent them.
 pub(super) fn creator_ctx(request: &FileRequest) -> RequestContext {
     RequestContext {
+        install_permissions: std::collections::BTreeSet::new(),
         tenant: request.tenant,
         subject: request.created_by.clone(),
         roles: BTreeSet::new(),

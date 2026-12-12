@@ -5352,6 +5352,7 @@ dependencies = [
  "reqwest",
  "rustdrive-application",
  "rustdrive-client",
+ "rustdrive-domain",
  "rustdrive-http",
  "serde",
  "serde_json",
@@ -5360,6 +5361,8 @@ dependencies = [
  "termite-tui",
  "time",
  "tokio",
+ "unicode-segmentation",
+ "unicode-width",
  "uuid",
 ]
 

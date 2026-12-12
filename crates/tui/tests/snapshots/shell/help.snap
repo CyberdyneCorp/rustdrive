@@ -1,0 +1,120 @@
+termite snapshot v1 160x48
+-- text
+| ◆ rustdrive  console                                                                                                                           ◐ dark   ? help |
+| 1 Home  2 Files  3 Activity  ╭  Keys · any key closes  ─────────────────────────────────────────────────────────────────────────╮                              |
+|━━━━━━━━╸━━━━━━━╺━━━━━━━━━━━━━│  On Browser                                      Not available to you                            │━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━|
+|                   │ Browser  │  j, Down             Move down                   Nothing on this screen.                         │                              |
+| SECTIONS          │ Local: /h│  k, Up               Move up                                                                     │                              |
+|                   │ -  report│  g g, Home           Go to the first row                                                         │                              |
+|  1 Home           │    notes.│  G, End              Go to the last row                                                          │                              |
+|  2 Files          │    photo.│  l, Enter, Right     Open the selected row                                                       │                              |
+|   › Browser       │          │  h, Left, Backspace  Go to the parent folder                                                     │                              |
+|     Transfers     │          │  Tab                 Switch pane                                                                 │                              |
+|  3 Activity       │          │  r                   Refresh                                                                     │                              |
+|                   │          │  p                   Preview                                                                     │                              |
+|                   │          │  s                   Share                                                                       │                              |
+|                   │          │  Space, v            Mark a file for copying                                                     │                              |
+|                   │          │  c                   Copy to the other pane                                                      │                              |
+|                   │          │  q, Ctrl+c           Quit                                                                        │                              |
+|                   │          │  Esc                 Close or go back                                                            │                              |
+|                   │          │  1                   Show Home                                                                   │                              |
+|                   │          │  2                   Show Files                                                                  │                              |
+|                   │          │  3                   Show Activity                                                               │                              |
+|                   │          │  4                   Show Admin                                                                  │                              |
+|                   │          │  5                   Show Operator                                                               │                              |
+|                   │          │  ]                   Next sub-tab                                                                │                              |
+|                   │          │  [                   Previous sub-tab                                                            │                              |
+|                   │          │  ?                   Help: every key                                                             │                              |
+|                   │          │  Ctrl+b              Toggle the sidebar                                                          │                              |
+|                   │          │  Ctrl+t              Next theme                                                                  │                              |
+|                   │          │  Ctrl+r              Refresh now                                                                 │                              |
+|                   │          │  /                   Search                                                                      │                              |
+|                   │          │  :                   Command palette                                                             │                              |
+|                   │          │                                                                                                  │                              |
+|                   │          │                                                                                                  │                              |
+|                   │          │                                                                                                  │                              |
+|                   │          │                                                                                                  │                              |
+|                   │          ╰──────────────────────────────────────────────────────────────────────────────────────────────────╯                              |
+|                   │                                                                                                                                            |
+|                   │                                                                                                                                            |
+|                   │                                                                                                                                            |
+|                   │                                                                                                                                            |
+|                   │                                                                                                                                            |
+|                   │                                                                                                                                            |
+|                   │                                                                                                                                            |
+|                   │                                                                                                                                            |
+|                   │                                                                                                                                            |
+|                   │                                                                                                                                            |
+|                   │                                                                                                                                            |
+|                                                                                                                                                                |
+| j down   k up   g g top   G bottom   l open   h parent   Tab pane                                                                                              |
+-- styles
+|ABBBBBBBBBBBCCCCCCCCCAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAADDDDDDDDDDDDDDDA|
+|EEEEEEEEFFFFFFFFFEEEEEEEEEEEEGHIIIIIIIIIIIIIIIIIIIIIIIIIHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHGGGGGGGGGGGGGGGGGGGGGGGGGGGGGG|
+|JJJJJJJJJKKKKKKKJJJJJJJJJJJJJJHLLIIIIIIIIIILLLLLLLLLLLLLLLLLLLLLLLLLLLLLLLLLLLLLLIIIIIIIIIIIIIIIIIIIILLLLLLLLLLLLLLLLLLLLLLLLLLLLHJJJJJJJJJJJJJJJJJJJJJJJJJJJJJJ|
+|AAAAAAAAAAAAAAAAAAAMNOOOOOOONGHLLIIIIIIIIIIIIIIIIIIIIPPPPPPPPPLLLLLLLLLLLLLLLLLLLQQQQQQQQQQQQQQQQQQQQQQQLLLLLLLLLLLLLLLLLLLLLLLLLHGGGGGGGGGGGGGGGGGGGGGGGGGGGGGG|
+|ACCCCCCCCAAAAAAAAAAMGRRRRRRRRRHLLIIIIIIIIIIIIIIIIIIIIPPPPPPPLLLLLLLLLLLLLLLLLLLLLLLLLLLLLLLLLLLLLLLLLLLLLLLLLLLLLLLLLLLLLLLLLLLLLHGGGGGGGGGGGGGGGGGGGGGGGGGGGGGG|
+|AAAAAAAAAAAAAAAAAAAMGRRRRRRRRRHLLIIIIIIIIIIIIIIIIIIIIPPPPPPPPPPPPPPPPPPPLLLLLLLLLLLLLLLLLLLLLLLLLLLLLLLLLLLLLLLLLLLLLLLLLLLLLLLLLHGGGGGGGGGGGGGGGGGGGGGGGGGGGGGG|
+|AASSSSSSAAAAAAAAAAAMGRRRRRRRRRHLLIIIIIIIIIIIIIIIIIIIIPPPPPPPPPPPPPPPPPPLLLLLLLLLLLLLLLLLLLLLLLLLLLLLLLLLLLLLLLLLLLLLLLLLLLLLLLLLLHGGGGGGGGGGGGGGGGGGGGGGGGGGGGGG|
+|ANOOOOOOONNNNNNNNNAMGRRRRRRRRRHLLIIIIIIIIIIIIIIIIIIIIPPPPPPPPPPPPPPPPPPPPPLLLLLLLLLLLLLLLLLLLLLLLLLLLLLLLLLLLLLLLLLLLLLLLLLLLLLLLHGGGGGGGGGGGGGGGGGGGGGGGGGGGGGG|
+|ABBBBTTTTTTTAAAAAAAMGGGGGGGGGGHLLIIIIIIIIIIIIIIIIIIIIPPPPPPPPPPPPPPPPPPPPPPPLLLLLLLLLLLLLLLLLLLLLLLLLLLLLLLLLLLLLLLLLLLLLLLLLLLLLHGGGGGGGGGGGGGGGGGGGGGGGGGGGGGG|
+|ABBBBSSSSSSSSSAAAAAMGGGGGGGGGGHLLIIIIIIIIIIIIIIIIIIIIPPPPPPPPPPPLLLLLLLLLLLLLLLLLLLLLLLLLLLLLLLLLLLLLLLLLLLLLLLLLLLLLLLLLLLLLLLLLHGGGGGGGGGGGGGGGGGGGGGGGGGGGGGG|
+|AASSSSSSSSSSAAAAAAAMGGGGGGGGGGHLLIIIIIIIIIIIIIIIIIIIIPPPPPPPLLLLLLLLLLLLLLLLLLLLLLLLLLLLLLLLLLLLLLLLLLLLLLLLLLLLLLLLLLLLLLLLLLLLLHGGGGGGGGGGGGGGGGGGGGGGGGGGGGGG|
+|AAAAAAAAAAAAAAAAAAAMGGGGGGGGGGHLLIIIIIIIIIIIIIIIIIIIIPPPPPPPLLLLLLLLLLLLLLLLLLLLLLLLLLLLLLLLLLLLLLLLLLLLLLLLLLLLLLLLLLLLLLLLLLLLLHGGGGGGGGGGGGGGGGGGGGGGGGGGGGGG|
+|AAAAAAAAAAAAAAAAAAAMGGGGGGGGGGHLLIIIIIIIIIIIIIIIIIIIIPPPPPLLLLLLLLLLLLLLLLLLLLLLLLLLLLLLLLLLLLLLLLLLLLLLLLLLLLLLLLLLLLLLLLLLLLLLLHGGGGGGGGGGGGGGGGGGGGGGGGGGGGGG|
+|AAAAAAAAAAAAAAAAAAAMGGGGGGGGGGHLLIIIIIIIIIIIIIIIIIIIIPPPPPPPPPPPPPPPPPPPPPPPLLLLLLLLLLLLLLLLLLLLLLLLLLLLLLLLLLLLLLLLLLLLLLLLLLLLLHGGGGGGGGGGGGGGGGGGGGGGGGGGGGGG|
+|AAAAAAAAAAAAAAAAAAAMGGGGGGGGGGHLLIIIIIIIIIIIIIIIIIIIIPPPPPPPPPPPPPPPPPPPPPPLLLLLLLLLLLLLLLLLLLLLLLLLLLLLLLLLLLLLLLLLLLLLLLLLLLLLLHGGGGGGGGGGGGGGGGGGGGGGGGGGGGGG|
+|AAAAAAAAAAAAAAAAAAAMGGGGGGGGGGHLLIIIIIIIIIIIIIIIIIIIIPPPPLLLLLLLLLLLLLLLLLLLLLLLLLLLLLLLLLLLLLLLLLLLLLLLLLLLLLLLLLLLLLLLLLLLLLLLLHGGGGGGGGGGGGGGGGGGGGGGGGGGGGGG|
+|AAAAAAAAAAAAAAAAAAAMGGGGGGGGGGHLLIIIIIIIIIIIIIIIIIIIIPPPPPPPPPPPPPPPPLLLLLLLLLLLLLLLLLLLLLLLLLLLLLLLLLLLLLLLLLLLLLLLLLLLLLLLLLLLLHGGGGGGGGGGGGGGGGGGGGGGGGGGGGGG|
+|AAAAAAAAAAAAAAAAAAAMGGGGGGGGGGHLLIIIIIIIIIIIIIIIIIIIIPPPPPPPPPLLLLLLLLLLLLLLLLLLLLLLLLLLLLLLLLLLLLLLLLLLLLLLLLLLLLLLLLLLLLLLLLLLLHGGGGGGGGGGGGGGGGGGGGGGGGGGGGGG|
+|AAAAAAAAAAAAAAAAAAAMGGGGGGGGGGHLLIIIIIIIIIIIIIIIIIIIIPPPPPPPPPPLLLLLLLLLLLLLLLLLLLLLLLLLLLLLLLLLLLLLLLLLLLLLLLLLLLLLLLLLLLLLLLLLLHGGGGGGGGGGGGGGGGGGGGGGGGGGGGGG|
+|AAAAAAAAAAAAAAAAAAAMGGGGGGGGGGHLLIIIIIIIIIIIIIIIIIIIIPPPPPPPPPPPPPLLLLLLLLLLLLLLLLLLLLLLLLLLLLLLLLLLLLLLLLLLLLLLLLLLLLLLLLLLLLLLLHGGGGGGGGGGGGGGGGGGGGGGGGGGGGGG|
+|AAAAAAAAAAAAAAAAAAAMGGGGGGGGGGHLLIIIIIIIIIIIIIIIIIIIIPPPPPPPPPPLLLLLLLLLLLLLLLLLLLLLLLLLLLLLLLLLLLLLLLLLLLLLLLLLLLLLLLLLLLLLLLLLLHGGGGGGGGGGGGGGGGGGGGGGGGGGGGGG|
+|AAAAAAAAAAAAAAAAAAAMGGGGGGGGGGHLLIIIIIIIIIIIIIIIIIIIIPPPPPPPPPPPPPLLLLLLLLLLLLLLLLLLLLLLLLLLLLLLLLLLLLLLLLLLLLLLLLLLLLLLLLLLLLLLLHGGGGGGGGGGGGGGGGGGGGGGGGGGGGGG|
+|AAAAAAAAAAAAAAAAAAAMGGGGGGGGGGHLLIIIIIIIIIIIIIIIIIIIIPPPPPPPPPPPPLLLLLLLLLLLLLLLLLLLLLLLLLLLLLLLLLLLLLLLLLLLLLLLLLLLLLLLLLLLLLLLLHGGGGGGGGGGGGGGGGGGGGGGGGGGGGGG|
+|AAAAAAAAAAAAAAAAAAAMGGGGGGGGGGHLLIIIIIIIIIIIIIIIIIIIIPPPPPPPPPPPPPPPPLLLLLLLLLLLLLLLLLLLLLLLLLLLLLLLLLLLLLLLLLLLLLLLLLLLLLLLLLLLLHGGGGGGGGGGGGGGGGGGGGGGGGGGGGGG|
+|AAAAAAAAAAAAAAAAAAAMGGGGGGGGGGHLLIIIIIIIIIIIIIIIIIIIIPPPPPPPPPPPPPPPLLLLLLLLLLLLLLLLLLLLLLLLLLLLLLLLLLLLLLLLLLLLLLLLLLLLLLLLLLLLLHGGGGGGGGGGGGGGGGGGGGGGGGGGGGGG|
+|AAAAAAAAAAAAAAAAAAAMGGGGGGGGGGHLLIIIIIIIIIIIIIIIIIIIIPPPPPPPPPPPPPPPPPPLLLLLLLLLLLLLLLLLLLLLLLLLLLLLLLLLLLLLLLLLLLLLLLLLLLLLLLLLLHGGGGGGGGGGGGGGGGGGGGGGGGGGGGGG|
+|AAAAAAAAAAAAAAAAAAAMGGGGGGGGGGHLLIIIIIIIIIIIIIIIIIIIIPPPPPPPPPPLLLLLLLLLLLLLLLLLLLLLLLLLLLLLLLLLLLLLLLLLLLLLLLLLLLLLLLLLLLLLLLLLLHGGGGGGGGGGGGGGGGGGGGGGGGGGGGGG|
+|AAAAAAAAAAAAAAAAAAAMGGGGGGGGGGHLLIIIIIIIIIIIIIIIIIIIIPPPPPPPPPPPLLLLLLLLLLLLLLLLLLLLLLLLLLLLLLLLLLLLLLLLLLLLLLLLLLLLLLLLLLLLLLLLLHGGGGGGGGGGGGGGGGGGGGGGGGGGGGGG|
+|AAAAAAAAAAAAAAAAAAAMGGGGGGGGGGHLLIIIIIIIIIIIIIIIIIIIIPPPPPPLLLLLLLLLLLLLLLLLLLLLLLLLLLLLLLLLLLLLLLLLLLLLLLLLLLLLLLLLLLLLLLLLLLLLLHGGGGGGGGGGGGGGGGGGGGGGGGGGGGGG|
+|AAAAAAAAAAAAAAAAAAAMGGGGGGGGGGHLLIIIIIIIIIIIIIIIIIIIIPPPPPPPPPPPPPPPLLLLLLLLLLLLLLLLLLLLLLLLLLLLLLLLLLLLLLLLLLLLLLLLLLLLLLLLLLLLLHGGGGGGGGGGGGGGGGGGGGGGGGGGGGGG|
+|AAAAAAAAAAAAAAAAAAAMGGGGGGGGGGHLLLLLLLLLLLLLLLLLLLLLLLLLLLLLLLLLLLLLLLLLLLLLLLLLLLLLLLLLLLLLLLLLLLLLLLLLLLLLLLLLLLLLLLLLLLLLLLLLLHGGGGGGGGGGGGGGGGGGGGGGGGGGGGGG|
+|AAAAAAAAAAAAAAAAAAAMGGGGGGGGGGHLLLLLLLLLLLLLLLLLLLLLLLLLLLLLLLLLLLLLLLLLLLLLLLLLLLLLLLLLLLLLLLLLLLLLLLLLLLLLLLLLLLLLLLLLLLLLLLLLLHGGGGGGGGGGGGGGGGGGGGGGGGGGGGGG|
+|AAAAAAAAAAAAAAAAAAAMGGGGGGGGGGHLLLLLLLLLLLLLLLLLLLLLLLLLLLLLLLLLLLLLLLLLLLLLLLLLLLLLLLLLLLLLLLLLLLLLLLLLLLLLLLLLLLLLLLLLLLLLLLLLLHGGGGGGGGGGGGGGGGGGGGGGGGGGGGGG|
+|AAAAAAAAAAAAAAAAAAAMGGGGGGGGGGHLLLLLLLLLLLLLLLLLLLLLLLLLLLLLLLLLLLLLLLLLLLLLLLLLLLLLLLLLLLLLLLLLLLLLLLLLLLLLLLLLLLLLLLLLLLLLLLLLLHGGGGGGGGGGGGGGGGGGGGGGGGGGGGGG|
+|AAAAAAAAAAAAAAAAAAAMGGGGGGGGGGHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHGGGGGGGGGGGGGGGGGGGGGGGGGGGGGG|
+|AAAAAAAAAAAAAAAAAAAMGGGGGGGGGGGGGGGGGGGGGGGGGGGGGGGGGGGGGGGGGGGGGGGGGGGGGGGGGGGGGGGGGGGGGGGGGGGGGGGGGGGGGGGGGGGGGGGGGGGGGGGGGGGGGGGGGGGGGGGGGGGGGGGGGGGGGGGGGGGG|
+|AAAAAAAAAAAAAAAAAAAMGGGGGGGGGGGGGGGGGGGGGGGGGGGGGGGGGGGGGGGGGGGGGGGGGGGGGGGGGGGGGGGGGGGGGGGGGGGGGGGGGGGGGGGGGGGGGGGGGGGGGGGGGGGGGGGGGGGGGGGGGGGGGGGGGGGGGGGGGGGG|
+|AAAAAAAAAAAAAAAAAAAMGGGGGGGGGGGGGGGGGGGGGGGGGGGGGGGGGGGGGGGGGGGGGGGGGGGGGGGGGGGGGGGGGGGGGGGGGGGGGGGGGGGGGGGGGGGGGGGGGGGGGGGGGGGGGGGGGGGGGGGGGGGGGGGGGGGGGGGGGGGG|
+|AAAAAAAAAAAAAAAAAAAMGGGGGGGGGGGGGGGGGGGGGGGGGGGGGGGGGGGGGGGGGGGGGGGGGGGGGGGGGGGGGGGGGGGGGGGGGGGGGGGGGGGGGGGGGGGGGGGGGGGGGGGGGGGGGGGGGGGGGGGGGGGGGGGGGGGGGGGGGGGG|
+|AAAAAAAAAAAAAAAAAAAMGGGGGGGGGGGGGGGGGGGGGGGGGGGGGGGGGGGGGGGGGGGGGGGGGGGGGGGGGGGGGGGGGGGGGGGGGGGGGGGGGGGGGGGGGGGGGGGGGGGGGGGGGGGGGGGGGGGGGGGGGGGGGGGGGGGGGGGGGGGG|
+|AAAAAAAAAAAAAAAAAAAMGGGGGGGGGGGGGGGGGGGGGGGGGGGGGGGGGGGGGGGGGGGGGGGGGGGGGGGGGGGGGGGGGGGGGGGGGGGGGGGGGGGGGGGGGGGGGGGGGGGGGGGGGGGGGGGGGGGGGGGGGGGGGGGGGGGGGGGGGGGG|
+|AAAAAAAAAAAAAAAAAAAMGGGGGGGGGGGGGGGGGGGGGGGGGGGGGGGGGGGGGGGGGGGGGGGGGGGGGGGGGGGGGGGGGGGGGGGGGGGGGGGGGGGGGGGGGGGGGGGGGGGGGGGGGGGGGGGGGGGGGGGGGGGGGGGGGGGGGGGGGGGG|
+|AAAAAAAAAAAAAAAAAAAMGGGGGGGGGGGGGGGGGGGGGGGGGGGGGGGGGGGGGGGGGGGGGGGGGGGGGGGGGGGGGGGGGGGGGGGGGGGGGGGGGGGGGGGGGGGGGGGGGGGGGGGGGGGGGGGGGGGGGGGGGGGGGGGGGGGGGGGGGGGG|
+|AAAAAAAAAAAAAAAAAAAMGGGGGGGGGGGGGGGGGGGGGGGGGGGGGGGGGGGGGGGGGGGGGGGGGGGGGGGGGGGGGGGGGGGGGGGGGGGGGGGGGGGGGGGGGGGGGGGGGGGGGGGGGGGGGGGGGGGGGGGGGGGGGGGGGGGGGGGGGGGG|
+|AAAAAAAAAAAAAAAAAAAMGGGGGGGGGGGGGGGGGGGGGGGGGGGGGGGGGGGGGGGGGGGGGGGGGGGGGGGGGGGGGGGGGGGGGGGGGGGGGGGGGGGGGGGGGGGGGGGGGGGGGGGGGGGGGGGGGGGGGGGGGGGGGGGGGGGGGGGGGGGG|
+|AAAAAAAAAAAAAAAAAAAMGGGGGGGGGGGGGGGGGGGGGGGGGGGGGGGGGGGGGGGGGGGGGGGGGGGGGGGGGGGGGGGGGGGGGGGGGGGGGGGGGGGGGGGGGGGGGGGGGGGGGGGGGGGGGGGGGGGGGGGGGGGGGGGGGGGGGGGGGGGG|
+|GGGGGGGGGGGGGGGGGGGGGGGGGGGGGGGGGGGGGGGGGGGGGGGGGGGGGGGGGGGGGGGGGGGGGGGGGGGGGGGGGGGGGGGGGGGGGGGGGGGGGGGGGGGGGGGGGGGGGGGGGGGGGGGGGGGGGGGGGGGGGGGGGGGGGGGGGGGGGGGG|
+|ABDDDDDDDDBDDDDDDBBBDDDDDDDBDDDDDDDDDDBDDDDDDDDBDDDDDDDDDDBBBDDDDDDDDAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAA|
+-- legend
+A fg=default bg=#12141c
+B fg=#8f97fb bg=#12141c bold
+C fg=#9ba2b4 bg=#12141c bold
+D fg=#9ba2b4 bg=#12141c
+E fg=#9ba2b4 bg=#0e1016
+F fg=cyan bg=idx(4) bold
+G fg=default bg=#0e1016
+H fg=#8f97fb bg=#161922
+I fg=#8f97fb bg=#161922 bold
+J fg=idx(8) bg=#0e1016
+K fg=cyan bg=#0e1016
+L fg=default bg=#161922
+M fg=#2b3040 bg=#12141c
+N fg=default bg=#8f97fb
+O fg=#0e1016 bg=#8f97fb bold
+P fg=#e6e8ef bg=#161922
+Q fg=#9ba2b4 bg=#161922
+R fg=#e6e8ef bg=#0e1016
+S fg=#e6e8ef bg=#12141c
+T fg=#8f97fb bg=#12141c

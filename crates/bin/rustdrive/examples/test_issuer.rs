@@ -19,6 +19,10 @@
 //! for more organizations, as `<token file>.<org>` and `<admin token file>.<org>`: the kind
 //! cluster pre-places one organization on each shard (phase 8).
 //!
+//! `TEST_ISSUER_OPERATOR_TOKEN=<file>` also writes an operator token for the admin subject in
+//! `<org id>`: an admin there with the install permission `drive.operator.read`, for a server
+//! whose `operator.org_id` is that organization (tui-console K11).
+//!
 //! The member token file appears last, once the issuer answers (written to a temporary name,
 //! then renamed), so a script can wait for it. The process serves until it is killed.
 
@@ -62,6 +66,11 @@ fn main() -> anyhow::Result<()> {
         for [other, file] in others.as_chunks::<2>().0 {
             write_token(file, &issuer.admin_token(&admin, other, TOKEN_LIFETIME))?;
         }
+    }
+    if let Ok(file) = std::env::var("TEST_ISSUER_OPERATOR_TOKEN")
+        && !file.is_empty()
+    {
+        write_token(&file, &issuer.operator_token(&admin, org, TOKEN_LIFETIME))?;
     }
     write_token(
         token_file,

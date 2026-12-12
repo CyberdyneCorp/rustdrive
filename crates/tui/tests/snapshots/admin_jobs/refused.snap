@@ -1,0 +1,84 @@
+termite snapshot v1 100x30
+-- text
+| ◆ rustdrive  console                                                               ◐ dark   ? help |
+| 1 Home  2 Files  3 Activity  4 Admin                                                               |
+|━━━━━━━━━━━━━━━━━━━━━━━━━━━━━╸━━━━━━━╺━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━|
+|                   │ Jobs  state: dead · kind: any · refresh stopped (press r to retry)             |
+| SECTIONS          │ ✖ permission denied: drive.admin.jobs was withdrawn                            |
+|                   │ Kind             State       Tries  Run at       Updated      Last error       |
+|  1 Home           │ webhook.deliver  ✖ dead      5/5    01-01 09:24  01-01 09:26  POST https://ci… |
+|  2 Files          │ virus.scan       ✖ dead      5/5    01-01 11:57  01-01 11:59  scanner unavail… |
+|     Browser       │ ipfs.pin         ✖ dead      5/5    01-01 12:21  01-01 12:23  remote pinning … |
+|     Transfers     │                                                                                |
+|  3 Activity       │                                                                                |
+|  4 Admin          │                                                                                |
+|                   │                                                                                |
+|                   │                                                                                |
+|                   │                                                                                |
+|                   │                                                                                |
+|                   │                                                                                |
+|                   │                                                                                |
+|                   │                                                                                |
+|                   │                                                                                |
+|                   │ 1 of 3                                                                         |
+|                   │                                                                                |
+|                   │                                                                                |
+|                   │                                                                                |
+|                   │                                                                                |
+|                   │                                                                                |
+|                   │                                                                                |
+|                   │                                                                                |
+|                                                                                                    |
+| j down   k up   g g top   G bottom   r Reload   q quit   Esc back                                  |
+-- styles
+|ABBBBBBBBBBBCCCCCCCCCAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAADDDDDDDDDDDDDDDA|
+|EEEEEEEEEEEEEEEEEEEEEEEEEEEEEFFFFFFFFFGGGGGGGGGGGGGGGGGGGGGGGGGGGGGGGGGGGGGGGGGGGGGGGGGGGGGGGGGGGGGG|
+|HHHHHHHHHHHHHHHHHHHHHHHHHHHHHHIIIIIIIHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHH|
+|AAAAAAAAAAAAAAAAAAAJGKKKKEEEEEEEEEEEEEEEEEEEEEEEEEEEEEEEEEEEEEEEEEEEEEEEEEEEEEEEEEEEEEEGGGGGGGGGGGGG|
+|ACCCCCCCCAAAAAAAAAAJGLLLLLLLLLLLLLLLLLLLLLLLLLLLLLLLLLLLLLLLLLLLLLLLLLLLGGGGGGGGGGGGGGGGGGGGGGGGGGGG|
+|AAAAAAAAAAAAAAAAAAAJGMMMMMMMMMMMMMMMMMMMMMMMMMMMMMMMMMMMMMMMMMMMMMMMMMMMMMMMMMMMMMMMMMMMMMMMMMMMMMMG|
+|AANNNNNNAAAAAAAAAAAJGOOOOOOOOOOOOOOOPPQQQQQQPPPPPPOOOPPPPRRRRRRRRRRRPPRRRRRRRRRRRPPQQQQQQQQQQQQQQQQG|
+|AANNNNNNNAAAAAAAAAAJGPPPPPPPPPPPPPPPPPLLLLLLPPPPPPPPPPPPPEEEEEEEEEEEPPEEEEEEEEEEEPPLLLLLLLLLLLLLLLLG|
+|ABBBBNNNNNNNAAAAAAAJGPPPPPPPPPPPPPPPPPLLLLLLPPPPPPPPPPPPPEEEEEEEEEEEPPEEEEEEEEEEEPPLLLLLLLLLLLLLLLLG|
+|ABBBBNNNNNNNNNAAAAAJGGGGGGGGGGGGGGGGGGGGGGGGGGGGGGGGGGGGGGGGGGGGGGGGGGGGGGGGGGGGGGGGGGGGGGGGGGGGGGGG|
+|AANNNNNNNNNNAAAAAAAJGGGGGGGGGGGGGGGGGGGGGGGGGGGGGGGGGGGGGGGGGGGGGGGGGGGGGGGGGGGGGGGGGGGGGGGGGGGGGGGG|
+|ASTTTTTTTSSSSSSSSSAJGGGGGGGGGGGGGGGGGGGGGGGGGGGGGGGGGGGGGGGGGGGGGGGGGGGGGGGGGGGGGGGGGGGGGGGGGGGGGGGG|
+|AAAAAAAAAAAAAAAAAAAJGGGGGGGGGGGGGGGGGGGGGGGGGGGGGGGGGGGGGGGGGGGGGGGGGGGGGGGGGGGGGGGGGGGGGGGGGGGGGGGG|
+|AAAAAAAAAAAAAAAAAAAJGGGGGGGGGGGGGGGGGGGGGGGGGGGGGGGGGGGGGGGGGGGGGGGGGGGGGGGGGGGGGGGGGGGGGGGGGGGGGGGG|
+|AAAAAAAAAAAAAAAAAAAJGGGGGGGGGGGGGGGGGGGGGGGGGGGGGGGGGGGGGGGGGGGGGGGGGGGGGGGGGGGGGGGGGGGGGGGGGGGGGGGG|
+|AAAAAAAAAAAAAAAAAAAJGGGGGGGGGGGGGGGGGGGGGGGGGGGGGGGGGGGGGGGGGGGGGGGGGGGGGGGGGGGGGGGGGGGGGGGGGGGGGGGG|
+|AAAAAAAAAAAAAAAAAAAJGGGGGGGGGGGGGGGGGGGGGGGGGGGGGGGGGGGGGGGGGGGGGGGGGGGGGGGGGGGGGGGGGGGGGGGGGGGGGGGG|
+|AAAAAAAAAAAAAAAAAAAJGGGGGGGGGGGGGGGGGGGGGGGGGGGGGGGGGGGGGGGGGGGGGGGGGGGGGGGGGGGGGGGGGGGGGGGGGGGGGGGG|
+|AAAAAAAAAAAAAAAAAAAJGGGGGGGGGGGGGGGGGGGGGGGGGGGGGGGGGGGGGGGGGGGGGGGGGGGGGGGGGGGGGGGGGGGGGGGGGGGGGGGG|
+|AAAAAAAAAAAAAAAAAAAJGGGGGGGGGGGGGGGGGGGGGGGGGGGGGGGGGGGGGGGGGGGGGGGGGGGGGGGGGGGGGGGGGGGGGGGGGGGGGGGG|
+|AAAAAAAAAAAAAAAAAAAJGEEEEEEGGGGGGGGGGGGGGGGGGGGGGGGGGGGGGGGGGGGGGGGGGGGGGGGGGGGGGGGGGGGGGGGGGGGGGGGG|
+|AAAAAAAAAAAAAAAAAAAJGGGGGGGGGGGGGGGGGGGGGGGGGGGGGGGGGGGGGGGGGGGGGGGGGGGGGGGGGGGGGGGGGGGGGGGGGGGGGGGG|
+|AAAAAAAAAAAAAAAAAAAJGGGGGGGGGGGGGGGGGGGGGGGGGGGGGGGGGGGGGGGGGGGGGGGGGGGGGGGGGGGGGGGGGGGGGGGGGGGGGGGG|
+|AAAAAAAAAAAAAAAAAAAJGGGGGGGGGGGGGGGGGGGGGGGGGGGGGGGGGGGGGGGGGGGGGGGGGGGGGGGGGGGGGGGGGGGGGGGGGGGGGGGG|
+|AAAAAAAAAAAAAAAAAAAJGGGGGGGGGGGGGGGGGGGGGGGGGGGGGGGGGGGGGGGGGGGGGGGGGGGGGGGGGGGGGGGGGGGGGGGGGGGGGGGG|
+|AAAAAAAAAAAAAAAAAAAJGGGGGGGGGGGGGGGGGGGGGGGGGGGGGGGGGGGGGGGGGGGGGGGGGGGGGGGGGGGGGGGGGGGGGGGGGGGGGGGG|
+|AAAAAAAAAAAAAAAAAAAJGGGGGGGGGGGGGGGGGGGGGGGGGGGGGGGGGGGGGGGGGGGGGGGGGGGGGGGGGGGGGGGGGGGGGGGGGGGGGGGG|
+|AAAAAAAAAAAAAAAAAAAJGGGGGGGGGGGGGGGGGGGGGGGGGGGGGGGGGGGGGGGGGGGGGGGGGGGGGGGGGGGGGGGGGGGGGGGGGGGGGGGG|
+|GGGGGGGGGGGGGGGGGGGGGGGGGGGGGGGGGGGGGGGGGGGGGGGGGGGGGGGGGGGGGGGGGGGGGGGGGGGGGGGGGGGGGGGGGGGGGGGGGGGG|
+|ABDDDDDDDDBDDDDDDBBBDDDDDDDBDDDDDDDDDDBDDDDDDDDDDBDDDDDDDDBBBDDDDDDDDAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAA|
+-- legend
+A fg=default bg=#12141c
+B fg=#8f97fb bg=#12141c bold
+C fg=#9ba2b4 bg=#12141c bold
+D fg=#9ba2b4 bg=#12141c
+E fg=#9ba2b4 bg=#0e1016
+F fg=cyan bg=idx(4) bold
+G fg=default bg=#0e1016
+H fg=idx(8) bg=#0e1016
+I fg=cyan bg=#0e1016
+J fg=#2b3040 bg=#12141c
+K fg=#8f97fb bg=#0e1016 bold
+L fg=#f47b7b bg=#0e1016 bold
+M fg=#e6e8ef bg=#0e1016 bold
+N fg=#e6e8ef bg=#12141c
+O fg=#e6e8ef bg=#232750 bold
+P fg=#e6e8ef bg=#0e1016
+Q fg=#f47b7b bg=#232750 bold
+R fg=#9ba2b4 bg=#232750 bold
+S fg=default bg=#8f97fb
+T fg=#0e1016 bg=#8f97fb bold

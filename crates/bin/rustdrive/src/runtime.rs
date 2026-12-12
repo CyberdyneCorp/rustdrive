@@ -167,7 +167,7 @@ async fn start_roles(
         match role {
             Role::Api => {
                 let health = health_state(config, probes.of(role), &lifecycle.draining);
-                let fut = run_api(config, shards, health, lifecycle.clone()).await?;
+                let fut = run_api(config, shards, roles, health, lifecycle.clone()).await?;
                 tasks.spawn(fut.instrument(span));
             }
             Role::Worker => {
@@ -300,6 +300,7 @@ fn health_state(
 async fn run_api(
     config: &Config,
     shards: &NodeShards,
+    roles: &RoleSet,
     health: ApiState,
     lifecycle: Lifecycle,
 ) -> anyhow::Result<impl Future<Output = anyhow::Result<()>> + Send + 'static> {
@@ -315,7 +316,10 @@ async fn run_api(
     let page_tokens = wiring::conventions::page_tokens(config)?;
     let cors = rustdrive_http::cors::layer(&config.cors_origins()?);
     let trusted_proxies = config.trusted_proxies()?;
-    let app = rustdrive_http::router_with_page_tokens(health, app, page_tokens);
+    // `/v1/operator/*` only with `operator.enabled` (tui-console K11.5).
+    let names = roles.iter().map(|r| r.name().to_owned()).collect();
+    let operator = wiring::operator::api_services(config, shards, names);
+    let app = rustdrive_http::router_with_operator(health, app, page_tokens, operator);
     // The protected-resource document `rustdrive login --server` reads (phase 4b C10).
     let id = &config.identity;
     let app = match (&id.resource_url, &id.issuer) {

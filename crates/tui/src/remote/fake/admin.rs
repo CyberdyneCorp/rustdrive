@@ -20,7 +20,7 @@ pub(super) fn report(inner: &Inner) -> AuditReport {
 #[cfg(test)]
 mod tests {
     use crate::remote::fake::FakeRemote;
-    use crate::remote::{AuditReport, Remote};
+    use crate::remote::{AuditReport, DriveRemote};
 
     #[tokio::test]
     async fn passes_until_a_test_sets_a_failure() {

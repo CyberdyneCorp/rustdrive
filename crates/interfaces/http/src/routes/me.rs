@@ -6,7 +6,8 @@ use rustdrive_application::RequestContext;
 
 use super::prelude::*;
 
-/// Describe the caller: subject, tenant, product roles, effective permissions and token scopes.
+/// Describe the caller: subject, tenant, product roles, effective permissions, token scopes and
+/// install permissions (`drive.operator.read` for an operator).
 #[utoipa::path(
     get,
     path = "/v1/me",
@@ -29,5 +30,10 @@ fn me_dto(ctx: &RequestContext) -> Me {
         roles: ctx.roles.iter().map(|r| r.name().to_owned()).collect(),
         permissions: ctx.permissions.iter().map(ToString::to_string).collect(),
         scopes: ctx.scopes.iter().map(|s| s.as_str().to_owned()).collect(),
+        install_permissions: ctx
+            .install_permissions
+            .iter()
+            .map(|p| p.as_str().to_owned())
+            .collect(),
     }
 }

@@ -1,0 +1,81 @@
+termite snapshot v1 80x24
+-- text
+| ◆ rustdrive  console                                   admin   ◐ dark   ? help |
+| 1 Home  2 Files  3 Activity  4 Admin  5 Operator                               |
+|━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━╸━━━━━━━━━━╺━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━|
+| Overview  Shards  Tenants  Moves  Usage  Jobs    [ ] switch                    |
+| Moves · as of 09:30:00 UTC                                                     |
+| showing all  f filter · Enter details                                          |
+| ▌org-007   s2 → s1  online · verify full  ▶ catching_up 4/13  started 2026-06… |
+| ▌ ●━●━●━◉━○━○━○━○━○━○━○━○━○                                                    |
+| ▌ fence attempts 0                                                             |
+|                                                                                |
+|  org-021   s3 → s1  fenced · verify full  ✕ aborted  started 2026-05-31 07:30… |
+|   ✕━✕━✕━✕━✕━✕━✕━✕━✕                                                            |
+|   fence attempts 3 · abort requested · error: verification found 2 differing … |
+|                                                                                |
+|  org-012   s1 → s3  fenced · verify sample  ✓ done  started 2026-05-29 09:30 … |
+|   ●━●━●━●━●━●━●━●━●                                                            |
+|   fence attempts 1                                                             |
+|                                                                                |
+|                                                                                |
+|                                                                                |
+|                                                                                |
+|                                                                                |
+|                                                                                |
+| j down   k up   g g top   G bottom   Enter Open the move's detail   f Show al… |
+-- styles
+|ABBBBBBBBBBBCCCCCCCCCAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAADDDDDDDEEEEEEEEEEEEEEEEEA|
+|FFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFGGGGGGGGGGGGHHHHHHHHHHHHHHHHHHHHHHHHHHHHHH|
+|IIIIIIIIIIIIIIIIIIIIIIIIIIIIIIIIIIIIIIIJJJJJJJJJJIIIIIIIIIIIIIIIIIIIIIIIIIIIIIII|
+|HFFFFFFFFHHFFFFFFHHFFFFFFFHKDDDDDKHFFFFFHHFFFFHHFFFFFFFFFFFFHHHHHHHHHHHHHHHHHHHH|
+|HLLLLLFFFFFFFFFFFFFFFFFFFFFHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHH|
+|HFFFFFFFFMMMMMFFFFFFFFFFFFFFFFFFFFFFFFHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHH|
+|HNNNNNNNNNNNOOOOOOOOOPPPPPPPPPPPPPPPPPPPPPPNNNNNNNNNNNNNNNNNNPPPPPPPPPPPPPPPPPQH|
+|HNPRRRRRRNSTSTSTSTSTSTSTSTSTUUUUUUUUUUUUUUUUUUUUUUUUUUUUUUUUUUUUUUUUUUUUUUUUUUUH|
+|HNPPPPPPPPPPPPPPPPPUUUUUUUUUUUUUUUUUUUUUUUUUUUUUUUUUUUUUUUUUUUUUUUUUUUUUUUUUUUUH|
+|HHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHH|
+|HFLLLLLLLLLLLLLLLLLLLFFFFFFFFFFFFFFFFFFFFFFVVVVVVVVVFFFFFFFFFFFFFFFFFFFFFFFFFFWH|
+|HFFXYXYXYXYXYXYXYXYXHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHH|
+|HFFFFFFFFFFFFFFFFFFFFFZZZZZZZZZZZZZZZFFFXXXXXXXXXXXXXXXXXXXXXXXXXXXXXXXXXXXXXXWH|
+|HHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHH|
+|HFLLLLLLLLLLLLLLLLLLLFFFFFFFFFFFFFFFFFFFFFFFFaaaaaaFFFFFFFFFFFFFFFFFFFFFFFFFFFWH|
+|HFFbbbbbbbbbbbbbbbbbHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHH|
+|HFFFFFFFFFFFFFFFFFFHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHH|
+|HHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHH|
+|HHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHH|
+|HHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHH|
+|HHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHH|
+|HHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHH|
+|HHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHH|
+|ABEEEEEEEEBEEEEEEBBBEEEEEEEBEEEEEEEEEEBBBBBEEEEEEEEEEEEEEEEEEEEEEEEEEBEEEEEEEEcA|
+-- legend
+A fg=default bg=#12141c
+B fg=#8f97fb bg=#12141c bold
+C fg=#9ba2b4 bg=#12141c bold
+D fg=#0e1016 bg=#8f97fb bold
+E fg=#9ba2b4 bg=#12141c
+F fg=#9ba2b4 bg=#0e1016
+G fg=cyan bg=idx(4) bold
+H fg=default bg=#0e1016
+I fg=idx(8) bg=#0e1016
+J fg=cyan bg=#0e1016
+K fg=default bg=#8f97fb
+L fg=#e6e8ef bg=#0e1016 bold
+M fg=#8f97fb bg=#0e1016 bold
+N fg=#8f97fb bg=#232750 bold
+O fg=#e6e8ef bg=#232750 bold
+P fg=#9ba2b4 bg=#232750
+Q fg=#e6e8ef bg=#232750
+R fg=#57d38a bg=#232750
+S fg=#2b3040 bg=#232750
+T fg=#8f97fb bg=#232750
+U fg=default bg=#232750
+V fg=#f47b7b bg=#0e1016 bold
+W fg=#e6e8ef bg=#0e1016
+X fg=#f47b7b bg=#0e1016
+Y fg=#2b3040 bg=#0e1016
+Z fg=#f5b54a bg=#0e1016 bold
+a fg=#57d38a bg=#0e1016 bold
+b fg=#57d38a bg=#0e1016
+c fg=#e6e8ef bg=#12141c

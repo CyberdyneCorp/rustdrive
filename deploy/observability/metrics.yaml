@@ -38,6 +38,7 @@ owners:
   W2-ONLINE: phase 9, the online move's steps and fence attempts (tenancy/moves/online/)
   W2-SAFETY: phase 9, the replication janitor (tenancy/replication_janitor.rs)
   W2-VERIFY: phase 9, the online move's verification after cut-over (tenancy/moves/online/post_verify.rs)
+  tui-console: the read-only operator API (interfaces/http/src/auth/operator.rs)
 
 metrics:
   # HTTP requests (the layer in interfaces/http/src/metrics_layer.rs), recorded on every role that
@@ -142,6 +143,28 @@ metrics:
     roles: [api, s3, dav, mcp]
     owner: W2-METRICS
     help: Decision-cache lookups, by result
+
+  # The read-only operator API (interfaces/http/src/auth/operator.rs, tui-console K11.9).
+  - name: rustdrive_operator_requests_total
+    type: counter
+    unit: none
+    labels: [endpoint, outcome]
+    label_values:
+      endpoint:
+        - /v1/operator/overview
+        - /v1/operator/shards
+        - /v1/operator/tenants
+        - /v1/operator/tenants/{orgId}
+        - /v1/operator/moves
+        - /v1/operator/moves/{moveId}
+        - /v1/operator/usage
+        - /v1/operator/jobs
+        - unknown
+      outcome: [ok, unauthenticated, denied, rate_limited, unavailable, error]
+    roles: [api]
+    condition: operator.enabled and an operator endpoint was called
+    owner: tui-console
+    help: Operator API requests, by endpoint and outcome
 
   # Events and webhooks.
   - name: rustdrive_sse_streams

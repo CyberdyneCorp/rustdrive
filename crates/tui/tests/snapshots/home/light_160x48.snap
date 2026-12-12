@@ -1,0 +1,134 @@
+termite snapshot v1 160x48
+-- text
+| ◆ rustdrive  console                                                                                                                  admin   ◐ light   ? help |
+| 1 Home  2 Files  3 Activity  4 Admin  5 Operator                                                                                                               |
+|╸━━━━━━╺━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━|
+|                   │ ╭  Throughput · 5 min  ──────────╮╭  Jobs · this organization  ─────╮╭  Keys  ────────────────────────╮╭  Install  ──────────────────────╮ |
+| SECTIONS          │ │ ↑ 1.3 MiB/s   ↓ 210.0 KiB/s    ││ ! 3 dead                        ││ KEK v3 · xchacha20poly1305     ││ ●●○ 2/3 shards ready            │ |
+|                   │ │ up   ▁▁▁▁▁▅▇▇█▇▂▁▁▁▁▄▅▅▄▄      ││ 3 queued · oldest 12 min        ││ ✓ rotated v2→v3 · 18,342 DEKs  ││ 38 tenants · 1 moving           │ |
+|  1 Home           │ │ down ▁▁▅▁▁▁▁▁▁▁▁▁█▃▁▁▁▁▁▁      ││                                 ││                                ││ 152 queued · 2 dead (install)   │ |
+|  2 Files          │ │                                ││                                 ││                                ││ █████░░░░░░░░░ 38% of quota     │ |
+|     Browser       │ ╰────────────────────────────────╯╰─────────────────────────────────╯╰────────────────────────────────╯╰─────────────────────────────────╯ |
+|     Transfers     │ ╭  Recent files  ───────────────────────────────────────────────────╮╭  Activity · 60 min  ──────────────────────────────────────────────╮ |
+|  3 Activity       │ │ ■ whiteboard.jpg               900.0 KiB  2026-01-10 00:00        ││ 69 events in the last hour · peak 6/min                           │ |
+|  4 Admin          │ │ ■ offsite-2026.png               1.7 MiB  2026-01-09 00:00        ││                                  █                                │ |
+|     Jobs          │ │ ■ notes.txt                        312 B  2026-01-08 00:00        ││               █                  █                                │ |
+|     Keys          │ │ ■ plan.md                        5.0 KiB  2026-01-07 00:00        ││               ██                ██                                │ |
+|     Groups        │ │ ■ budget.xlsx                   47.0 KiB  2026-01-06 00:00        ││              ███                ███                  █     █      │ |
+|     Audit         │ │ ■ README.md                      2.0 KiB  2026-01-05 00:00        ││      █       ████         █    █████          █     ███   ██      │ |
+|     Egress        │ │                                                                   ││  █  ███  █  ██████ █   ██ ██  ███████ █  █  ████  █ ████ ███      │ |
+|     Webhooks      │ │                                                                   ││ 60 min ago                                               now      │ |
+|     Hooks         │ │                                                                   ││ 2026-01-01 09:30 upload received receipts.pdf                     │ |
+|     Credits       │ │                                                                   ││ 2026-01-01 09:00 created         plan.md                          │ |
+|     IPFS          │ │                                                                   ││                                                                   │ |
+|     Buckets       │ │                                                                   ││                                                                   │ |
+|     Access keys   │ │                                                                   ││                                                                   │ |
+|     Sites         │ │                                                                   ││                                                                   │ |
+|  5 Operator       │ │                                                                   ││                                                                   │ |
+|     Overview      │ │                                                                   ││                                                                   │ |
+|     Shards        │ │                                                                   ││                                                                   │ |
+|     Tenants       │ │                                                                   ││                                                                   │ |
+|     Moves         │ │                                                                   ││                                                                   │ |
+|     Usage         │ │                                                                   ││                                                                   │ |
+|     Jobs          │ │                                                                   ││                                                                   │ |
+|                   │ │                                                                   ││                                                                   │ |
+|                   │ │                                                                   ││                                                                   │ |
+|                   │ │                                                                   ││                                                                   │ |
+|                   │ │                                                                   ││                                                                   │ |
+|                   │ │                                                                   ││                                                                   │ |
+|                   │ │                                                                   ││                                                                   │ |
+|                   │ │                                                                   ││                                                                   │ |
+|                   │ │                                                                   ││                                                                   │ |
+|                   │ │                                                                   ││                                                                   │ |
+|                   │ ╰───────────────────────────────────────────────────────────────────╯╰───────────────────────────────────────────────────────────────────╯ |
+|                   │ ╭  Alerts · 3  ──────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────╮ |
+|                   │ │ › ✖ Jobs      3 dead jobs  ⏎ open                                                                                                      │ |
+|                   │ │   ▲ Install   1 shard not ready  ⏎ open                                                                                                │ |
+|                   │ │   ▲ Install   shard s3 did not answer (timeout)  ⏎ open                                                                                │ |
+|                   │ ╰────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────╯ |
+|                                                                                                                                                                |
+| j down   k up   g g top   G bottom   l open   q quit   Esc back                                                                                                |
+-- styles
+|ABBBBBBBBBBBCCCCCCCCCAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAADDDDDDDEEEEEEEEEEEEEEEEEEA|
+|FFFFFFFFGGGGGGGGGGGGGGGGGGGGGGGGGGGGGGGGGGGGGGGGGGHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHH|
+|IJJJJJJIIIIIIIIIIIIIIIIIIIIIIIIIIIIIIIIIIIIIIIIIIIIIIIIIIIIIIIIIIIIIIIIIIIIIIIIIIIIIIIIIIIIIIIIIIIIIIIIIIIIIIIIIIIIIIIIIIIIIIIIIIIIIIIIIIIIIIIIIIIIIIIIIIIIIIIII|
+|AAAAAAAAAAAAAAAAAAAKHLMMMMMMMMMMMMMMMMMMMMMMLLLLLLLLLLLLMMMMMMMMMMMMMMMMMMMMMMMMMMMMLLLLLLLMMMMMMMMLLLLLLLLLLLLLLLLLLLLLLLLLLMMMMMMMMMMMLLLLLLLLLLLLLLLLLLLLLLLH|
+|ACCCCCCCCAAAAAAAAAAKHLNOOPPPPPPPPPPPPQQPPPPPPPPPPPNNNNLLNRRRSSSSSNNNNNNNNNNNNNNNNNNNNNNNNLLNMMMMMMSSSSSSSSSSSSSSSSSSSSNNNNNLLNTTUSSSSSSSSSSSSSSSSSNNNNNNNNNNNNLH|
+|AAAAAAAAAAAAAAAAAAAKHLNSSSSSVVVVVVVVVVVVVVVVVVVVNNNNNNLLNMSSSSSSSSSSSSSSSSSSSSSSSNNNNNNNNLLNWWWWWWWWWSSSSSSSSSSSSSSSSSSSSNNLLNMMSSSSSSSSSSSSSSSSSSSNNNNNNNNNNNLH|
+|AXDDDDDDXXXXXXXXXXAKHLNSSSSSYYYYYYYYYYYYYYYYYYYYNNNNNNLLNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNLLNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNLLNMMMSSSSSSSSSSRSSSSSSSSSSSSSSSNNNLH|
+|AAZZZZZZZAAAAAAAAAAKHLNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNLLNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNLLNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNLLNVVVVVLLLLLLLLLSSSSSSSSSSSSSNNNNNLH|
+|ABBBBZZZZZZZAAAAAAAKHLLLLLLLLLLLLLLLLLLLLLLLLLLLLLLLLLLLLLLLLLLLLLLLLLLLLLLLLLLLLLLLLLLLLLLLLLLLLLLLLLLLLLLLLLLLLLLLLLLLLLLLLLLLLLLLLLLLLLLLLLLLLLLLLLLLLLLLLLLH|
+|ABBBBZZZZZZZZZAAAAAKHLMMMMMMMMMMMMMMMMLLLLLLLLLLLLLLLLLLLLLLLLLLLLLLLLLLLLLLLLLLLLLLLLLLLLLMMMMMMMMMMMMMMMMMMMMMLLLLLLLLLLLLLLLLLLLLLLLLLLLLLLLLLLLLLLLLLLLLLLLH|
+|AAZZZZZZZZZZAAAAAAAKHLNTTPPPPPPPPPPPPPPPPPPPPPPPPPPPPSSSSSSSSSSSSSSSSSSSSSSSSSSSSNNNNNNNNLLNMMSSSSSSSSSSSSSSSSSSSSSSSSSSSSSSSSMSSSSNNNNNNNNNNNNNNNNNNNNNNNNNNNLH|
+|AAZZZZZZZAAAAAAAAAAKHLNTTPPPPPPPPPPPPPPPPPPPPPPPPPPPPSSSSSSSSSSSSSSSSSSSSSSSSSSSSNNNNNNNNLLNVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVNNNNNNLH|
+|ABBBBZZZZAAAAAAAAAAKHLNYYPPPPPPPPPPPPPPPPPPPPPPPPPPPPSSSSSSSSSSSSSSSSSSSSSSSSSSSSNNNNNNNNLLNVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVNNNNNNLH|
+|ABBBBZZZZAAAAAAAAAAKHLNYYPPPPPPPPPPPPPPPPPPPPPPPPPPPPSSSSSSSSSSSSSSSSSSSSSSSSSSSSNNNNNNNNLLNVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVNNNNNNLH|
+|ABBBBZZZZZZAAAAAAAAKHLNSSPPPPPPPPPPPPPPPPPPPPPPPPPPPPSSSSSSSSSSSSSSSSSSSSSSSSSSSSNNNNNNNNLLNVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVNNNNNNLH|
+|ABBBBZZZZZAAAAAAAAAKHLNYYPPPPPPPPPPPPPPPPPPPPPPPPPPPPSSSSSSSSSSSSSSSSSSSSSSSSSSSSNNNNNNNNLLNVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVNNNNNNLH|
+|ABBBBZZZZZZAAAAAAAAKHLNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNLLNVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVNNNNNNLH|
+|ABBBBZZZZZZZZAAAAAAKHLNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNLLNSSSSSSSSSSSSSSSSSSSSSSSSSSSSSSSSSSSSSSSSSSSSSSSSSSSSSSSSSSSSNNNNNNLH|
+|ABBBBZZZZZAAAAAAAAAKHLNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNLLNSSSSSSSSSSSSSSSSSYYYYYYYYYYYYYYYYPPPPPPPPPPPPNNNNNNNNNNNNNNNNNNNNNLH|
+|ABBBBZZZZZZZAAAAAAAKHLNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNLLNSSSSSSSSSSSSSSSSSYYYYYYYYYYYYYYYYPPPPPPPNNNNNNNNNNNNNNNNNNNNNNNNNNLH|
+|ABBBBZZZZAAAAAAAAAAKHLNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNLLNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNLH|
+|ABBBBZZZZZZZAAAAAAAKHLNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNLLNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNLH|
+|ABBBBZZZZZZZZZZZAAAKHLNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNLLNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNLH|
+|ABBBBZZZZZAAAAAAAAAKHLNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNLLNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNLH|
+|AAZZZZZZZZZZAAAAAAAKHLNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNLLNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNLH|
+|ABBBBZZZZZZZZAAAAAAKHLNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNLLNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNLH|
+|ABBBBZZZZZZAAAAAAAAKHLNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNLLNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNLH|
+|ABBBBZZZZZZZAAAAAAAKHLNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNLLNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNLH|
+|ABBBBZZZZZAAAAAAAAAKHLNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNLLNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNLH|
+|ABBBBZZZZZAAAAAAAAAKHLNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNLLNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNLH|
+|ABBBBZZZZAAAAAAAAAAKHLNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNLLNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNLH|
+|AAAAAAAAAAAAAAAAAAAKHLNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNLLNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNLH|
+|AAAAAAAAAAAAAAAAAAAKHLNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNLLNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNLH|
+|AAAAAAAAAAAAAAAAAAAKHLNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNLLNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNLH|
+|AAAAAAAAAAAAAAAAAAAKHLNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNLLNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNLH|
+|AAAAAAAAAAAAAAAAAAAKHLNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNLLNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNLH|
+|AAAAAAAAAAAAAAAAAAAKHLNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNLLNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNLH|
+|AAAAAAAAAAAAAAAAAAAKHLNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNLLNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNLH|
+|AAAAAAAAAAAAAAAAAAAKHLNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNLLNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNLH|
+|AAAAAAAAAAAAAAAAAAAKHLNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNLLNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNLH|
+|AAAAAAAAAAAAAAAAAAAKHLLLLLLLLLLLLLLLLLLLLLLLLLLLLLLLLLLLLLLLLLLLLLLLLLLLLLLLLLLLLLLLLLLLLLLLLLLLLLLLLLLLLLLLLLLLLLLLLLLLLLLLLLLLLLLLLLLLLLLLLLLLLLLLLLLLLLLLLLLH|
+|AAAAAAAAAAAAAAAAAAAKHabMMMMMMMMMMMMbaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaH|
+|AAAAAAAAAAAAAAAAAAAKHaNccddeeeeeeeeeefffffffffffgggggggghhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhNaH|
+|AAAAAAAAAAAAAAAAAAAKHaNOObbMMMMMMMMMMPPPPPPPPPPPPPPPPPSSSSSSSSNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNaH|
+|AAAAAAAAAAAAAAAAAAAKHaNOObbMMMMMMMMMMPPPPPPPPPPPPPPPPPPPPPPPPPPPPPPPPPSSSSSSSSNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNaH|
+|AAAAAAAAAAAAAAAAAAAKHaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaH|
+|HHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHH|
+|ABEEEEEEEEBEEEEEEBBBEEEEEEEBEEEEEEEEEEBEEEEEEEEBEEEEEEEEBBBEEEEEEEEAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAA|
+-- legend
+A fg=default bg=#eceef4
+B fg=#4f46e5 bg=#eceef4 bold
+C fg=#535a6e bg=#eceef4 bold
+D fg=#ffffff bg=#4f46e5 bold
+E fg=#535a6e bg=#eceef4
+F fg=cyan bg=idx(4) bold
+G fg=#535a6e bg=#f5f6fa
+H fg=default bg=#f5f6fa
+I fg=idx(8) bg=#f5f6fa
+J fg=cyan bg=#f5f6fa
+K fg=#c9cfdb bg=#eceef4
+L fg=#c9cfdb bg=#ffffff
+M fg=#1a1e29 bg=#ffffff bold
+N fg=default bg=#ffffff
+O fg=#4f46e5 bg=#ffffff bold
+P fg=#1a1e29 bg=#ffffff
+Q fg=#1d4ed8 bg=#ffffff bold
+R fg=#c42b2b bg=#ffffff bold
+S fg=#535a6e bg=#ffffff
+T fg=#157a3a bg=#ffffff
+U fg=#c42b2b bg=#ffffff
+V fg=#4f46e5 bg=#ffffff
+W fg=#157a3a bg=#ffffff bold
+X fg=default bg=#4f46e5
+Y fg=#1d4ed8 bg=#ffffff
+Z fg=#1a1e29 bg=#eceef4
+a fg=#8f4507 bg=#ffffff
+b fg=#8f4507 bg=#ffffff bold
+c fg=#4f46e5 bg=#e1e4ff bold
+d fg=#c42b2b bg=#e1e4ff bold
+e fg=#1a1e29 bg=#e1e4ff bold
+f fg=#1a1e29 bg=#e1e4ff
+g fg=#535a6e bg=#e1e4ff
+h fg=default bg=#e1e4ff

@@ -5596,7 +5596,7 @@
         "tags": [
           "account"
         ],
-        "summary": "Describe the caller: subject, tenant, product roles, effective permissions and token scopes.",
+        "summary": "Describe the caller: subject, tenant, product roles, effective permissions, token scopes and\ninstall permissions (`drive.operator.read` for an operator).",
         "operationId": "getMe",
         "responses": {
           "200": {
@@ -5789,6 +5789,414 @@
           {
             "bearer": [
               "rustdrive:read"
+            ]
+          }
+        ]
+      }
+    },
+    "/v1/operator/jobs": {
+      "get": {
+        "tags": [
+          "operator"
+        ],
+        "summary": "The job backlog per shard and kind.",
+        "operationId": "getOperatorJobs",
+        "responses": {
+          "200": {
+            "description": "The job backlog",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/OperatorJobs"
+                }
+              }
+            }
+          },
+          "default": {
+            "description": "Error",
+            "content": {
+              "application/problem+json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Problem"
+                }
+              }
+            }
+          }
+        },
+        "security": [
+          {
+            "bearer": [
+              "rustdrive:admin"
+            ]
+          }
+        ]
+      }
+    },
+    "/v1/operator/moves": {
+      "get": {
+        "tags": [
+          "operator"
+        ],
+        "summary": "One page of tenant moves, newest first.",
+        "operationId": "listOperatorMoves",
+        "parameters": [
+          {
+            "name": "state",
+            "in": "query",
+            "description": "`unfinished` (default), `finished` or `all`.",
+            "required": false,
+            "schema": {
+              "type": "string"
+            }
+          },
+          {
+            "name": "pageSize",
+            "in": "query",
+            "description": "1–500, default 100.",
+            "required": false,
+            "schema": {
+              "type": "integer",
+              "format": "int32",
+              "minimum": 0
+            }
+          },
+          {
+            "name": "pageToken",
+            "in": "query",
+            "required": false,
+            "schema": {
+              "type": "string"
+            }
+          }
+        ],
+        "responses": {
+          "200": {
+            "description": "One page of moves",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/OperatorMovePage"
+                }
+              }
+            }
+          },
+          "default": {
+            "description": "Error",
+            "content": {
+              "application/problem+json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Problem"
+                }
+              }
+            }
+          }
+        },
+        "security": [
+          {
+            "bearer": [
+              "rustdrive:admin"
+            ]
+          }
+        ]
+      }
+    },
+    "/v1/operator/moves/{moveId}": {
+      "get": {
+        "tags": [
+          "operator"
+        ],
+        "summary": "One move with a summary of its verification.",
+        "operationId": "getOperatorMove",
+        "parameters": [
+          {
+            "name": "moveId",
+            "in": "path",
+            "required": true,
+            "schema": {
+              "type": "string",
+              "format": "uuid"
+            }
+          }
+        ],
+        "responses": {
+          "200": {
+            "description": "The move",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/OperatorMoveDetail"
+                }
+              }
+            }
+          },
+          "default": {
+            "description": "Error",
+            "content": {
+              "application/problem+json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Problem"
+                }
+              }
+            }
+          }
+        },
+        "security": [
+          {
+            "bearer": [
+              "rustdrive:admin"
+            ]
+          }
+        ]
+      }
+    },
+    "/v1/operator/overview": {
+      "get": {
+        "tags": [
+          "operator"
+        ],
+        "summary": "The installation at a glance: shards, tenants, moves, and cross-shard totals.",
+        "operationId": "getOperatorOverview",
+        "responses": {
+          "200": {
+            "description": "The overview",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/OperatorOverview"
+                }
+              }
+            }
+          },
+          "default": {
+            "description": "Error",
+            "content": {
+              "application/problem+json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Problem"
+                }
+              }
+            }
+          }
+        },
+        "security": [
+          {
+            "bearer": [
+              "rustdrive:admin"
+            ]
+          }
+        ]
+      }
+    },
+    "/v1/operator/shards": {
+      "get": {
+        "tags": [
+          "operator"
+        ],
+        "summary": "Every registered shard with its tenant count and this node's readiness of it.",
+        "operationId": "listOperatorShards",
+        "responses": {
+          "200": {
+            "description": "The shards",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/OperatorShardList"
+                }
+              }
+            }
+          },
+          "default": {
+            "description": "Error",
+            "content": {
+              "application/problem+json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Problem"
+                }
+              }
+            }
+          }
+        },
+        "security": [
+          {
+            "bearer": [
+              "rustdrive:admin"
+            ]
+          }
+        ]
+      }
+    },
+    "/v1/operator/tenants": {
+      "get": {
+        "tags": [
+          "operator"
+        ],
+        "summary": "One page of placements with each tenant's storage and routing-key counts.",
+        "operationId": "listOperatorTenants",
+        "parameters": [
+          {
+            "name": "shard",
+            "in": "query",
+            "description": "Only tenants placed on this shard.",
+            "required": false,
+            "schema": {
+              "type": "string"
+            }
+          },
+          {
+            "name": "state",
+            "in": "query",
+            "description": "Only tenants in this placement state: `provisioning`, `active` or `moving`.",
+            "required": false,
+            "schema": {
+              "type": "string"
+            }
+          },
+          {
+            "name": "pageSize",
+            "in": "query",
+            "description": "1–500, default 100.",
+            "required": false,
+            "schema": {
+              "type": "integer",
+              "format": "int32",
+              "minimum": 0
+            }
+          },
+          {
+            "name": "pageToken",
+            "in": "query",
+            "required": false,
+            "schema": {
+              "type": "string"
+            }
+          }
+        ],
+        "responses": {
+          "200": {
+            "description": "One page of tenants",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/OperatorTenantPage"
+                }
+              }
+            }
+          },
+          "default": {
+            "description": "Error",
+            "content": {
+              "application/problem+json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Problem"
+                }
+              }
+            }
+          }
+        },
+        "security": [
+          {
+            "bearer": [
+              "rustdrive:admin"
+            ]
+          }
+        ]
+      }
+    },
+    "/v1/operator/tenants/{orgId}": {
+      "get": {
+        "tags": [
+          "operator"
+        ],
+        "summary": "One organization's placement with its storage, audit state and moves.",
+        "operationId": "getOperatorTenant",
+        "parameters": [
+          {
+            "name": "orgId",
+            "in": "path",
+            "description": "The organization ID",
+            "required": true,
+            "schema": {
+              "type": "string"
+            }
+          }
+        ],
+        "responses": {
+          "200": {
+            "description": "The tenant",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/OperatorTenantDetail"
+                }
+              }
+            }
+          },
+          "default": {
+            "description": "Error",
+            "content": {
+              "application/problem+json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Problem"
+                }
+              }
+            }
+          }
+        },
+        "security": [
+          {
+            "bearer": [
+              "rustdrive:admin"
+            ]
+          }
+        ]
+      }
+    },
+    "/v1/operator/usage": {
+      "get": {
+        "tags": [
+          "operator"
+        ],
+        "summary": "Storage per shard and the largest tenants across shards.",
+        "operationId": "getOperatorUsage",
+        "parameters": [
+          {
+            "name": "top",
+            "in": "query",
+            "description": "How many of the largest tenants to list: 1–100, default 20.",
+            "required": false,
+            "schema": {
+              "type": "integer",
+              "format": "int32",
+              "minimum": 0
+            }
+          }
+        ],
+        "responses": {
+          "200": {
+            "description": "Storage use",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/OperatorUsage"
+                }
+              }
+            }
+          },
+          "default": {
+            "description": "Error",
+            "content": {
+              "application/problem+json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Problem"
+                }
+              }
+            }
+          }
+        },
+        "security": [
+          {
+            "bearer": [
+              "rustdrive:admin"
             ]
           }
         ]
@@ -7653,6 +8061,26 @@
               "string",
               "null"
             ]
+          }
+        }
+      },
+      "AuditTotals": {
+        "type": "object",
+        "required": [
+          "failed",
+          "neverVerified"
+        ],
+        "properties": {
+          "failed": {
+            "type": "integer",
+            "format": "int64",
+            "description": "Tenants whose last periodic verification failed.",
+            "minimum": 0
+          },
+          "neverVerified": {
+            "type": "integer",
+            "format": "int64",
+            "minimum": 0
           }
         }
       },
@@ -9566,6 +9994,40 @@
           "dead"
         ]
       },
+      "JobTotals": {
+        "type": "object",
+        "required": [
+          "queued",
+          "running",
+          "dead"
+        ],
+        "properties": {
+          "dead": {
+            "type": "integer",
+            "format": "int64",
+            "minimum": 0
+          },
+          "oldestDueSeconds": {
+            "type": [
+              "integer",
+              "null"
+            ],
+            "format": "int64",
+            "description": "The longest wait of a due queued job on any shard that answered.",
+            "minimum": 0
+          },
+          "queued": {
+            "type": "integer",
+            "format": "int64",
+            "minimum": 0
+          },
+          "running": {
+            "type": "integer",
+            "format": "int64",
+            "minimum": 0
+          }
+        }
+      },
       "KeyRotation": {
         "type": "object",
         "required": [
@@ -9771,6 +10233,13 @@
           "scopes"
         ],
         "properties": {
+          "installPermissions": {
+            "type": "array",
+            "items": {
+              "type": "string"
+            },
+            "description": "Installation-wide permissions: `drive.operator.read` when the operator API is enabled\nand the caller holds it in the operator organization; empty otherwise (tui-console K11)."
+          },
           "permissions": {
             "type": "array",
             "items": {
@@ -9893,6 +10362,670 @@
             "type": "array",
             "items": {
               "$ref": "#/components/schemas/MetadataSchema"
+            }
+          }
+        }
+      },
+      "MoveCounts": {
+        "type": "object",
+        "required": [
+          "unfinished",
+          "byStep"
+        ],
+        "properties": {
+          "byStep": {
+            "type": "object",
+            "description": "Unfinished moves by step.",
+            "additionalProperties": {
+              "type": "integer",
+              "format": "int64",
+              "minimum": 0
+            },
+            "propertyNames": {
+              "type": "string"
+            }
+          },
+          "unfinished": {
+            "type": "integer",
+            "format": "int64",
+            "minimum": 0
+          }
+        }
+      },
+      "NodeFigures": {
+        "type": "object",
+        "description": "The node that answered. Behind a load balancer each answer may come from another node.",
+        "required": [
+          "version",
+          "roles",
+          "startedAt",
+          "uploadBytes",
+          "downloadBytes"
+        ],
+        "properties": {
+          "downloadBytes": {
+            "type": "integer",
+            "format": "int64",
+            "description": "Plaintext bytes this node sent since it started.",
+            "minimum": 0
+          },
+          "roles": {
+            "type": "array",
+            "items": {
+              "type": "string"
+            }
+          },
+          "startedAt": {
+            "type": "string",
+            "format": "date-time"
+          },
+          "uploadBytes": {
+            "type": "integer",
+            "format": "int64",
+            "description": "Plaintext bytes this node received since it started.",
+            "minimum": 0
+          },
+          "version": {
+            "type": "string"
+          }
+        }
+      },
+      "OperatorAuditState": {
+        "type": "object",
+        "description": "A tenant's audit chain and its last periodic verification.",
+        "required": [
+          "verifiedSeq"
+        ],
+        "properties": {
+          "failedSeq": {
+            "type": [
+              "integer",
+              "null"
+            ],
+            "format": "int64",
+            "minimum": 0
+          },
+          "headSeq": {
+            "type": [
+              "integer",
+              "null"
+            ],
+            "format": "int64",
+            "minimum": 0
+          },
+          "status": {
+            "type": [
+              "string",
+              "null"
+            ],
+            "description": "`ok`, `failed`, or `null` when never verified."
+          },
+          "verifiedAt": {
+            "type": [
+              "string",
+              "null"
+            ],
+            "format": "date-time"
+          },
+          "verifiedSeq": {
+            "type": "integer",
+            "format": "int64",
+            "minimum": 0
+          }
+        }
+      },
+      "OperatorJobs": {
+        "type": "object",
+        "description": "`GET /v1/operator/jobs`.",
+        "required": [
+          "generatedAt",
+          "rows",
+          "shardsFailed"
+        ],
+        "properties": {
+          "generatedAt": {
+            "type": "string",
+            "format": "date-time"
+          },
+          "rows": {
+            "type": "array",
+            "items": {
+              "$ref": "#/components/schemas/ShardJobs"
+            }
+          },
+          "shardsFailed": {
+            "type": "array",
+            "items": {
+              "$ref": "#/components/schemas/ShardFailed"
+            }
+          }
+        }
+      },
+      "OperatorMove": {
+        "type": "object",
+        "description": "One tenant move with its mode's step sequence.",
+        "required": [
+          "id",
+          "tenantId",
+          "from",
+          "to",
+          "mode",
+          "verifyMode",
+          "step",
+          "steps",
+          "startedAt",
+          "stepStartedAt",
+          "fenceAttempts",
+          "abortRequested"
+        ],
+        "properties": {
+          "abortRequested": {
+            "type": "boolean"
+          },
+          "error": {
+            "type": [
+              "string",
+              "null"
+            ],
+            "description": "At most 300 characters."
+          },
+          "estimateSeconds": {
+            "type": [
+              "integer",
+              "null"
+            ],
+            "format": "int64",
+            "minimum": 0
+          },
+          "fenceAttempts": {
+            "type": "integer",
+            "format": "int32",
+            "minimum": 0
+          },
+          "finishedAt": {
+            "type": [
+              "string",
+              "null"
+            ],
+            "format": "date-time"
+          },
+          "from": {
+            "type": "string"
+          },
+          "id": {
+            "type": "string",
+            "format": "uuid"
+          },
+          "mode": {
+            "type": "string",
+            "description": "`fenced` or `online`."
+          },
+          "orgId": {
+            "type": [
+              "string",
+              "null"
+            ],
+            "description": "`null` when the catalog no longer places the tenant."
+          },
+          "startedAt": {
+            "type": "string",
+            "format": "date-time"
+          },
+          "step": {
+            "type": "string"
+          },
+          "stepIndex": {
+            "type": [
+              "integer",
+              "null"
+            ],
+            "format": "int32",
+            "description": "`step`'s index in `steps`; `null` once aborted.",
+            "minimum": 0
+          },
+          "stepStartedAt": {
+            "type": "string",
+            "format": "date-time"
+          },
+          "steps": {
+            "type": "array",
+            "items": {
+              "type": "string"
+            },
+            "description": "The mode's steps in order; `aborted` is outside it."
+          },
+          "tenantId": {
+            "type": "string",
+            "format": "uuid"
+          },
+          "to": {
+            "type": "string"
+          },
+          "verifyMode": {
+            "type": "string"
+          }
+        }
+      },
+      "OperatorMoveDetail": {
+        "type": "object",
+        "description": "`GET /v1/operator/moves/{moveId}`.",
+        "required": [
+          "generatedAt",
+          "move",
+          "force",
+          "leaseHeld",
+          "startedBy"
+        ],
+        "properties": {
+          "fencedAt": {
+            "type": [
+              "string",
+              "null"
+            ],
+            "format": "date-time"
+          },
+          "force": {
+            "type": "boolean"
+          },
+          "generatedAt": {
+            "type": "string",
+            "format": "date-time"
+          },
+          "leaseHeld": {
+            "type": "boolean",
+            "description": "Whether a node holds the move's lease (never which node)."
+          },
+          "move": {
+            "$ref": "#/components/schemas/OperatorMove"
+          },
+          "pass1Chunks": {
+            "type": [
+              "integer",
+              "null"
+            ],
+            "format": "int64",
+            "description": "Online moves only: chunks verification pass 1 has compared.",
+            "minimum": 0
+          },
+          "startedBy": {
+            "type": "string",
+            "description": "Who started the move (`cli:<user>`)."
+          },
+          "syncRestarts": {
+            "type": [
+              "integer",
+              "null"
+            ],
+            "format": "int32",
+            "description": "Online moves only.",
+            "minimum": 0
+          },
+          "verification": {
+            "oneOf": [
+              {
+                "$ref": "#/components/schemas/VerificationSummary"
+              },
+              {
+                "type": "null"
+              }
+            ]
+          }
+        }
+      },
+      "OperatorMovePage": {
+        "type": "object",
+        "description": "`GET /v1/operator/moves`.",
+        "required": [
+          "generatedAt",
+          "moves"
+        ],
+        "properties": {
+          "generatedAt": {
+            "type": "string",
+            "format": "date-time"
+          },
+          "moves": {
+            "type": "array",
+            "items": {
+              "$ref": "#/components/schemas/OperatorMove"
+            }
+          },
+          "nextPageToken": {
+            "type": [
+              "string",
+              "null"
+            ]
+          }
+        }
+      },
+      "OperatorOverview": {
+        "type": "object",
+        "description": "`GET /v1/operator/overview`.",
+        "required": [
+          "generatedAt",
+          "shards",
+          "tenants",
+          "moves",
+          "jobs",
+          "audit",
+          "usage",
+          "node",
+          "shardsFailed"
+        ],
+        "properties": {
+          "audit": {
+            "$ref": "#/components/schemas/AuditTotals"
+          },
+          "generatedAt": {
+            "type": "string",
+            "format": "date-time"
+          },
+          "jobs": {
+            "$ref": "#/components/schemas/JobTotals"
+          },
+          "moves": {
+            "$ref": "#/components/schemas/MoveCounts"
+          },
+          "node": {
+            "$ref": "#/components/schemas/NodeFigures"
+          },
+          "shards": {
+            "$ref": "#/components/schemas/ShardCounts"
+          },
+          "shardsFailed": {
+            "type": "array",
+            "items": {
+              "$ref": "#/components/schemas/ShardFailed"
+            }
+          },
+          "tenants": {
+            "$ref": "#/components/schemas/TenantCounts"
+          },
+          "usage": {
+            "$ref": "#/components/schemas/UsageTotals"
+          }
+        }
+      },
+      "OperatorShard": {
+        "type": "object",
+        "description": "One registered shard.",
+        "required": [
+          "id",
+          "state",
+          "acceptsTenants",
+          "weight",
+          "tenants"
+        ],
+        "properties": {
+          "acceptsTenants": {
+            "type": "boolean"
+          },
+          "id": {
+            "type": "string"
+          },
+          "ready": {
+            "type": [
+              "boolean",
+              "null"
+            ],
+            "description": "The answering node's probe; `null` when the node does not serve the shard."
+          },
+          "reason": {
+            "type": [
+              "string",
+              "null"
+            ],
+            "description": "Why the probe failed: `probe_failed` or `probe_timeout`."
+          },
+          "state": {
+            "type": "string",
+            "description": "`active`, `draining` or `retired`."
+          },
+          "tenants": {
+            "type": "integer",
+            "format": "int64",
+            "minimum": 0
+          },
+          "weight": {
+            "type": "integer",
+            "format": "int32",
+            "minimum": 0
+          }
+        }
+      },
+      "OperatorShardList": {
+        "type": "object",
+        "description": "`GET /v1/operator/shards`.",
+        "required": [
+          "generatedAt",
+          "shards"
+        ],
+        "properties": {
+          "generatedAt": {
+            "type": "string",
+            "format": "date-time"
+          },
+          "shards": {
+            "type": "array",
+            "items": {
+              "$ref": "#/components/schemas/OperatorShard"
+            }
+          }
+        }
+      },
+      "OperatorTenant": {
+        "type": "object",
+        "description": "One tenant of a page.",
+        "required": [
+          "tenantId",
+          "orgId",
+          "shard",
+          "epoch",
+          "state",
+          "routingKeys"
+        ],
+        "properties": {
+          "blobs": {
+            "type": [
+              "integer",
+              "null"
+            ],
+            "format": "int64",
+            "minimum": 0
+          },
+          "bytes": {
+            "type": [
+              "integer",
+              "null"
+            ],
+            "format": "int64",
+            "description": "`null` when the tenant's shard did not answer (it is in `shardsFailed`).",
+            "minimum": 0
+          },
+          "epoch": {
+            "type": "integer",
+            "format": "int64"
+          },
+          "orgId": {
+            "type": "string"
+          },
+          "quotaBytes": {
+            "type": [
+              "integer",
+              "null"
+            ],
+            "format": "int64",
+            "minimum": 0
+          },
+          "routingKeys": {
+            "$ref": "#/components/schemas/RoutingKeyCounts"
+          },
+          "shard": {
+            "type": "string"
+          },
+          "state": {
+            "type": "string",
+            "description": "`provisioning`, `active` or `moving`."
+          },
+          "tenantId": {
+            "type": "string",
+            "format": "uuid"
+          }
+        }
+      },
+      "OperatorTenantDetail": {
+        "type": "object",
+        "description": "`GET /v1/operator/tenants/{orgId}`.",
+        "required": [
+          "generatedAt",
+          "tenantId",
+          "orgId",
+          "shortId",
+          "shard",
+          "epoch",
+          "state",
+          "moves",
+          "shardsFailed"
+        ],
+        "properties": {
+          "audit": {
+            "oneOf": [
+              {
+                "$ref": "#/components/schemas/OperatorAuditState",
+                "description": "`null` when the tenant's shard did not answer."
+              },
+              {
+                "type": "null"
+              }
+            ]
+          },
+          "blobs": {
+            "type": [
+              "integer",
+              "null"
+            ],
+            "format": "int64",
+            "minimum": 0
+          },
+          "bytes": {
+            "type": [
+              "integer",
+              "null"
+            ],
+            "format": "int64",
+            "minimum": 0
+          },
+          "epoch": {
+            "type": "integer",
+            "format": "int64"
+          },
+          "generatedAt": {
+            "type": "string",
+            "format": "date-time"
+          },
+          "moves": {
+            "type": "array",
+            "items": {
+              "$ref": "#/components/schemas/OperatorMove"
+            },
+            "description": "Newest first, at most 20."
+          },
+          "orgId": {
+            "type": "string"
+          },
+          "quotaBytes": {
+            "type": [
+              "integer",
+              "null"
+            ],
+            "format": "int64",
+            "minimum": 0
+          },
+          "shard": {
+            "type": "string"
+          },
+          "shardsFailed": {
+            "type": "array",
+            "items": {
+              "$ref": "#/components/schemas/ShardFailed"
+            }
+          },
+          "shortId": {
+            "type": "string",
+            "description": "The tenant's object-key prefix (`t/<shortId>/`)."
+          },
+          "state": {
+            "type": "string"
+          },
+          "tenantId": {
+            "type": "string",
+            "format": "uuid"
+          }
+        }
+      },
+      "OperatorTenantPage": {
+        "type": "object",
+        "description": "`GET /v1/operator/tenants`.",
+        "required": [
+          "generatedAt",
+          "tenants",
+          "shardsFailed"
+        ],
+        "properties": {
+          "generatedAt": {
+            "type": "string",
+            "format": "date-time"
+          },
+          "nextPageToken": {
+            "type": [
+              "string",
+              "null"
+            ]
+          },
+          "shardsFailed": {
+            "type": "array",
+            "items": {
+              "$ref": "#/components/schemas/ShardFailed"
+            }
+          },
+          "tenants": {
+            "type": "array",
+            "items": {
+              "$ref": "#/components/schemas/OperatorTenant"
+            }
+          }
+        }
+      },
+      "OperatorUsage": {
+        "type": "object",
+        "description": "`GET /v1/operator/usage`.",
+        "required": [
+          "generatedAt",
+          "shards",
+          "top",
+          "shardsFailed"
+        ],
+        "properties": {
+          "generatedAt": {
+            "type": "string",
+            "format": "date-time"
+          },
+          "shards": {
+            "type": "array",
+            "items": {
+              "$ref": "#/components/schemas/ShardUsage"
+            }
+          },
+          "shardsFailed": {
+            "type": "array",
+            "items": {
+              "$ref": "#/components/schemas/ShardFailed"
+            }
+          },
+          "top": {
+            "type": "array",
+            "items": {
+              "$ref": "#/components/schemas/TopTenant"
             }
           }
         }
@@ -10427,6 +11560,38 @@
           "failed"
         ]
       },
+      "RoutingKeyCounts": {
+        "type": "object",
+        "description": "How many live routing keys of each kind a tenant holds. Counts only, never a key.",
+        "required": [
+          "shareLink",
+          "fileRequest",
+          "accessKey",
+          "siteSlug"
+        ],
+        "properties": {
+          "accessKey": {
+            "type": "integer",
+            "format": "int64",
+            "minimum": 0
+          },
+          "fileRequest": {
+            "type": "integer",
+            "format": "int64",
+            "minimum": 0
+          },
+          "shareLink": {
+            "type": "integer",
+            "format": "int64",
+            "minimum": 0
+          },
+          "siteSlug": {
+            "type": "integer",
+            "format": "int64",
+            "minimum": 0
+          }
+        }
+      },
       "RustfsState": {
         "type": "object",
         "description": "The file's copy in the installation's own storage.",
@@ -10460,6 +11625,133 @@
             "type": "string",
             "description": "RFC 6901 JSON Pointer into the document (or the schema, at registration).",
             "example": "/status"
+          }
+        }
+      },
+      "ShardCounts": {
+        "type": "object",
+        "required": [
+          "active",
+          "draining",
+          "retired",
+          "ready",
+          "unready"
+        ],
+        "properties": {
+          "active": {
+            "type": "integer",
+            "format": "int64",
+            "minimum": 0
+          },
+          "draining": {
+            "type": "integer",
+            "format": "int64",
+            "minimum": 0
+          },
+          "ready": {
+            "type": "integer",
+            "format": "int64",
+            "description": "Served shards whose probe on the answering node passed.",
+            "minimum": 0
+          },
+          "retired": {
+            "type": "integer",
+            "format": "int64",
+            "minimum": 0
+          },
+          "unready": {
+            "type": "integer",
+            "format": "int64",
+            "minimum": 0
+          }
+        }
+      },
+      "ShardFailed": {
+        "type": "object",
+        "description": "A shard that did not answer a fan-out within the time allowed. Its figures are left out of\nevery total, never counted as zero.",
+        "required": [
+          "shard",
+          "reason"
+        ],
+        "properties": {
+          "reason": {
+            "type": "string",
+            "description": "Why, at most 300 characters, without connection details."
+          },
+          "shard": {
+            "type": "string"
+          }
+        }
+      },
+      "ShardJobs": {
+        "type": "object",
+        "description": "One shard's backlog of one job kind.",
+        "required": [
+          "shard",
+          "kind",
+          "queued",
+          "running",
+          "dead"
+        ],
+        "properties": {
+          "dead": {
+            "type": "integer",
+            "format": "int64",
+            "minimum": 0
+          },
+          "kind": {
+            "type": "string"
+          },
+          "oldestDueSeconds": {
+            "type": [
+              "integer",
+              "null"
+            ],
+            "format": "int64",
+            "minimum": 0
+          },
+          "queued": {
+            "type": "integer",
+            "format": "int64",
+            "minimum": 0
+          },
+          "running": {
+            "type": "integer",
+            "format": "int64",
+            "minimum": 0
+          },
+          "shard": {
+            "type": "string"
+          }
+        }
+      },
+      "ShardUsage": {
+        "type": "object",
+        "description": "One shard's storage.",
+        "required": [
+          "shard",
+          "bytes",
+          "blobs",
+          "tenants"
+        ],
+        "properties": {
+          "blobs": {
+            "type": "integer",
+            "format": "int64",
+            "minimum": 0
+          },
+          "bytes": {
+            "type": "integer",
+            "format": "int64",
+            "minimum": 0
+          },
+          "shard": {
+            "type": "string"
+          },
+          "tenants": {
+            "type": "integer",
+            "format": "int64",
+            "minimum": 0
           }
         }
       },
@@ -10905,6 +12197,72 @@
           "org"
         ]
       },
+      "TenantCounts": {
+        "type": "object",
+        "required": [
+          "provisioning",
+          "active",
+          "moving"
+        ],
+        "properties": {
+          "active": {
+            "type": "integer",
+            "format": "int64",
+            "minimum": 0
+          },
+          "moving": {
+            "type": "integer",
+            "format": "int64",
+            "minimum": 0
+          },
+          "provisioning": {
+            "type": "integer",
+            "format": "int64",
+            "minimum": 0
+          }
+        }
+      },
+      "TopTenant": {
+        "type": "object",
+        "description": "One of the largest tenants.",
+        "required": [
+          "tenantId",
+          "orgId",
+          "shard",
+          "bytes",
+          "blobs"
+        ],
+        "properties": {
+          "blobs": {
+            "type": "integer",
+            "format": "int64",
+            "minimum": 0
+          },
+          "bytes": {
+            "type": "integer",
+            "format": "int64",
+            "minimum": 0
+          },
+          "orgId": {
+            "type": "string"
+          },
+          "quotaBytes": {
+            "type": [
+              "integer",
+              "null"
+            ],
+            "format": "int64",
+            "minimum": 0
+          },
+          "shard": {
+            "type": "string"
+          },
+          "tenantId": {
+            "type": "string",
+            "format": "uuid"
+          }
+        }
+      },
       "TransferOwnershipRequest": {
         "type": "object",
         "description": "`POST /v1/files/{fileId}/transfer-ownership`: make another user of the tenant the owner\n(personal drives only; owner only).",
@@ -11254,6 +12612,52 @@
         "enum": [
           "media"
         ]
+      },
+      "UsageTotals": {
+        "type": "object",
+        "required": [
+          "bytes",
+          "blobs",
+          "quotaBytes"
+        ],
+        "properties": {
+          "blobs": {
+            "type": "integer",
+            "format": "int64",
+            "minimum": 0
+          },
+          "bytes": {
+            "type": "integer",
+            "format": "int64",
+            "minimum": 0
+          },
+          "quotaBytes": {
+            "type": "integer",
+            "format": "int64",
+            "description": "The sum of the quotas that are set.",
+            "minimum": 0
+          }
+        }
+      },
+      "VerificationSummary": {
+        "type": "object",
+        "description": "What the verifying step found, as counts.",
+        "required": [
+          "tablesChecked",
+          "tablesDiffering"
+        ],
+        "properties": {
+          "tablesChecked": {
+            "type": "integer",
+            "format": "int64",
+            "minimum": 0
+          },
+          "tablesDiffering": {
+            "type": "integer",
+            "format": "int64",
+            "minimum": 0
+          }
+        }
       },
       "VerifyAuditReport": {
         "type": "object",
@@ -11726,6 +13130,10 @@
     {
       "name": "sites",
       "description": "Folders published as static websites"
+    },
+    {
+      "name": "operator",
+      "description": "Read-only installation view for operators (`drive.operator.read` in the operator organization; served only with `operator.enabled`)"
     }
   ],
   "x-filter-fields": {

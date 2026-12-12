@@ -3,18 +3,18 @@
 //! if its key had been pressed, so `:share` Enter opens the share form for the node selected in
 //! the browser.
 //!
-//! Actions that need a permission (audit verify needs `drive.admin.audit`) are listed only when
-//! `GET /v1/me` granted it (decision D-4c.7 C8); the root checks again when the action runs,
-//! and the server enforces it. The palette's full listing is the bindings table of
+//! Actions with a need (audit verify needs `drive.admin.audit`) are listed only when
+//! `GET /v1/me` granted it (decisions D-4c.7 C8 and K8); the root checks again when the action
+//! runs, and the server enforces it. The palette's full listing is the bindings table of
 //! `docs/tui.md` ([`markdown_table`]), so the two cannot drift apart.
 
-use std::collections::BTreeSet;
 use std::fmt::Write as _;
 
 use termite::Node;
 
+use crate::caps::Capabilities;
 use crate::cmd::Cmd as RootCmd;
-use crate::keys::{Action, BINDINGS, Binding, Scope};
+use crate::keys::{self, Action, Binding, Scope};
 use crate::msg::Msg as RootMsg;
 use crate::remote::{Remote, RemoteError};
 use crate::screens::ScreenId;
@@ -28,15 +28,15 @@ pub struct State {
     pub filter: String,
     /// The selected row of the filtered list.
     pub cursor: usize,
-    /// The caller's permissions when the palette opened.
-    pub permissions: BTreeSet<String>,
+    /// The caller's capabilities when the palette opened.
+    pub caps: Capabilities,
 }
 
 impl State {
     /// The bindings listed for the current filter, in table order.
     pub fn entries(&self) -> Vec<&'static Binding> {
         let filter = self.filter.to_lowercase();
-        offered(|p| self.permissions.contains(p))
+        offered(&self.caps)
             .into_iter()
             .filter(|b| b.label.to_lowercase().contains(&filter))
             .collect()
@@ -48,9 +48,9 @@ pub enum Msg {
     Action(Action),
     /// The palette has no commands, so nothing of its own fails.
     Failed(RemoteError),
-    /// Sent by the root when the palette opens, with the caller's permissions.
+    /// Sent by the root when the palette opens, with the caller's capabilities.
     Open {
-        permissions: BTreeSet<String>,
+        caps: Capabilities,
     },
 }
 
@@ -59,9 +59,9 @@ pub enum Cmd {}
 
 pub fn update(state: &mut State, msg: Msg) -> Vec<RootCmd> {
     match msg {
-        Msg::Open { permissions } => {
+        Msg::Open { caps } => {
             *state = State {
-                permissions,
+                caps,
                 ..State::default()
             };
             Vec::new()
@@ -128,13 +128,10 @@ pub fn view(state: &State) -> Node {
     Node::column(base, rows)
 }
 
-/// The bindings the palette lists to a caller with these permissions: the whole table, less
-/// the actions whose permission is missing.
-pub fn offered(permits: impl Fn(&str) -> bool) -> Vec<&'static Binding> {
-    BINDINGS
-        .iter()
-        .filter(|b| b.permission.is_none_or(&permits))
-        .collect()
+/// The bindings the palette lists to a caller with these capabilities: the whole table, less
+/// the actions whose need is missing.
+pub fn offered(caps: &Capabilities) -> Vec<&'static Binding> {
+    keys::bindings().filter(|b| caps.allows(b.need)).collect()
 }
 
 /// One palette row: keys, label and where the action applies.
@@ -158,13 +155,14 @@ pub fn keys_of(binding: &Binding) -> String {
 
 /// Where the action applies: `everywhere`, or the screens' titles.
 pub fn scope_of(binding: &Binding) -> String {
+    let titles = |screens: &mut dyn Iterator<Item = ScreenId>| {
+        screens.map(ScreenId::title).collect::<Vec<_>>().join(", ")
+    };
     match binding.scope {
         Scope::Global => "everywhere".to_owned(),
-        Scope::Screens(screens) => screens
-            .iter()
-            .map(|s| s.title())
-            .collect::<Vec<_>>()
-            .join(", "),
+        Scope::Lists => titles(&mut ScreenId::all().filter(|s| s.is_list())),
+        Scope::Forms => titles(&mut ScreenId::all().filter(|s| s.is_form())),
+        Scope::Screens(screens) => titles(&mut screens.iter().copied()),
     }
 }
 
@@ -172,11 +170,11 @@ pub fn scope_of(binding: &Binding) -> String {
 /// `docs/tui.md`.
 pub fn markdown_table() -> String {
     let mut table = String::from("| Keys | Action | Where | Needs |\n| --- | --- | --- | --- |\n");
-    for binding in offered(|_| true) {
+    for binding in keys::bindings() {
         let keys = keys_of(binding).replace('|', "\\|");
         let needs = binding
-            .permission
-            .map_or_else(String::new, |p| format!("`{p}`"));
+            .need
+            .map_or_else(String::new, |need| format!("`{need}`"));
         let _ = writeln!(
             table,
             "| `{keys}` | {} | {} | {needs} |",
@@ -194,8 +192,11 @@ mod tests {
 
     fn open(permissions: &[&str]) -> State {
         let mut state = State::default();
-        let permissions = permissions.iter().map(|p| (*p).to_owned()).collect();
-        update(&mut state, Msg::Open { permissions });
+        let caps = Capabilities {
+            permissions: permissions.iter().map(|p| (*p).to_owned()).collect(),
+            ..Capabilities::default()
+        };
+        update(&mut state, Msg::Open { caps });
         state
     }
 
@@ -211,8 +212,14 @@ mod tests {
 
     #[test]
     fn it_lists_every_action_of_the_table() {
-        let state = open(&[keys::AUDIT_PERMISSION]);
-        assert_eq!(state.entries().len(), BINDINGS.len());
+        // A caller holding everything any binding needs.
+        let mut caps = Capabilities::default();
+        for need in keys::bindings().filter_map(|b| b.need) {
+            caps.grant(need);
+        }
+        let mut state = State::default();
+        update(&mut state, Msg::Open { caps });
+        assert_eq!(state.entries().len(), keys::bindings().count());
     }
 
     #[test]
@@ -253,51 +260,62 @@ mod tests {
     fn the_cursor_moves_within_the_list_and_resets_when_the_filter_changes() {
         let mut state = open(&[]);
         type_text(&mut state, "show");
-        assert_eq!(labels(&state).len(), 3);
-        for _ in 0..5 {
+        assert_eq!(labels(&state).len(), 6);
+        for _ in 0..10 {
             update(&mut state, Msg::Action(Action::Down));
         }
-        assert_eq!(state.cursor, 2);
+        assert_eq!(state.cursor, 5);
         update(&mut state, Msg::Action(Action::Erase));
         assert_eq!(state.cursor, 0);
         update(&mut state, Msg::Action(Action::Bottom));
+        assert_eq!(state.entries()[state.cursor].label, "Show transfers");
+    }
+
+    #[test]
+    fn transfers_is_a_palette_entry_for_the_files_sub_tab() {
+        let mut state = open(&[]);
+        type_text(&mut state, "show trans");
         assert_eq!(
-            state.entries()[state.cursor].label,
-            "Show the activity feed"
+            update(&mut state, Msg::Action(Action::Submit)),
+            [
+                RootCmd::Action(Action::Back),
+                RootCmd::Action(Action::Show(ScreenId::Queue))
+            ]
         );
     }
 
     #[test]
-    fn opening_again_starts_fresh_with_the_new_permissions() {
+    fn opening_again_starts_fresh_with_the_new_capabilities() {
         let mut state = open(&[keys::AUDIT_PERMISSION]);
         type_text(&mut state, "x");
-        update(
-            &mut state,
-            Msg::Open {
-                permissions: BTreeSet::new(),
-            },
-        );
+        let caps = Capabilities::default();
+        update(&mut state, Msg::Open { caps });
         assert_eq!(state, State::default());
     }
 
     #[test]
     fn rows_show_keys_label_and_scope() {
-        let quit = BINDINGS.iter().find(|b| b.action == Action::Quit).unwrap();
+        let find = |action| keys::bindings().find(|b| b.action == action).unwrap();
         assert_eq!(
-            line(quit).trim_end(),
+            line(find(Action::Quit)).trim_end(),
             "q, Ctrl+c        Quit                         everywhere"
         );
-        let audit = BINDINGS
-            .iter()
-            .find(|b| b.action == Action::AuditVerify)
-            .unwrap();
-        assert_eq!(keys_of(audit), "(palette)");
+        assert_eq!(keys_of(find(Action::AuditVerify)), "(palette)");
+        assert_eq!(
+            scope_of(find(Action::Down)),
+            "Browser, Transfers, Activity, Search, Commands, Home, Jobs, Groups, Audit, Egress, \
+             Webhooks, Hooks, Credits, Buckets, Access keys, Sites, Tenants, Moves, Jobs"
+        );
+        assert_eq!(
+            scope_of(find(Action::Submit)),
+            "Sign in, Search, Commands, Share, Edit"
+        );
     }
 
     #[test]
     fn the_markdown_table_has_one_row_per_binding() {
         let table = markdown_table();
-        assert_eq!(table.lines().count(), BINDINGS.len() + 2);
+        assert_eq!(table.lines().count(), keys::bindings().count() + 2);
         assert!(
             table.contains(
                 "| `(palette)` | Verify the audit log | everywhere | `drive.admin.audit` |"

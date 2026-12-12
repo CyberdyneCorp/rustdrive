@@ -9,7 +9,7 @@ use std::collections::{BTreeMap, BTreeSet};
 use std::fmt;
 
 use async_trait::async_trait;
-use rustdrive_domain::{OrgId, Permission, Role, Scope, SubjectId};
+use rustdrive_domain::{InstallPermission, OrgId, Permission, Role, Scope, SubjectId};
 
 use crate::error::AppError;
 
@@ -18,6 +18,9 @@ use crate::error::AppError;
 pub struct Grants {
     pub roles: BTreeSet<Role>,
     pub permissions: BTreeSet<Permission>,
+    /// Install permissions named in the permission claims. They count only in the operator
+    /// organization ([`crate::auth::Authenticator`]); roles never contribute any.
+    pub install: BTreeSet<InstallPermission>,
 }
 
 /// A verified token's claims, mapped to product types.

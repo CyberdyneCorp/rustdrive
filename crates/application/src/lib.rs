@@ -18,6 +18,7 @@
 //!   [`confirmations`]: two-step confirmation tokens (C8); [`ipfs`]: the local CID builder.
 //! - [`consistency`]: the read consistency of the request being served (phase 7, S7).
 //! - [`trace_context`]: W3C trace context carried into jobs and hook runs (phase 7, S13).
+//! - [`operator`]: the read-only operator API's use cases (tui-console K11–K14).
 
 pub mod audit;
 pub mod auth;
@@ -32,6 +33,7 @@ pub mod ipfs;
 pub mod jobs;
 pub mod metadata_schemas;
 pub mod metrics;
+pub mod operator;
 pub mod outbox;
 pub mod ports;
 pub mod publishing;

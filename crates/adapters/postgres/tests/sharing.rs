@@ -137,6 +137,7 @@ impl World {
         self.rebac
             .add_org_member(&OrgId::new(ORG), &SubjectId::new(subject));
         RequestContext {
+            install_permissions: std::collections::BTreeSet::new(),
             tenant,
             subject: SubjectId::new(subject),
             permissions: permissions_for(&roles),

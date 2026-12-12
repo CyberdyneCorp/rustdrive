@@ -28,10 +28,11 @@ On top of the phase-1 objects, it ensures:
 
 | Object | Value |
 | --- | --- |
-| Permission catalog of `rustdrive-service` | exactly `drive.create_shared`, `drive.admin.audit`, `drive.admin.keys`, `drive.admin.jobs`, `drive.admin.groups`, `drive.admin.metadata_schemas` (`PRODUCT_PERMISSIONS` in `setup.py`) |
-| Role `admin` | every product permission (all six) |
+| Permission catalog of `rustdrive-service` | exactly `drive.create_shared`, `drive.admin.audit`, `drive.admin.keys`, `drive.admin.jobs`, `drive.admin.groups`, `drive.admin.metadata_schemas` (`PRODUCT_PERMISSIONS` in `setup.py`) and the install permission `drive.operator.read` (`INSTALL_PERMISSIONS`) |
+| Role `admin` | every product permission (all six), never an install permission |
 | Role `member` | `drive.create_shared` |
 | Role `guest` | none |
+| Role `operator` | `drive.operator.read` ([below](#the-operator-permission)) |
 | ReBAC model of `rustdrive-service` | `deploy/pyloros/rebac-model.json` |
 
 The catalog follows the table: setup deletes a key the table no longer lists (Pyloros drops it from every role), and deletes and recreates a key whose description changed, because Pyloros cannot update one. The role grants are set right after, so a recreated key is granted again in the same run.
@@ -104,12 +105,42 @@ python3 deploy/pyloros/test_setup.py
 
 The live scripts read `deploy/.env.local` and need `cyberauth`, like `seed-dev.sh`. Arguments after `--` go to the test binary (`--nocapture`, a test name).
 
-- `test_offline.py` (no Pyloros): the model's four types; `drive`, `folder` and `file` declare all four permissions; drive members, groups and organizations get only `read`; every destination is declared; every inherited path satisfies Pyloros' rule, and removing `drive.write` breaks it; the digest ignores key and destination order but not proof order; the role catalog table; setup adds missing catalog keys, deletes unknown ones and recreates one whose description changed; a token request that fails (unreachable Pyloros, no `access_token`) is a one-line setup error; arguments after `--` of the live scripts reach the test binary; the consent bundle describes every product scope and posts the ticket with `approve` or `deny`, and `deploy/compose.yaml` enables registration and mounts the bundle.
+- `test_offline.py` (no Pyloros): the model's four types; `drive`, `folder` and `file` declare all four permissions; drive members, groups and organizations get only `read`; every destination is declared; every inherited path satisfies Pyloros' rule, and removing `drive.write` breaks it; the digest ignores key and destination order but not proof order; the role catalog table; setup adds missing catalog keys, deletes unknown ones and recreates one whose description changed; a token request that fails (unreachable Pyloros, no `access_token`) is a one-line setup error; arguments after `--` of the live scripts reach the test binary; the consent bundle describes every product scope and posts the ticket with `approve` or `deny`, and `deploy/compose.yaml` enables registration and mounts the bundle; `--cli-admin-scope off` drops `rustdrive:admin` from `rustdrive-cli` alone; only the operator table's operator holds the `operator` role in the operator organization.
 - `test_rebac_model.py` (task 1.1) runs against the Pyloros in the env file (`--env-file`, `--pyloros-url`) with the operator's credentials. It registers its own confidential client, organization and two users with a random suffix, so it never touches the dev tenant or `rustdrive-service`, and deletes them at the end (Pyloros keeps a deleted client as inactive; `--keep` leaves them active). It checks that the variant without `drive.write` is refused with 422 and installs nothing; the model installs, reads back with the repo digest and reinstalls; organizer → drive → folder → file yields `manage`; a drive group's member reads but cannot write; a file 14 folders deep is readable through organization membership and through a drive group (16 hops), and an outsider gets an explicit denial there; through an organization 15 folders are allowed and 16 answer 503; through a group 15 folders answer 503.
 - `test_mcp_resource.py` (phase 4b task 2.7); see [The MCP resource](#the-mcp-resource). `test_offline.py` checks its assertions: a token without the organization in `org` or `orgs`, or with the role in another organization, fails them, and so does an authorize refusal other than the missing PKCE challenge.
 - `rebac_contract.py` (tasks 2.3, 2.4) runs the ReBAC adapter contract suite against the Pyloros in the env file; see [The ReBAC adapter](#the-rebac-adapter).
-- `authz_matrix.py` (tasks 3.1, 3.7, phase-3 6.6) creates six users (the matrix's node roles), runs the authorization matrix (`cargo test -p rustdrive-http --test authz_matrix`), the listing budget (`cargo test -p rustdrive --test listing_perf`) and the search budget on 10,000 nodes (`cargo test -p rustdrive --test search_perf`; both perf tests also need `RUSTDRIVE_TEST_DATABASE_URL`) against the `rustdrive-service` client with `RUSTDRIVE_TEST_PYLOROS_{URL,CLIENT_ID,CLIENT_SECRET}`, `RUSTDRIVE_TEST_MATRIX_USERS` and `RUSTDRIVE_REQUIRE_PYLOROS=1`, and deletes the users (`--keep` leaves them). Every test deletes the relationships it wrote. See [authz.md](authz.md#authorization-matrix).
-- `test_setup.py` (tasks 1.2 and 1.3) starts its own compose project. Besides the phase-1 checks, it asserts the permission catalog and each role's permissions, that setup deletes an unknown catalog key and recreates one whose description changed (granting it again), each seeded user's `org_permissions`, that `--check` passes after setup, fails after the installed model was replaced by hand and passes again after `setup.sh` reinstalled it, and fails for an edited model file that was not installed.
+- `authz_matrix.py` (tasks 3.1, 3.7, phase-3 6.6) creates six users (the matrix's node roles), runs the authorization matrix (`cargo test -p rustdrive-http --test authz_matrix`), the listing budget (`cargo test -p rustdrive --test listing_perf`) and the search budget on 10,000 nodes (`cargo test -p rustdrive --test search_perf`; both perf tests also need `RUSTDRIVE_TEST_DATABASE_URL`) against the `rustdrive-service` client with `RUSTDRIVE_TEST_PYLOROS_{URL,CLIENT_ID,CLIENT_SECRET}`, `RUSTDRIVE_TEST_MATRIX_USERS` and `RUSTDRIVE_REQUIRE_PYLOROS=1`, and deletes the users (`--keep` leaves them). Every test deletes the relationships it wrote. It also builds the operator table's callers ([The operator permission](#the-operator-permission)): two organizations, six accounts with their roles, and a token for each through `rustdrive-web` (`RUSTDRIVE_TEST_PYLOROS_{ISSUER,AUDIENCE}`, `RUSTDRIVE_TEST_OPERATOR_ORG`, `RUSTDRIVE_TEST_OPERATOR_TOKENS`); it prints each token's `org_permissions`, never a token. `-- operator` runs the operator table alone. See [authz.md](authz.md#authorization-matrix).
+- `test_setup.py` (tasks 1.2 and 1.3) starts its own compose project. Besides the phase-1 checks, it asserts the permission catalog and each role's permissions, that setup deletes an unknown catalog key and recreates one whose description changed (granting it again), each seeded user's `org_permissions`, the `operator` role's grant of `drive.operator.read`, that `--check` passes after setup, fails after the installed model was replaced by hand and passes again after `setup.sh` reinstalled it, and fails for an edited model file that was not installed.
+
+## The operator permission
+
+The operator API (`/v1/operator/*`, [ops/operator-api.md](ops/operator-api.md)) needs the install permission `drive.operator.read` in the operator organization, plus the `rustdrive:admin` scope. Setup defines the permission on `rustdrive-service` and a role `operator` that grants only it. Rustdrive counts the permission only in `operator.org_id`, so granting the `operator` role in a tenant's organization gives nothing. To make someone an operator:
+
+1. Pick or create the operator organization in Pyloros: the installation owner's staff, not a customer. Set `operator.enabled = true` and `operator.org_id` to its ID on the api role.
+2. Add the person to that organization and grant them the `operator` role of `rustdrive-service` there:
+
+   ```sh
+   cyberauth users orgs add <user id> --org <operator org id>
+   cyberauth users roles grant <user id> --client <rustdrive-service id> --role operator --org <operator org id>
+   ```
+
+   The operator organization need not be their primary one.
+3. They sign in asking for `rustdrive:admin` (`rustdrive login --admin`). Their token then carries the bare permission name under that organization, next to their other organizations' permissions: `org_permissions: {"<operator org>": ["drive.operator.read"], "<their tenant>": [...]}`.
+
+Removing the role, or the person from the organization, ends their access when their current token expires.
+
+`authz_matrix.py` checks this on live Pyloros (task A.9): it creates a tenant organization and an operator organization, grants the `operator` role to one account in the operator organization (its primary organization is the tenant) and to a tenant admin in their own organization, and runs the operator table on their real tokens. The tenant admin's token does carry `drive.operator.read`, under their own organization; Rustdrive ignores it there, so only the operator gets 200.
+
+### Who can get `rustdrive:admin`
+
+The scope alone grants nothing: every `/v1/admin/*` route also needs a product permission, and every operator route needs `drive.operator.read`. But Pyloros does not decide a scope by the user's roles: a client gets any scope in its `allowed_scopes` that it asks for, for any user who signs in. Observed on the compose Pyloros (`pyloros:0.1.0`, 2026-12-12):
+
+- `rustdrive-web` (trusted, no consent screen) issued tokens carrying `rustdrive:admin` to the seeded member and to the seeded guest (`deploy/pyloros/login.sh member --admin-scope --claims`).
+- `rustdrive-cli` accepted a device authorization request for `rustdrive:admin` from an unauthenticated device (200): the request is checked only against the client's allowed scopes. The flow could not be completed on that deployment, whose device verification page answered 503 ("Device verification unavailable"), so the token was not observed. Pyloros' device grant issues the scopes of the approved request (the same token path as the authorization code), so a member who approves gets the scope; `rustdrive-cli` is not trusted, so Pyloros shows the scope on the approval page first.
+
+So every user of the two clients can hold `rustdrive:admin`, and a token without it gets 403 `insufficient_scope` on every admin and operator route; the permissions decide who succeeds. A separate admin-only client would not change this: a public client's ID is not a secret.
+
+Pyloros offers one restriction, per client. `setup.sh --cli-admin-scope off` keeps `rustdrive:admin` off `rustdrive-cli`, and records the choice (`RUSTDRIVE_PYLOROS_CLI_ADMIN_SCOPE` in the env file) so later runs keep it; `--cli-admin-scope on` restores it. Then nobody gets the scope through the CLI or the console TUI: tenant admins administer through the web app's admin screens, and the operator console cannot be used, because the operator API is reachable only with the scope. `rustdrive-web` keeps the scope either way, since its admin screens need it.
 
 ## The MCP resource
 

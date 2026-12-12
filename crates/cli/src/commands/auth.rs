@@ -49,7 +49,7 @@ pub async fn login(args: LoginArgs, ctx: Context<'_>, io: &mut Io<'_>) -> Result
         server: server.clone(),
         issuer: args.issuer,
         client_id: args.client_id,
-        scope: None,
+        scope: LoginOptions::login_scope(args.admin),
     };
     let pending = start_login(&ctx.env.http, &options).await?;
     let authorization = pending.authorization();
@@ -194,6 +194,7 @@ mod tests {
     #[test]
     fn whoami_names_the_user_and_the_organization() {
         let me = Me {
+            install_permissions: Vec::new(),
             subject: "alice".into(),
             tenant_id: Uuid::nil(),
             roles: vec!["member".into()],
@@ -214,6 +215,7 @@ mod tests {
     #[test]
     fn whoami_on_a_terminal_is_a_panel() {
         let me = Me {
+            install_permissions: Vec::new(),
             subject: "alice".into(),
             tenant_id: Uuid::nil(),
             roles: vec![],

@@ -107,6 +107,7 @@ mod tests {
             org_grants: BTreeMap::from([(
                 OrgId::new("acme"),
                 Grants {
+                    install: std::collections::BTreeSet::new(),
                     roles: BTreeSet::from([Role::Member]),
                     permissions: BTreeSet::from([Permission::AdminAudit]),
                 },

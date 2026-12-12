@@ -1,0 +1,74 @@
+termite snapshot v1 80x24
+-- text
+| ◆ rustdrive  console                                   admin   ◐ dark   ? help |
+| 1 Home  2 Files  3 Activity  4 Admin  5 Operator                               |
+|━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━╸━━━━━━━━━━╺━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━|
+| Overview  Shards  Tenants  Moves  Usage  Jobs    [ ] switch                    |
+| Usage · as of 09:30:00 UTC                                                     |
+| ◌ partial: s3 did not answer (timeout) · left out of every total, not counted… |
+| Total 821.2 GiB · 2,519,559 blobs across s1, s2 · excl. s3                     |
+| ╭  Bytes per shard (3)  ─────────────────────────────────────────────────────╮ |
+| │  474.0 GiB│           ██████████      █████████                            │ |
+| │  237.0 GiB│           ██████████      █████████                            │ |
+| │  118.5 GiB│           ██████████      █████████                            │ |
+| │        0 B│           ██████████      █████████      ░░░░░░░░░░            │ |
+| │           └─────────────────────────────────────────────────────────────── │ |
+| │                            s1             s2             s3 ✕              │ |
+| │ █ s1  412.2 GiB · 13 tenants                                               │ |
+| │ █ s2  409.0 GiB · 14 tenants                                               │ |
+| │ ░ s3  unavailable (timeout)                                                │ |
+| ╰────────────────────────────────────────────────────────────────────────────╯ |
+| ╭  Largest tenants (top 20)  ────────────────────────────────────────────────╮ |
+| │  ORG       SHARD SIZE        QUOTA                                         │ |
+| │  org-010   s1       53.1 GiB ███░░░░░  41%                                 │ |
+| │  org-020   s2       52.2 GiB no quota                                      │ |
+|                                                                                |
+| q quit   Esc back   / search   : commands                                      |
+-- styles
+|ABBBBBBBBBBBCCCCCCCCCAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAADDDDDDDEEEEEEEEEEEEEEEEEA|
+|FFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFGGGGGGGGGGGGHHHHHHHHHHHHHHHHHHHHHHHHHHHHHH|
+|IIIIIIIIIIIIIIIIIIIIIIIIIIIIIIIIIIIIIIIJJJJJJJJJJIIIIIIIIIIIIIIIIIIIIIIIIIIIIIII|
+|HFFFFFFFFHHFFFFFFHHFFFFFFFHHFFFFFHKDDDDDKHFFFFHHFFFFFFFFFFFFHHHHHHHHHHHHHHHHHHHH|
+|HLLLLLFFFFFFFFFFFFFFFFFFFFFHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHH|
+|HMMMMMMMMMMMNNFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFOH|
+|HFFFFFFLLLLLLLLLFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFMMMMMMMMMMMHHHHHHHHHHHHHHHHHHHHH|
+|HPQQQQQQQQQQQQQQQQQQQQQQQPPPPPPPPPPPPPPPPPPPPPPPPPPPPPPPPPPPPPPPPPPPPPPPPPPPPPPH|
+|HPRSSSSSSSSSSSTTTTTTTTTTTUUUUUUUUUUTTTTTTUUUUUUUUURRRRRRRRRRRRRRRRRRRRRRRRRRRRPH|
+|HPRSSSSSSSSSSSTTTTTTTTTTTUUUUUUUUUUTTTTTTUUUUUUUUURRRRRRRRRRRRRRRRRRRRRRRRRRRRPH|
+|HPRSSSSSSSSSSSTTTTTTTTTTTUUUUUUUUUUTTTTTTUUUUUUUUURRRRRRRRRRRRRRRRRRRRRRRRRRRRPH|
+|HPRSSSSSSSSSSSTTTTTTTTTTTUUUUUUUUUUTTTTTTUUUUUUUUUTTTTTTUUUUUUUUUURRRRRRRRRRRRPH|
+|HPRTTTTTTTTTTSSSSSSSSSSSSSSSSSSSSSSSSSSSSSSSSSSSSSSSSSSSSSSSSSSSSSSSSSSSSSSSSRPH|
+|HPRTTTTTTTTTTTTTTTTTTTTTTTTTTTSSTTTTTTTTTTTTTSSTTTTTTTTTTTTTSSSSRRRRRRRRRRRRRRPH|
+|HPRUUQQQQSSSSSSSSSSSSSSSSSSSSSSRRRRRRRRRRRRRRRRRRRRRRRRRRRRRRRRRRRRRRRRRRRRRRRPH|
+|HPRUUQQQQSSSSSSSSSSSSSSSSSSSSSSRRRRRRRRRRRRRRRRRRRRRRRRRRRRRRRRRRRRRRRRRRRRRRRPH|
+|HPRUUVVVVSSSSSSSSSSSSSSSSSSSSSRRRRRRRRRRRRRRRRRRRRRRRRRRRRRRRRRRRRRRRRRRRRRRRRPH|
+|HPPPPPPPPPPPPPPPPPPPPPPPPPPPPPPPPPPPPPPPPPPPPPPPPPPPPPPPPPPPPPPPPPPPPPPPPPPPPPPH|
+|HPQQQQQQQQQQQQQQQQQQQQQQQQQQQQPPPPPPPPPPPPPPPPPPPPPPPPPPPPPPPPPPPPPPPPPPPPPPPPPH|
+|HPRVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVRRRRRRRRRRRRRRRRRRRRRRRRRRRRRRRRPH|
+|HPRSQQQQQQQQQQSSSSSSTTTTTTTTTTTTUUUPPPPPSSSSSRRRRRRRRRRRRRRRRRRRRRRRRRRRRRRRRRPH|
+|HPRSQQQQQQQQQQSSSSSSTTTTTTTTTTTTSSSSSSSSRRRRRRRRRRRRRRRRRRRRRRRRRRRRRRRRRRRRRRPH|
+|HHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHH|
+|ABEEEEEEEEBBBEEEEEEEEBEEEEEEEEEEBEEEEEEEEEEEEAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAA|
+-- legend
+A fg=default bg=#12141c
+B fg=#8f97fb bg=#12141c bold
+C fg=#9ba2b4 bg=#12141c bold
+D fg=#0e1016 bg=#8f97fb bold
+E fg=#9ba2b4 bg=#12141c
+F fg=#9ba2b4 bg=#0e1016
+G fg=cyan bg=idx(4) bold
+H fg=default bg=#0e1016
+I fg=idx(8) bg=#0e1016
+J fg=cyan bg=#0e1016
+K fg=default bg=#8f97fb
+L fg=#e6e8ef bg=#0e1016 bold
+M fg=#f5b54a bg=#0e1016
+N fg=#9ba2b4 bg=#0e1016 bold
+O fg=#e6e8ef bg=#0e1016
+P fg=#2b3040 bg=#161922
+Q fg=#e6e8ef bg=#161922 bold
+R fg=default bg=#161922
+S fg=#9ba2b4 bg=#161922
+T fg=#e6e8ef bg=#161922
+U fg=#8f97fb bg=#161922
+V fg=#9ba2b4 bg=#161922 bold

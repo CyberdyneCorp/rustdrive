@@ -33,6 +33,8 @@ pub struct State {
     /// The folders above the open one, outermost first.
     pub trail: Vec<RemoteFolder>,
     pub entries: Vec<RemoteEntry>,
+    /// Rows of the listing past [`crate::ui::TABLE_CAP`], left out.
+    pub hidden: usize,
     pub cursor: usize,
     pub loading: bool,
     /// The latest remote request sent. Workers answer in any order, so only the reply to this
@@ -59,6 +61,8 @@ pub struct LocalPane {
     /// The open directory; `None` until the first listing.
     pub path: Option<PathBuf>,
     pub entries: Vec<LocalEntry>,
+    /// Rows of the listing past [`crate::ui::TABLE_CAP`], left out.
+    pub hidden: usize,
     pub cursor: usize,
     pub loading: bool,
     pub request: Request,
@@ -286,10 +290,17 @@ fn on_reply(state: &mut State, reply: Reply) -> Vec<RootCmd> {
             trail,
             entries,
         } => {
+            // The same folder listed again (after a change in the feed) keeps the cursor.
+            let same = state.folder.as_ref().is_some_and(|f| f.id == folder.id);
             state.folder = Some(folder);
             state.trail = trail;
             state.entries = entries;
-            state.cursor = 0;
+            state.hidden = crate::ui::cap(&mut state.entries);
+            state.cursor = if same {
+                state.cursor.min(state.entries.len().saturating_sub(1))
+            } else {
+                0
+            };
             state.marked.clear();
             state.loading = false;
             Vec::new()
@@ -304,6 +315,7 @@ fn on_local_reply(state: &mut State, reply: LocalReply) -> Vec<RootCmd> {
             let pane = &mut state.local;
             pane.path = Some(folder.path);
             pane.entries = folder.entries;
+            pane.hidden = crate::ui::cap(&mut pane.entries);
             pane.cursor = 0;
             pane.marked.clear();
             pane.loading = false;
@@ -431,6 +443,14 @@ fn refresh(state: &mut State) -> Vec<RootCmd> {
     refresh_remote(state)
 }
 
+/// Lists the open remote folder again (the feed saw changes); nothing before it has loaded.
+pub fn relist(state: &mut State) -> Vec<RootCmd> {
+    if state.folder.is_none() || state.loading {
+        return Vec::new();
+    }
+    refresh_remote(state)
+}
+
 fn refresh_remote(state: &mut State) -> Vec<RootCmd> {
     if let Some(folder) = state.folder.clone() {
         return list(state, folder, state.trail.clone());
@@ -520,7 +540,7 @@ fn local_view(state: &State, base: u64) -> Node {
     let title = match &pane.path {
         Some(path) => format!("Local: {}", path.display()),
         None => "Local:".to_owned(),
-    };
+    } + &crate::ui::capped_note(pane.entries.len(), pane.hidden);
     let rows = pane
         .entries
         .iter()
@@ -542,7 +562,11 @@ fn remote_view(state: &State, base: u64) -> Node {
         .map(|e| remote_row(e, state.marked.contains(&e.name)));
     pane_view(
         base,
-        format!("Remote: {}", state.path()),
+        format!(
+            "Remote: {}{}",
+            state.path(),
+            crate::ui::capped_note(state.entries.len(), state.hidden)
+        ),
         state.loading,
         rows.collect(),
         state.cursor,

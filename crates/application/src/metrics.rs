@@ -8,6 +8,7 @@
 //! Throughput counts **plaintext** bytes through the encrypting and decrypting streams, per
 //! node and per [`Interface`]: what a 1 GB download moves.
 
+use std::sync::atomic::{AtomicU64, Ordering};
 use std::time::Duration;
 
 use futures::TryStreamExt as _;
@@ -29,6 +30,18 @@ pub const WEBHOOK_DELIVERIES: &str = "rustdrive_webhook_deliveries_total";
 pub const WEBHOOK_AUTO_DISABLED: &str = "rustdrive_webhook_auto_disabled_total";
 /// Database pool connections, by `pool` and `state`.
 pub const DB_POOL_CONNECTIONS: &str = "rustdrive_db_pool_connections";
+/// Operator API requests by endpoint and outcome (tui-console K11.9).
+pub const OPERATOR_REQUESTS: &str = "rustdrive_operator_requests_total";
+
+/// The outcomes [`OPERATOR_REQUESTS`] counts.
+pub const OPERATOR_OUTCOMES: [&str; 6] = [
+    "ok",
+    "unauthenticated",
+    "denied",
+    "rate_limited",
+    "unavailable",
+    "error",
+];
 
 /// Buckets of [`AUTHZ_CHECK_DURATION`], in seconds (the contract's).
 pub const AUTHZ_BUCKETS: &[f64] = &[0.001, 0.0025, 0.005, 0.01, 0.025, 0.05, 0.1, 0.25, 0.5, 1.0];
@@ -60,14 +73,29 @@ impl Interface {
     }
 }
 
+/// This process's plaintext bytes received and sent, every interface together: the operator
+/// overview's node figures (tui-console K13), readable without a metrics recorder.
+static NODE_UPLOADED: AtomicU64 = AtomicU64::new(0);
+static NODE_DOWNLOADED: AtomicU64 = AtomicU64::new(0);
+
 /// Counts `bytes` received by an upload through `interface`.
 pub fn record_upload(interface: Interface, bytes: usize) {
+    NODE_UPLOADED.fetch_add(bytes as u64, Ordering::Relaxed);
     metrics::counter!(UPLOAD_BYTES, "interface" => interface.as_str()).increment(bytes as u64);
 }
 
 /// Counts `bytes` sent by a download through `interface`.
 pub fn record_download(interface: Interface, bytes: usize) {
+    NODE_DOWNLOADED.fetch_add(bytes as u64, Ordering::Relaxed);
     metrics::counter!(DOWNLOAD_BYTES, "interface" => interface.as_str()).increment(bytes as u64);
+}
+
+/// Plaintext bytes `(received, sent)` by this process since it started.
+pub fn node_transfer_totals() -> (u64, u64) {
+    (
+        NODE_UPLOADED.load(Ordering::Relaxed),
+        NODE_DOWNLOADED.load(Ordering::Relaxed),
+    )
 }
 
 /// `body` counting every plaintext chunk it yields as sent through `interface`.
@@ -150,6 +178,12 @@ pub fn record_pool(shard: &str, pool: &'static str, size: u32, idle: usize) {
     gauge("in_use", size - idle);
 }
 
+/// Counts one operator request to `endpoint` (a route template) with `outcome` (one of
+/// [`OPERATOR_OUTCOMES`]).
+pub fn record_operator_request(endpoint: &'static str, outcome: &'static str) {
+    metrics::counter!(OPERATOR_REQUESTS, "endpoint" => endpoint, "outcome" => outcome).increment(1);
+}
+
 /// HELP texts of the metrics recorded here and in [`crate::jobs::metrics`].
 pub fn describe() {
     use metrics::{Unit, describe_counter, describe_gauge, describe_histogram};
@@ -177,6 +211,10 @@ pub fn describe() {
     describe_gauge!(
         DB_POOL_CONNECTIONS,
         "Database pool connections, by pool and state"
+    );
+    describe_counter!(
+        OPERATOR_REQUESTS,
+        "Operator API requests, by endpoint and outcome"
     );
     crate::jobs::metrics::describe();
     crate::tenancy::describe_metrics();

@@ -1,0 +1,71 @@
+termite snapshot v1 80x24
+-- text
+| ◆ rustdrive  console                          admin   ◐ high-contrast   ? help |
+| 1 Home  2 Files  3 Activity  4 Admin  5 Operator                               |
+|╸━━━━━━╺━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━|
+| ╭  Jobs · this organiza… ╮╭  Keys  ────────────────╮╭  Install  ─────────────╮ |
+| │ ! 3 dead               ││ KEK v3 · xchacha20pol… ││ ●●○ 2/3 shards ready   │ |
+| │ 3 queued · oldest 12 … ││ ✓ rotated v2→v3 · 18,… ││ 38 tenants · 1 moving  │ |
+| │                        ││                        ││ 152 queued · 2 dead (… │ |
+| │                        ││                        ││ █████░░░░░░░░░ 38% of… │ |
+| ╰────────────────────────╯╰────────────────────────╯╰────────────────────────╯ |
+| ╭  Alerts · 3  ──────────────────────────────────────────────────────────────╮ |
+| │ › ✖ Jobs      3 dead jobs  ⏎ open                                          │ |
+| │   ▲ Install   1 shard not ready  ⏎ open                                    │ |
+| │   ▲ Install   shard s3 did not answer (timeout)  ⏎ open                    │ |
+| ╰────────────────────────────────────────────────────────────────────────────╯ |
+| ╭  Recent files  ────────────────────────────────────────────────────────────╮ |
+| │ ■ whiteboard.jpg               900.0 KiB  2026-01-10 00:00                 │ |
+| │ ■ offsite-2026.png               1.7 MiB  2026-01-09 00:00                 │ |
+| │ ■ notes.txt                        312 B  2026-01-08 00:00                 │ |
+| │ ■ plan.md                        5.0 KiB  2026-01-07 00:00                 │ |
+| │ ■ budget.xlsx                   47.0 KiB  2026-01-06 00:00                 │ |
+| │ ■ README.md                      2.0 KiB  2026-01-05 00:00                 │ |
+| ╰────────────────────────────────────────────────────────────────────────────╯ |
+|                                                                                |
+| j down   k up   g g top   G bottom   l open   q quit   Esc back                |
+-- styles
+|ABBBBBBBBBBBCCCCCCCCCAAAAAAAAAAAAAAAAAAAAAAAAADDDDDDDEEEEEEEEEEEEEEEEEEEEEEEEEEA|
+|FFFFFFFFEEEEEEEEEEEEEEEEEEEEEEEEEEEEEEEEEEEEEEEEEEAAAAAAAAAAAAAAAAAAAAAAAAAAAAAA|
+|GHHHHHHGGGGGGGGGGGGGGGGGGGGGGGGGGGGGGGGGGGGGGGGGGGGGGGGGGGGGGGGGGGGGGGGGGGGGGGGG|
+|AECCCCCCCCCCCCCCCCCCCCCCCCEECCCCCCCCEEEEEEEEEEEEEEEEEECCCCCCCCCCCEEEEEEEEEEEEEEA|
+|AEAIIIEEEEEAAAAAAAAAAAAAAAEEACCCCCCEEEEEEEEEEEEEEEEAEEAJJKEEEEEEEEEEEEEEEEEAAAEA|
+|AEACEEEEEEEEEEEEEEEEEEEEEAEEALLLLLLLLLEEEEEEEEEEEEEAEEACCEEEEEEEEEEEEEEEEEEEAAEA|
+|AEAAAAAAAAAAAAAAAAAAAAAAAAEEAAAAAAAAAAAAAAAAAAAAAAAAEEACCCEEEEEEEEEEIEEEEEEEEAEA|
+|AEAAAAAAAAAAAAAAAAAAAAAAAAEEAAAAAAAAAAAAAAAAAAAAAAAAEEAMMMMMEEEEEEEEEEEEEEEEEAEA|
+|AEEEEEEEEEEEEEEEEEEEEEEEEEEEEEEEEEEEEEEEEEEEEEEEEEEEEEEEEEEEEEEEEEEEEEEEEEEEEEEA|
+|AMBCCCCCCCCCCCCBMMMMMMMMMMMMMMMMMMMMMMMMMMMMMMMMMMMMMMMMMMMMMMMMMMMMMMMMMMMMMMMA|
+|AMANNOOPPPPPPPPPPQQQQQQQQQQQQQQQQQQQRRRRRRRRRRRRRRRRRRRRRRRRRRRRRRRRRRRRRRRRRAMA|
+|AMABBBBCCCCCCCCCCEEEEEEEEEEEEEEEEEEEEEEEEEAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAMA|
+|AMABBBBCCCCCCCCCCEEEEEEEEEEEEEEEEEEEEEEEEEEEEEEEEEEEEEEEEEAAAAAAAAAAAAAAAAAAAAMA|
+|AMMMMMMMMMMMMMMMMMMMMMMMMMMMMMMMMMMMMMMMMMMMMMMMMMMMMMMMMMMMMMMMMMMMMMMMMMMMMMMA|
+|AECCCCCCCCCCCCCCCCEEEEEEEEEEEEEEEEEEEEEEEEEEEEEEEEEEEEEEEEEEEEEEEEEEEEEEEEEEEEEA|
+|AEAJJEEEEEEEEEEEEEEEEEEEEEEEEEEEEEEEEEEEEEEEEEEEEEEEEEEEEEEEEAAAAAAAAAAAAAAAAAEA|
+|AEAJJEEEEEEEEEEEEEEEEEEEEEEEEEEEEEEEEEEEEEEEEEEEEEEEEEEEEEEEEAAAAAAAAAAAAAAAAAEA|
+|AEASSEEEEEEEEEEEEEEEEEEEEEEEEEEEEEEEEEEEEEEEEEEEEEEEEEEEEEEEEAAAAAAAAAAAAAAAAAEA|
+|AEASSEEEEEEEEEEEEEEEEEEEEEEEEEEEEEEEEEEEEEEEEEEEEEEEEEEEEEEEEAAAAAAAAAAAAAAAAAEA|
+|AEAEEEEEEEEEEEEEEEEEEEEEEEEEEEEEEEEEEEEEEEEEEEEEEEEEEEEEEEEEEAAAAAAAAAAAAAAAAAEA|
+|AEASSEEEEEEEEEEEEEEEEEEEEEEEEEEEEEEEEEEEEEEEEEEEEEEEEEEEEEEEEAAAAAAAAAAAAAAAAAEA|
+|AEEEEEEEEEEEEEEEEEEEEEEEEEEEEEEEEEEEEEEEEEEEEEEEEEEEEEEEEEEEEEEEEEEEEEEEEEEEEEEA|
+|AAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAA|
+|ABEEEEEEEEBEEEEEEBBBEEEEEEEBEEEEEEEEEEBEEEEEEEEBEEEEEEEEBBBEEEEEEEEAAAAAAAAAAAAA|
+-- legend
+A fg=default bg=#000000
+B fg=#ffff00 bg=#000000 bold
+C fg=#ffffff bg=#000000 bold
+D fg=#000000 bg=#ffff00 bold
+E fg=#ffffff bg=#000000
+F fg=cyan bg=idx(4) bold
+G fg=idx(8) bg=#000000
+H fg=cyan bg=#000000
+I fg=#ff7070 bg=#000000 bold
+J fg=#00ff7f bg=#000000
+K fg=#ff7070 bg=#000000
+L fg=#00ff7f bg=#000000 bold
+M fg=#ffff00 bg=#000000
+N fg=#ffff00 bg=#3a3a00 bold
+O fg=#ff7070 bg=#3a3a00 bold
+P fg=#ffffff bg=#3a3a00 bold
+Q fg=#ffffff bg=#3a3a00
+R fg=default bg=#3a3a00
+S fg=#00ffff bg=#000000

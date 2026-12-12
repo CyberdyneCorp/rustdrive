@@ -8,12 +8,12 @@
 use std::sync::Arc;
 use std::time::Duration;
 
-use rustdrive_tui::app;
 use rustdrive_tui::keys::Key;
 use rustdrive_tui::remote::fake::{Call, FakeRemote};
 use rustdrive_tui::remote::{Remote, RemoteError};
 use rustdrive_tui::runtime::Runtime;
 use rustdrive_tui::state::Level;
+use rustdrive_tui::{StartAt, app};
 use termite::testing::Snapshots;
 use termite::{Session, Size, Theme};
 
@@ -30,7 +30,7 @@ fn tokio() -> tokio::runtime::Runtime {
 
 fn start(fake: &Arc<FakeRemote>, tokio: &tokio::runtime::Runtime) -> Runtime {
     let session = Session::headless(Size::new(80, 12), Theme::default()).unwrap();
-    let (state, start) = app::signed_in();
+    let (state, start) = app::signed_in(StartAt::Files);
     let remote = Arc::clone(fake) as Arc<dyn Remote>;
     let mut runtime = Runtime::new(session, state, remote, tokio.handle().clone()).unwrap();
     for msg in start {
@@ -127,7 +127,7 @@ fn a_long_table_scrolls_to_keep_the_selection_in_view() {
         fake.add_file(fake.root_id(), &format!("report-{n:02}.md"), 1);
     }
     let session = Session::headless(Size::new(80, 24), Theme::default()).unwrap();
-    let (state, start) = app::signed_in();
+    let (state, start) = app::signed_in(StartAt::Files);
     let remote = Arc::clone(&fake) as Arc<dyn Remote>;
     let mut runtime = Runtime::new(session, state, remote, tokio.handle().clone()).unwrap();
     for msg in start {
