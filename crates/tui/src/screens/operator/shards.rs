@@ -14,12 +14,20 @@ use crate::ui::{count, line, meter, panel, span, strong};
 /// The narrowest card.
 const CARD: u16 = 30;
 
+/// What an empty shard list means: the node has no shard catalog.
+pub const NO_SHARDS: &str =
+    "No shards configured: this node runs unsharded (database.shards.* is not set).";
+
 pub fn view(live: &Live<ShardList>, base: u64, f: &Frame<'_>) -> Node {
     let p = f.p;
     let mut rows = vec![status(base + 1, "Shards", live, |s| s.generated_at, f)];
     let Some(list) = &live.data else {
         return Node::column(base, rows);
     };
+    if list.shards.is_empty() {
+        rows.push(line(base + 3, vec![span(NO_SHARDS, p.muted)]));
+        return Node::column(base, rows);
+    }
     let per_row = usize::from((f.width / CARD).max(1));
     let weight = list
         .shards

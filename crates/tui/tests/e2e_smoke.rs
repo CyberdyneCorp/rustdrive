@@ -338,7 +338,8 @@ fn the_console_shows_home_requeues_a_dead_job_and_reads_the_install() {
     });
 
     // Operator: the overview counts this node's queue; Shards and Tenants answer the catalog's
-    // lists, empty on this unsharded node, without a shard failing or an error.
+    // lists, empty on this unsharded node, without a shard failing or an error, and say why
+    // they are empty.
     press(&mut runtime, &[Key::Char('5')]);
     step_until(&mut runtime, "the overview", |r| {
         let overview = &r.state().operator.overview.live;
@@ -351,11 +352,16 @@ fn the_console_shows_home_requeues_a_dead_job_and_reads_the_install() {
     press(&mut runtime, &[Key::Char(']')]);
     step_until(&mut runtime, "the shard list", |r| {
         let shards = &r.state().operator.shards.live;
-        shards.error.is_none() && shards.data.is_some() && shows(r, "Shards · as of")
+        shards.error.is_none()
+            && shards.data.is_some()
+            && shows(r, "Shards · as of")
+            && shows(r, "No shards configured: this node runs unsharded")
     });
     press(&mut runtime, &[Key::Char(']')]);
     step_until(&mut runtime, "the tenant table", |r| {
         let tenants = &r.state().operator.tenants.list.live;
-        tenants.error.is_none() && tenants.data.is_some()
+        tenants.error.is_none()
+            && tenants.data.is_some()
+            && shows(r, "No tenants placed: this node runs unsharded")
     });
 }

@@ -15,7 +15,7 @@ use rustdrive_tui::caps::ADMIN_SCOPE;
 use rustdrive_tui::keys::Key;
 use rustdrive_tui::nav::Section;
 use rustdrive_tui::remote::fake::{Call, FakeRemote};
-use rustdrive_tui::remote::operator::fake::OperatorCall;
+use rustdrive_tui::remote::operator::fake::{Install, OperatorCall, demo_overview};
 use rustdrive_tui::remote::{DriveRemote, Remote, RemoteError};
 use rustdrive_tui::runtime::Runtime;
 use rustdrive_tui::screens::ScreenId;
@@ -205,6 +205,38 @@ fn the_shard_grid_shows_the_unready_shard_and_refreshes_only_while_visible() {
         hidden,
         "none while hidden"
     );
+}
+
+#[test]
+fn an_unsharded_node_says_why_shards_and_tenants_are_empty() {
+    let tokio = tokio();
+    let fake = FakeRemote::demo();
+    fake.grant_everything();
+    // A node without `database.shards.*`: the overview answers, the catalog's lists are empty.
+    fake.operator_on(Install {
+        overview: Some(demo_overview()),
+        ..Install::default()
+    });
+    let fake = Arc::new(fake);
+    let mut runtime = start(&fake, &tokio, wide());
+    open(&mut runtime, Screen::Shards);
+    let text = frame_text(&mut runtime);
+    assert!(
+        text.contains(
+            "No shards configured: this node runs unsharded (database.shards.* is not set)."
+        ),
+        "{text}"
+    );
+    snapshot(&mut runtime, "shards_unsharded");
+    press(&mut runtime, &[Key::Char(']')]);
+    assert_eq!(runtime.state().page(), ScreenId::Operator(Screen::Tenants));
+    let text = frame_text(&mut runtime);
+    assert!(
+        text.contains("No tenants placed: this node runs unsharded"),
+        "{text}"
+    );
+    assert!(!text.contains("No tenant matches."), "{text}");
+    snapshot(&mut runtime, "tenants_unsharded");
 }
 
 #[test]

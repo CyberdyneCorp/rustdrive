@@ -244,6 +244,10 @@ pub async fn fetch(remote: &dyn Remote, query: &TenantQuery) -> RemoteResult<Pag
 /// Lines above and below the table.
 const CHROME: u16 = 5;
 
+/// What an empty, unfiltered tenant list means: no organization is placed on a shard.
+pub const NO_TENANTS: &str =
+    "No tenants placed: this node runs unsharded (database.shards.* is not set).";
+
 pub fn view(state: &State, base: u64, f: &Frame<'_>) -> Node {
     let p = f.p;
     let list = &state.list;
@@ -267,7 +271,13 @@ pub fn view(state: &State, base: u64, f: &Frame<'_>) -> Node {
         rows.push(row(base + 10 + index as u64, cells, selected, f));
     }
     if ordered.is_empty() && list.live.data.is_some() {
-        rows.push(line(base + 5, vec![span("No tenant matches.", p.muted)]));
+        let unfiltered = state.shard.is_none() && state.state.is_none() && !list.has_more();
+        let text = if unfiltered {
+            NO_TENANTS
+        } else {
+            "No tenant matches."
+        };
+        rows.push(line(base + 5, vec![span(text, p.muted)]));
     }
     rows.push(footer(state, base + 6, f));
     Node::column(base, rows)
