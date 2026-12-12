@@ -2,7 +2,7 @@
 	import type { AccessKeyKind } from '$lib/models/accessKeys/types';
 	import type { AccessKeysVM } from '$lib/viewmodels/accessKeys/AccessKeysVM.svelte';
 	import ErrorPanel from '../ErrorPanel.svelte';
-	import ShareModal from '../share/ShareModal.svelte';
+	import Dialog from '../ui/Dialog.svelte';
 	import { KIND_LABELS } from './accessKeysText';
 	import CreatedSecret from './CreatedSecret.svelte';
 	import RootFolderPicker from './RootFolderPicker.svelte';
@@ -16,7 +16,7 @@
 	}
 </script>
 
-<ShareModal title={vm.created ? 'Credential created' : 'New credential'} onClose={() => vm.closeCreate()}>
+<Dialog title={vm.created ? 'Credential created' : 'New credential'} onClose={() => vm.closeCreate()}>
 	<ErrorPanel presenter={vm.errors} />
 	{#if vm.created}
 		<CreatedSecret created={vm.created} copied={vm.copied} onCopy={() => void vm.copy()} onDone={() => vm.closeCreate()} />
@@ -59,7 +59,7 @@
 			<button type="submit" disabled={vm.errors.busy}>Create</button>
 		</form>
 	{/if}
-</ShareModal>
+</Dialog>
 
 <style>
 	form {

@@ -7,7 +7,7 @@
 	import ErrorPanel from '../ErrorPanel.svelte';
 	import { formatDate, formatSize } from '../drive/driveFormat';
 	import CreatedUrl from '../share/CreatedUrl.svelte';
-	import ShareModal from '../share/ShareModal.svelte';
+	import Dialog from '../ui/Dialog.svelte';
 	import { optionalNumber } from '../share/shareText';
 
 	/** The file requests of a folder: create one (its link shown once), list with uploads, close, delete. */
@@ -36,7 +36,7 @@
 	}
 </script>
 
-<ShareModal title={`File requests for “${folderName}”`} {onClose}>
+<Dialog title={`File requests for “${folderName}”`} {onClose}>
 	<ErrorPanel presenter={vm.errors} />
 
 	{#if vm.createdUrl}
@@ -84,7 +84,7 @@
 			<button type="button" onclick={() => void vm.loadMore()}>Load more</button>
 		{/if}
 	{/if}
-</ShareModal>
+</Dialog>
 
 <style>
 	form {

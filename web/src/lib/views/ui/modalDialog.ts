@@ -27,14 +27,26 @@ function wrapTab(root: HTMLElement, event: KeyboardEvent): void {
 	}
 }
 
+/** Opens a native `<dialog>` as a modal; where showModal is missing (jsdom), just marks it open. */
+function openModal(node: HTMLElement): void {
+	const dialog = node as HTMLDialogElement;
+	if (typeof dialog.showModal === 'function') {
+		if (!dialog.open) dialog.showModal();
+	} else {
+		dialog.setAttribute('open', '');
+	}
+}
+
 /**
- * Svelte action for a modal dialog element: focuses its first control, keeps Tab inside it,
- * calls `onClose` on Escape, and gives focus back to what had it before (the button that opened
- * the dialog) when the dialog goes away.
+ * Svelte action for a modal `<dialog>` element: opens it as a modal (the browser makes the rest
+ * of the page inert), focuses its first control, keeps Tab inside it, calls `onClose` on Escape,
+ * and gives focus back to what had it before (the button that opened the dialog) when the
+ * dialog goes away. The owner closes the dialog by unmounting it.
  */
 export function modalDialog(node: HTMLElement, onClose: () => void) {
 	let close = onClose;
 	const opener = node.ownerDocument.activeElement as HTMLElement | null;
+	openModal(node);
 	(focusables(node)[0] ?? node).focus();
 
 	const keydown = (event: KeyboardEvent) => {
@@ -45,7 +57,10 @@ export function modalDialog(node: HTMLElement, onClose: () => void) {
 			wrapTab(node, event);
 		}
 	};
+	// The browser's own Escape handling would close the dialog behind Svelte's back.
+	const cancel = (event: Event) => event.preventDefault();
 	node.addEventListener('keydown', keydown);
+	node.addEventListener('cancel', cancel);
 
 	return {
 		update(next: () => void) {
@@ -53,6 +68,7 @@ export function modalDialog(node: HTMLElement, onClose: () => void) {
 		},
 		destroy() {
 			node.removeEventListener('keydown', keydown);
+			node.removeEventListener('cancel', cancel);
 			opener?.focus?.();
 		}
 	};
