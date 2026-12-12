@@ -7,7 +7,9 @@
 
 use super::super::tests::s0;
 use super::Replication;
-use super::sync::{MAX_SYNC_RESTARTS, SLOTLESS_RECHECKS};
+use std::time::Duration;
+
+use super::sync::{MAX_SYNC_RESTARTS, SLOTLESS_MIN_GRACE, SLOTLESS_RECHECKS, slotless_grace};
 use super::tests::{GIB, Online, healthy};
 use crate::fakes::tenant_replicator::FIRST_RELID;
 use crate::ports::tenant_moves::{MoveStep, TenantMove};
@@ -196,10 +198,11 @@ async fn a_late_sync_error_count_is_excused_and_a_later_error_aborts() {
 
 /// Review of task 8.4: a copied table whose table-sync slot is gone (the subscriber crashed
 /// after its worker dropped the slot, before `syncdone` committed) never resumes and counts
-/// no error. The move aborts after [`SLOTLESS_RECHECKS`] rechecks instead of waiting for
-/// `max_sync_hours`.
+/// no error. The move aborts once the gap lasted [`slotless_grace`] instead of waiting for
+/// `max_sync_hours`, and not before: with the default 5 s recheck it outlives
+/// [`SLOTLESS_RECHECKS`] rechecks (18 s), which aborted it before the grace had a floor.
 #[tokio::test]
-async fn a_copied_table_without_its_sync_slot_aborts_after_a_few_rechecks() {
+async fn a_copied_table_without_its_sync_slot_aborts_after_the_grace() {
     let online = Online::new();
     let m = syncing(&online).await;
     let rm = ReplicatedMove::of(&m);
@@ -207,11 +210,18 @@ async fn a_copied_table_without_its_sync_slot_aborts_after_a_few_rechecks() {
         .world
         .replicator
         .sync_table(&rm, FIRST_RELID, SyncState::Finished);
+    let recheck_every = online.moves.settings().online.recheck + Duration::from_secs(1);
+    let grace = slotless_grace(online.moves.settings().online.recheck);
+    let rechecks = u32::try_from(grace.as_secs().div_ceil(recheck_every.as_secs())).unwrap();
+    assert!(
+        rechecks > SLOTLESS_RECHECKS,
+        "the floor outlasts {SLOTLESS_RECHECKS} rechecks"
+    );
 
     let mut seen = recheck(&online, &m).await;
     assert_eq!(seen.step, MoveStep::Syncing);
     assert!(Replication::of(&seen).slotless_since.is_some());
-    for _ in 1..SLOTLESS_RECHECKS {
+    for _ in 1..rechecks {
         seen = recheck(&online, &seen).await;
         assert_eq!(seen.step, MoveStep::Syncing, "{:?}", seen.error);
     }
@@ -249,4 +259,20 @@ async fn a_copied_table_that_loses_its_slot_only_briefly_goes_on() {
         assert_eq!(kept.step, MoveStep::Syncing, "{:?}", kept.error);
         assert_eq!(Replication::of(&kept).slotless_since, None);
     }
+}
+
+/// CI of task 8.4: a mover resumed right after another died rechecks at once, and the 300 ms
+/// recheck of the integration tests made `recheck × 3` round to 0 s, so a gap seen twice
+/// within a second aborted the move. The grace never falls below [`SLOTLESS_MIN_GRACE`].
+#[test]
+fn the_slotless_grace_has_a_floor_however_short_the_recheck() {
+    assert_eq!(
+        slotless_grace(Duration::from_millis(300)),
+        SLOTLESS_MIN_GRACE
+    );
+    assert_eq!(slotless_grace(Duration::ZERO), SLOTLESS_MIN_GRACE);
+    assert_eq!(
+        slotless_grace(Duration::from_secs(20)),
+        Duration::from_secs(20) * SLOTLESS_RECHECKS
+    );
 }

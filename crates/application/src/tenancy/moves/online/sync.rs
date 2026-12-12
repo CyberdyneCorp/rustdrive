@@ -2,6 +2,8 @@
 //! start checks again, the move recorded on both shards with the publication checked against
 //! the manifest and the subscription created, and every table copied to `ready`.
 
+use std::time::Duration;
+
 use super::{Replication, unhealthy, unreachable};
 use crate::ports::tenant_moves::{MoveMode, MoveStep, StepChange, TenantMove};
 use crate::ports::tenant_replicator::{ReplicatedMove, ReplicationProgress};
@@ -142,6 +144,17 @@ pub(super) const MAX_SYNC_RESTARTS: u32 = 5;
 /// Rechecks a copied table may lack its table-sync slot before the move aborts ([`slotless`]).
 pub(super) const SLOTLESS_RECHECKS: u32 = 3;
 
+/// The least time a copied table may lack its table-sync slot before the move aborts, however
+/// short the recheck: a mover resumed right after another died rechecks at once, so a brief
+/// gap seen twice in a row must not abort the move. A table really stuck stays so until
+/// `max_sync_hours`, so waiting this long costs nothing.
+pub(super) const SLOTLESS_MIN_GRACE: Duration = Duration::from_secs(30);
+
+/// How long a copied table may lack its table-sync slot before the move aborts.
+pub(super) fn slotless_grace(recheck: Duration) -> Duration {
+    (recheck * SLOTLESS_RECHECKS).max(SLOTLESS_MIN_GRACE)
+}
+
 /// A worker error stopped the sync: `disable_on_error` disabled the subscription before every
 /// table was `ready`, without an apply error (which aborts). Nothing else disables it while
 /// the move syncs.
@@ -190,8 +203,8 @@ async fn restart_sync(
 /// subscriber crash after a worker dropped its slot and before the worker's `syncdone`
 /// committed locally leaves it. A worker that finishes normally shows it for the few
 /// milliseconds between the two, so the move records since when it lasts
-/// ([`Replication::slotless_since`]) and aborts once it lasted [`SLOTLESS_RECHECKS`]
-/// rechecks. `None` lets `syncing` go on.
+/// ([`Replication::slotless_since`]) and aborts once it lasted [`slotless_grace`]: at least
+/// [`SLOTLESS_RECHECKS`] rechecks and [`SLOTLESS_MIN_GRACE`]. `None` lets `syncing` go on.
 fn slotless(ctx: &Ctx<'_>, m: &TenantMove, progress: &ReplicationProgress) -> Option<Outcome> {
     let tables = if progress.enabled {
         progress.copied_without_slot()
@@ -206,8 +219,7 @@ fn slotless(ctx: &Ctx<'_>, m: &TenantMove, progress: &ReplicationProgress) -> Op
         (false, None) => Some(now),
         (false, Some(since)) => {
             let lasted = u64::try_from(now.saturating_sub(since)).unwrap_or(0);
-            let grace = (ctx.settings.online.recheck * SLOTLESS_RECHECKS).as_secs();
-            if lasted < grace {
+            if lasted < slotless_grace(ctx.settings.online.recheck).as_secs() {
                 return None;
             }
             return Some(Outcome::abort(format!(

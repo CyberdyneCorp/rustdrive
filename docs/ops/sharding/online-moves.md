@@ -220,7 +220,7 @@ walsender still holds its slot (a destination lost without a TCP reset, until
 PostgreSQL updates after the disable; the count when every table is `ready`
 (`tenant_moves.replication.excused_sync_errors`) does not fail later steps, and errors beyond it
 do. `progress` reports each table's table-sync slot (absent, idle or held): a copied table
-(`finishedcopy`) whose slot stays gone for 3 rechecks can never resume, and the move aborts
+(`finishedcopy`) whose slot stays gone for 3 rechecks and at least 30 s can never resume, and the move aborts
 naming it (a destination crash between the worker's slot drop and its local commit leaves
 this).
 
