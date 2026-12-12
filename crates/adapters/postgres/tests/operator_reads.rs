@@ -410,7 +410,7 @@ async fn seeded_tenant_content_never_appears_in_an_operator_answer() {
     assert!(answers[2].contains("site_slug: 1"), "the key is counted");
     // The marked rows are still read: the answers above are not empty.
     let usage = operator::usage(s, &op(), 20).await.unwrap();
-    assert!(usage.shards_failed.is_empty());
+    assert_eq!(usage.shards_failed.len(), 0, "{:?}", usage.shards_failed);
     assert_eq!(usage.top.len(), 2);
     assert!(usage.top.iter().all(|t| t.bytes > 0));
     let jobs = operator::jobs(s, &op()).await.unwrap();

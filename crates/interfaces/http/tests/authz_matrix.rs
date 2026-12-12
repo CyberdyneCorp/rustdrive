@@ -1822,7 +1822,7 @@ fn grants(role: Role) -> rustdrive_application::ports::auth::Grants {
     let permissions = match role {
         Role::Admin => Permission::ALL.into_iter().collect(),
         Role::Member => BTreeSet::from([Permission::CreateSharedDrive]),
-        _ => BTreeSet::new(),
+        Role::Guest => BTreeSet::new(),
     };
     rustdrive_application::ports::auth::Grants {
         roles: BTreeSet::from([role]),

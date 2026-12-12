@@ -49,6 +49,6 @@ mod tests {
             "subject": "op", "tenantId": Uuid::nil(), "roles": [], "permissions": [], "scopes": []
         }))
         .unwrap();
-        assert!(older.install_permissions.is_empty());
+        assert_eq!(older.install_permissions, Vec::<String>::new());
     }
 }
