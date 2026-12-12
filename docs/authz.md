@@ -34,6 +34,26 @@ Every query of the `AuthzPort` and of every repository is scoped to the caller's
 
 A token's `org_permissions` can grant any of them on top of the table. A caller without the permission gets **403** `forbidden` and an `authz.denied` event (below).
 
+## Install permissions
+
+Install permissions cover the whole installation, not one tenant (tui-console K11). No product role implies one, so the `admin` role above never grants it.
+
+| Permission | Allows | Counted in |
+| --- | --- | --- |
+| `drive.operator.read` | Read the operator API `/v1/operator/*` ([ops/operator-api.md](ops/operator-api.md)); also needs the `rustdrive:admin` scope | The operator organization (`operator.org_id`) only |
+
+A token carries it in `org_permissions` for the operator organization, whatever tenant the request selects. The same permission granted in any other organization is ignored. With `operator.enabled` off, nobody holds it.
+
+| Caller | Operator API answer |
+| --- | --- |
+| No token | **401** |
+| Token without `rustdrive:admin` | **403** `insufficient_scope` |
+| Tenant admin, member or guest; a tenant admin who granted `drive.operator.read` in their own organization; an admin of the operator organization without the permission | **403** `forbidden`, with an `authz.denied` event (`target_kind` `install_permission`) |
+| Holder of `drive.operator.read` in the operator organization, with `rustdrive:admin` | **200** (an unknown tenant or move is **404**) |
+| A caller whose permission cannot be decided (no role claims in the token, catalog unreachable) | **503** with `Retry-After`; never 200 or 403 |
+
+The operator table of `crates/interfaces/http/tests/authz_matrix.rs` checks every operator operation against these rows.
+
 ## Phase 1 access rule (interim)
 
 Access levels are ordered: `read < comment < write < manage` (`comment` comes with phase-2 sharing; the interim rule never grants it). The interim `AuthzPort` (`crates/adapters/postgres/src/authz.rs`) derives them from drive ownership and membership only:

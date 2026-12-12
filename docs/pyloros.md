@@ -28,10 +28,11 @@ On top of the phase-1 objects, it ensures:
 
 | Object | Value |
 | --- | --- |
-| Permission catalog of `rustdrive-service` | exactly `drive.create_shared`, `drive.admin.audit`, `drive.admin.keys`, `drive.admin.jobs`, `drive.admin.groups`, `drive.admin.metadata_schemas` (`PRODUCT_PERMISSIONS` in `setup.py`) |
-| Role `admin` | every product permission (all six) |
+| Permission catalog of `rustdrive-service` | exactly `drive.create_shared`, `drive.admin.audit`, `drive.admin.keys`, `drive.admin.jobs`, `drive.admin.groups`, `drive.admin.metadata_schemas` (`PRODUCT_PERMISSIONS` in `setup.py`) and the install permission `drive.operator.read` (`INSTALL_PERMISSIONS`) |
+| Role `admin` | every product permission (all six), never an install permission |
 | Role `member` | `drive.create_shared` |
 | Role `guest` | none |
+| Role `operator` | `drive.operator.read` ([below](#the-operator-permission)) |
 | ReBAC model of `rustdrive-service` | `deploy/pyloros/rebac-model.json` |
 
 The catalog follows the table: setup deletes a key the table no longer lists (Pyloros drops it from every role), and deletes and recreates a key whose description changed, because Pyloros cannot update one. The role grants are set right after, so a recreated key is granted again in the same run.
@@ -109,7 +110,28 @@ The live scripts read `deploy/.env.local` and need `cyberauth`, like `seed-dev.s
 - `test_mcp_resource.py` (phase 4b task 2.7); see [The MCP resource](#the-mcp-resource). `test_offline.py` checks its assertions: a token without the organization in `org` or `orgs`, or with the role in another organization, fails them, and so does an authorize refusal other than the missing PKCE challenge.
 - `rebac_contract.py` (tasks 2.3, 2.4) runs the ReBAC adapter contract suite against the Pyloros in the env file; see [The ReBAC adapter](#the-rebac-adapter).
 - `authz_matrix.py` (tasks 3.1, 3.7, phase-3 6.6) creates six users (the matrix's node roles), runs the authorization matrix (`cargo test -p rustdrive-http --test authz_matrix`), the listing budget (`cargo test -p rustdrive --test listing_perf`) and the search budget on 10,000 nodes (`cargo test -p rustdrive --test search_perf`; both perf tests also need `RUSTDRIVE_TEST_DATABASE_URL`) against the `rustdrive-service` client with `RUSTDRIVE_TEST_PYLOROS_{URL,CLIENT_ID,CLIENT_SECRET}`, `RUSTDRIVE_TEST_MATRIX_USERS` and `RUSTDRIVE_REQUIRE_PYLOROS=1`, and deletes the users (`--keep` leaves them). Every test deletes the relationships it wrote. See [authz.md](authz.md#authorization-matrix).
-- `test_setup.py` (tasks 1.2 and 1.3) starts its own compose project. Besides the phase-1 checks, it asserts the permission catalog and each role's permissions, that setup deletes an unknown catalog key and recreates one whose description changed (granting it again), each seeded user's `org_permissions`, that `--check` passes after setup, fails after the installed model was replaced by hand and passes again after `setup.sh` reinstalled it, and fails for an edited model file that was not installed.
+- `test_setup.py` (tasks 1.2 and 1.3) starts its own compose project. Besides the phase-1 checks, it asserts the permission catalog and each role's permissions, that setup deletes an unknown catalog key and recreates one whose description changed (granting it again), each seeded user's `org_permissions`, the `operator` role's grant of `drive.operator.read`, that `--check` passes after setup, fails after the installed model was replaced by hand and passes again after `setup.sh` reinstalled it, and fails for an edited model file that was not installed.
+
+## The operator permission
+
+The operator API (`/v1/operator/*`, [ops/operator-api.md](ops/operator-api.md)) needs the install permission `drive.operator.read` in the operator organization, plus the `rustdrive:admin` scope. Setup defines the permission on `rustdrive-service` and a role `operator` that grants only it. Rustdrive counts the permission only in `operator.org_id`, so granting the `operator` role in a tenant's organization gives nothing. To make someone an operator:
+
+1. Pick or create the operator organization in Pyloros: the installation owner's staff, not a customer. Set `operator.enabled = true` and `operator.org_id` to its ID on the api role.
+2. Add the person to that organization and grant them the `operator` role of `rustdrive-service` there (`cyberauth orgs members ...` and the role assignment, as for the `admin` role of a tenant).
+3. They sign in asking for `rustdrive:admin` (`rustdrive login --admin`, which the console TUI change adds). Their token then carries `org_permissions: {"<operator org>": ["drive.operator.read"]}`.
+
+Removing the role, or the person from the organization, ends their access when their current token expires.
+
+### Who can get `rustdrive:admin`
+
+The scope alone grants nothing: every `/v1/admin/*` route also needs a product permission, and every operator route needs `drive.operator.read`. But Pyloros issues a client any scope in its `allowed_scopes` that the user asks for, without checking the user's roles. Setup gives `rustdrive-web` and `rustdrive-cli` all four product scopes, so any user of those clients can obtain a token with `rustdrive:admin`. `rustdrive-cli` is not trusted, so Pyloros shows the scope on its consent screen first; `rustdrive-web` is trusted and shows none. This was read from `setup.py` and the client settings, not tested against Pyloros' consent rules.
+
+To keep the scope away from ordinary users:
+
+- remove `rustdrive:admin` from the user clients: `cyberauth clients update <rustdrive-cli id> --scope openid,profile,email,roles,offline_access,rustdrive:read,rustdrive:write,rustdrive:share` (and the same for `rustdrive-web`). `setup.sh` puts it back on its next run, so change `desired_clients` in `setup.py` too;
+- and register a separate public device-flow client for administrators that allows `rustdrive:admin`, published only to them. `rustdrive login --client-id <that client>` signs in through it.
+
+A token without the scope gets 403 `insufficient_scope` on every admin and operator route, so this narrows who can try; the permissions still decide who succeeds.
 
 ## The MCP resource
 
