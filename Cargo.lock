@@ -5352,6 +5352,7 @@ dependencies = [
  "reqwest",
  "rustdrive-application",
  "rustdrive-client",
+ "rustdrive-domain",
  "rustdrive-http",
  "serde",
  "serde_json",

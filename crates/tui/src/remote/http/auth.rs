@@ -5,7 +5,6 @@ use std::sync::Mutex;
 use std::time::Duration;
 
 use rustdrive_client::auth::{AuthError, LoginOptions, PendingLogin, TokenSource, start_login};
-use serde::Deserialize;
 use tokio::sync::watch;
 
 use super::{HttpConfig, HttpRemote, lock};
@@ -136,51 +135,10 @@ fn superseded() -> RemoteError {
     }
 }
 
-/// The fields of `GET /v1/me` the TUI reads. `installPermissions` is optional: a server without
-/// the operator API (or older than it) does not send it, and then nothing is granted.
-#[derive(Debug, Deserialize)]
-#[serde(rename_all = "camelCase")]
-struct MeAnswer {
-    subject: String,
-    #[serde(default)]
-    roles: Vec<String>,
-    #[serde(default)]
-    permissions: Vec<String>,
-    #[serde(default)]
-    scopes: Vec<String>,
-    #[serde(default)]
-    install_permissions: Vec<String>,
-}
-
-/// `GET /v1/me`: who the caller is, and their roles, permissions, scopes and installation
-/// permissions (K8). Read as JSON here rather than through `Client::get_me`, so the optional
-/// `installPermissions` is kept whether or not the API types know it yet.
-pub(super) async fn me(
-    http: &reqwest::Client,
-    server: &str,
-    token: &str,
-    org: Option<&str>,
-) -> RemoteResult<Caller> {
-    let url = format!("{}/v1/me", server.trim_end_matches('/'));
-    let mut request = http.get(url).bearer_auth(token);
-    if let Some(org) = org {
-        request = request.header("x-rustdrive-tenant", org);
-    }
-    let response = request
-        .send()
-        .await
-        .map_err(rustdrive_client::Error::from)?;
-    if !response.status().is_success() {
-        return Err(error_answer(response).await);
-    }
-    let status = response.status().as_u16();
-    let body = response
-        .bytes()
-        .await
-        .map_err(rustdrive_client::Error::from)?;
-    let me: MeAnswer = serde_json::from_slice(&body).map_err(|e| RemoteError::Protocol {
-        message: format!("GET /v1/me (HTTP {status}): {e}"),
-    })?;
+/// `GET /v1/me` through `client`: who the caller is, and their roles, permissions, scopes and
+/// installation permissions (K8). A server without `installPermissions` grants none.
+pub(super) async fn me(client: &rustdrive_client::Client) -> RemoteResult<Caller> {
+    let me = client.get_me().await?;
     let set = |items: Vec<String>| items.into_iter().collect();
     Ok(Caller {
         subject: me.subject,
@@ -189,30 +147,6 @@ pub(super) async fn me(
         scopes: set(me.scopes),
         install: set(me.install_permissions),
     })
-}
-
-/// An error answer of `GET /v1/me`, classified as the client classifies any other: a
-/// problem+json body by its code (with `Retry-After`), anything else by its status.
-async fn error_answer(response: reqwest::Response) -> RemoteError {
-    let status = response.status().as_u16();
-    let retry_after = response
-        .headers()
-        .get(reqwest::header::RETRY_AFTER)
-        .and_then(|v| v.to_str().ok())
-        .and_then(|v| v.trim().parse().ok())
-        .map(Duration::from_secs);
-    let body = response.bytes().await.unwrap_or_default();
-    let error = match serde_json::from_slice::<rustdrive_client::types::Problem>(&body) {
-        Ok(problem) => rustdrive_client::Error::Api(Box::new(rustdrive_client::ApiError {
-            problem,
-            retry_after,
-        })),
-        Err(_) => rustdrive_client::Error::UnexpectedStatus {
-            status,
-            body: String::from_utf8_lossy(&body).chars().take(200).collect(),
-        },
-    };
-    error.into()
 }
 
 #[cfg(test)]
@@ -422,9 +356,8 @@ mod tests {
             200,
         )
         .await;
-        let caller = me(&reqwest::Client::new(), &base, "t", Some("org"))
-            .await
-            .unwrap();
+        let client = rustdrive_client::Client::new(&base).unwrap().with_token("t");
+        let caller = me(&client.with_tenant("org".to_owned())).await.unwrap();
         assert_eq!(caller.subject, "op");
         assert!(caller.roles.contains("admin"));
         assert!(caller.permissions.contains("drive.admin.jobs"));
@@ -435,14 +368,11 @@ mod tests {
     #[tokio::test]
     async fn a_server_without_install_permissions_grants_none() {
         let (_, base) = crate::remote::http::test_server::serve().await;
-        let caller = me(
-            &reqwest::Client::new(),
+        let client = crate::remote::http::test_server::client(
             &base,
             crate::remote::http::test_server::ADMIN,
-            None,
-        )
-        .await
-        .unwrap();
+        );
+        let caller = me(&client).await.unwrap();
         assert!(caller.roles.contains("admin"), "{caller:?}");
         assert!(caller.install.is_empty());
     }
@@ -454,9 +384,8 @@ mod tests {
             "code": "role_claims_missing",
         });
         let base = serve_me(problem, 503).await;
-        let error = me(&reqwest::Client::new(), &base, "t", None)
-            .await
-            .unwrap_err();
+        let client = rustdrive_client::Client::new(&base).unwrap().with_token("t");
+        let error = me(&client).await.unwrap_err();
         assert_eq!(
             error,
             RemoteError::Unavailable {

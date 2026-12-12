@@ -248,7 +248,7 @@ The Operator section is for the install's operators: it is offered only when `GE
 
 A screen polls only while it is shown, one request at a time; `Ctrl+r` refreshes it now. A shard that did not answer is named on every screen that leaves it out: its sizes show as unavailable (never as zero) and totals say `excl. <shard>`. A failed refresh keeps the last answer on screen marked `STALE`, with the error; a `429` or `503` waits for `Retry-After` or backs off. A `403` stops polling and re-reads the caller's grants. The backoff, `Retry-After` and a `403` stop also hold the filter and paging keys: a filter changed meanwhile, or while a refresh is in flight, is sent once the screen may ask again. A `404` from an operator list means the server's operator API is off: the section hides with a notice and stays hidden until the session ends, also when `GET /v1/me` is read again.
 
-`rustdrive tui --demo` serves a demo install of three shards (one unready and not answering reports), forty tenants and an online, an aborted and a finished move. The REST client for the operator API is pending: against a real server every operator call is a `503` until it is wired.
+`rustdrive tui --demo` serves a demo install of three shards (one unready and not answering reports), forty tenants and an online, an aborted and a finished move. Against a server, the screens read `rustdrive_client`'s operator calls; their HTTP tests run against the in-process router with the operator API on (an install with a failing shard and an online move) and off (every call is `404`).
 
 ## Testing
 

@@ -206,14 +206,7 @@ impl DriveRemote for HttpRemote {
     }
 
     async fn me(&self) -> RemoteResult<Caller> {
-        let (_, token) = self.session_client().await?;
-        auth::me(
-            &self.http,
-            &self.config.server,
-            &token,
-            self.config.org.as_deref(),
-        )
-        .await
+        auth::me(&self.client().await?).await
     }
 
     // Transfers (`transfers.rs`).
@@ -386,11 +379,17 @@ pub(crate) mod test_server {
     /// An [`HttpRemote`] signed in with `token` to a fresh [`serve`]d world; the directory
     /// holds its local state and must outlive it.
     pub async fn serve_as(token: &str) -> (super::HttpRemote, tempfile::TempDir) {
+        let (_world, base) = serve().await;
+        signed_in(base, token)
+    }
+
+    /// An [`HttpRemote`] signed in with `token` to the server at `base`; the directory holds
+    /// its local state and must outlive it.
+    pub fn signed_in(base: String, token: &str) -> (super::HttpRemote, tempfile::TempDir) {
         use rustdrive_client::auth::{FileTokenStore, Session, TokenSet, TokenStore};
         use rustdrive_client::resume::ResumeCache;
 
         use super::{HttpConfig, HttpRemote, QUEUE_FILE};
-        let (_world, base) = serve().await;
         let dir = tempfile::tempdir().unwrap();
         let store = FileTokenStore::new(dir.path().join("tokens.json"));
         store
