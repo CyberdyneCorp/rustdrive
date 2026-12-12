@@ -15,10 +15,11 @@ Every example on this page runs in CI: `crates/cli/tests/e2e_docs.rs` runs the c
 | `--server URL` | `RUSTDRIVE_SERVER` | The server. `login` remembers it, so later commands need it only to switch servers |
 | `--org ORG` | `RUSTDRIVE_ORG` | The organization to act in when your token names several (sent as `X-Rustdrive-Tenant`) |
 | `--json` | | Print results as JSON for scripts: one pretty-printed JSON document on stdout (`changes --follow`: one compact document per line) |
+| `--color WHEN` | `NO_COLOR` (and `TERM=dumb`) | `auto` (default), `always` or `never`: whether human output is styled with tables, panels and colors ([Colors and styling](#colors-and-styling)) |
 
 **Plain HTTP.** The server must be HTTPS, or HTTP on a loopback address. `RUSTDRIVE_INSECURE_HTTP_HOSTS` (comma-separated `host` or `host:port`) also allows plain HTTP to the hosts it lists, for test clients inside a cluster without TLS; the token travels to them in the clear, so never set it against a real deployment ([authentication.md](authentication.md)).
 
-**Output.** Results go to stdout, progress and prompts to stderr. Errors go to stderr as `rustdrive: <message>`, and the process exits with a code of the [exit-code table](#exit-codes). With `--json` an error is one problem+json document (RFC 9457) on stderr with the exit code as the extension member `exitCode`: when the server refused the request, its problem as it sent it (`type`, `title`, `status`, the stable `code` and `detail`, as in [api/conventions.md](api/conventions.md)); when the CLI itself failed (not signed in, a local file, a broken audit chain), `type` `about:blank`, the exit code's `title` from the table and the message as `detail`. The `--json` shapes below are the contract scripts can rely on; the plain text is for people and may change.
+**Output.** Results go to stdout, progress and prompts to stderr. Errors go to stderr as `rustdrive: <message>` (on a styled terminal as `error: <message>`, the prefix in red), and the process exits with a code of the [exit-code table](#exit-codes). With `--json` an error is one problem+json document (RFC 9457) on stderr with the exit code as the extension member `exitCode`: when the server refused the request, its problem as it sent it (`type`, `title`, `status`, the stable `code` and `detail`, as in [api/conventions.md](api/conventions.md)); when the CLI itself failed (not signed in, a local file, a broken audit chain), `type` `about:blank`, the exit code's `title` from the table and the message as `detail`. The `--json` shapes below are the contract scripts can rely on; the plain text is for people and may change.
 
 **Placeholders.** The examples use `https://drive.example.com` for the server, `<subject>` for another user's identity-provider subject, and `<permission-id>`, `<link-id>`, `<request-id>` and `<cursor>` for values an earlier command printed. They start from a local folder holding `report.pdf`, `notes.txt`, `contract.json`, `password.txt` and `site/` (with `index.html` and `about.html`), and a personal drive with an empty folder `inbox`.
 
@@ -500,6 +501,25 @@ $ rustdrive audit verify  # exit 4
 rustdrive: Forbidden: this operation needs the `rustdrive:admin` scope
 ```
 
+## Colors and styling
+
+On a terminal the CLI draws its human output with Termite, the toolkit of `rustdrive tui`: listings and the share, link and file-request lists are tables with a bold header row; `whoami` and a new link or file request are panels; status words are colored (green for `granted`, `verified`, `active`, `open`; yellow for `expiring` (within a week), `trashed`, a dry run; red for `revoked`, `expired`, `closed`, `deleted`, `FAILED` and errors). Folders are bold blue, IDs and times dim, sizes human-readable and right-aligned (`ls -l`), and `meta get` prints its JSON in color. Uploads with `cp` and `sync` show Termite's progress bar on stderr, redrawn at most ten times a second and cleared when the transfer ends. For example, `rustdrive ls -l drive:/docs` on a terminal shows (without its colors):
+
+```text
+TYPE     SIZE  MODIFIED              ID                                    NAME
+dir         -  2026-12-05T10:00:00Z  6b0d9f0e-3c1a-4f7e-9a51-0c3b8e2f4d11  drafts/
+file  1.2 KiB  2026-12-05T10:02:13Z  0f6e2a4c-9b7d-4e18-8c3a-5d1f7b9e2a60  notes.txt
+```
+
+Styling is on for a stream only when all of these hold; otherwise the CLI prints the plain text shown in the examples above, byte for byte, which is what scripts should read:
+
+- the stream is a terminal: stdout for results, stderr for errors and the progress bar;
+- `--json` is off (JSON is never styled);
+- `NO_COLOR` is unset or empty ([no-color.org](https://no-color.org));
+- `TERM` is not `dumb`.
+
+`--color always` styles human output even into a pipe or a file (`rustdrive --color always ls | less -R`), and `--color never` turns styling off on a terminal; both override `NO_COLOR` and `TERM`. The progress bar is drawn only on a terminal, whatever `--color` says.
+
 ## Exit codes
 
 Every command maps its outcome through one table (`crates/cli/src/exit.rs`). The meaning starts with the `title` a `--json` error of the CLI's own carries:
@@ -523,7 +543,7 @@ Every command maps its outcome through one table (`crates/cli/src/exit.rs`). The
 | Upload resume cache | `~/.cache/rustdrive/uploads.json` |
 | Change-feed cursors | `~/.local/state/rustdrive/cursor-<organization>[-<drive>]` |
 
-The CLI and `rustdrive-client`, the library under it, never depend on Termite (the TUI's toolkit); the `termite-free` job of `cli.yml` checks it ([ci.md](ci.md#cliyml-every-pull-request-and-push-to-main)).
+The CLI renders its styled output with Termite (decision D10, reversed in visual-refresh). `rustdrive-client`, the library under it, and the server crates never depend on Termite; the `termite-free` job of `cli.yml` checks it ([ci.md](ci.md#cliyml-every-pull-request-and-push-to-main)).
 
 ## Testing the examples
 
