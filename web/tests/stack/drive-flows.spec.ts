@@ -1,5 +1,5 @@
 import { expect, test, type Page } from '@playwright/test';
-import { contents, createFolder, downloaded, openDriveRoot, openFolder, row } from './drive.ts';
+import { contents, createFolder, downloaded, openDriveRoot, openFolder, row, rowAction } from './drive.ts';
 import { devUser } from './env.ts';
 import { accessToken, fileId, signIn, uploadVersion } from './session.ts';
 
@@ -45,7 +45,7 @@ test('a member works through the drive in the browser', async ({ page }) => {
 	});
 
 	await test.step('rename the file', async () => {
-		await row(page, FILE).getByRole('button', { name: 'Rename' }).click();
+		await rowAction(page, FILE, 'Rename');
 		await page.getByLabel('New name').fill(RENAMED);
 		await page.getByRole('button', { name: 'Save' }).click();
 		await expect(row(page, RENAMED)).toBeVisible();
@@ -87,7 +87,7 @@ test('a member works through the drive in the browser', async ({ page }) => {
 		await page.reload();
 		expect(await downloaded(page, row(page, RENAMED).getByRole('button', { name: 'Download' }))).toBe(SECOND);
 
-		await row(page, RENAMED).getByRole('button', { name: 'Versions' }).click();
+		await rowAction(page, RENAMED, 'Versions');
 		const versions = page.getByRole('complementary', { name: 'Version history' }).getByTestId('version');
 		await expect(versions).toHaveCount(2);
 		await versions.filter({ hasText: '#1' }).getByRole('button', { name: 'Restore' }).click();

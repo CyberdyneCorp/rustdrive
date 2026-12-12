@@ -44,9 +44,9 @@
 
 <style>
 	.created {
-		border: 1px solid #1a73e8;
-		background: #e8f0fe;
-		border-radius: 4px;
+		border: 1px solid var(--color-accent);
+		background: var(--color-accent-soft);
+		border-radius: var(--radius-md);
 		padding: 0.5rem 0.75rem;
 		margin: 0.75rem 0;
 	}
@@ -72,6 +72,6 @@
 		font-family: monospace;
 	}
 	.hint {
-		color: #555;
+		color: var(--color-text-muted);
 	}
 </style>

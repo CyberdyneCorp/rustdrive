@@ -50,19 +50,33 @@
 <style>
 	.file-labels {
 		display: flex;
-		flex-wrap: wrap;
-		gap: 0.5rem;
-		align-items: center;
+		flex-direction: column;
+		gap: var(--space-3);
 	}
 	.add {
 		display: flex;
 		flex-wrap: wrap;
-		gap: 0.5rem;
-		align-items: center;
+		gap: var(--space-2);
+		align-items: flex-end;
+	}
+	.add label {
+		display: flex;
+		flex-direction: column;
+		gap: var(--space-1);
+		font-size: var(--text-sm);
+		font-weight: 550;
+	}
+	.add input[type='color'] {
+		width: 3rem;
+		height: var(--control-height);
+		padding: 2px;
+		background: var(--color-surface);
+		border: 1px solid var(--color-border-strong);
+		border-radius: var(--radius-md);
 	}
 	.none,
 	.hint {
-		color: #666;
+		color: var(--color-text-muted);
 		margin: 0;
 	}
 </style>

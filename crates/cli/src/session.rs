@@ -19,6 +19,7 @@ use serde::{Deserialize, Serialize};
 use crate::args::ClientGlobals;
 use crate::exit::{Exit, Failure};
 use crate::output::Output;
+use crate::pretty::Terminal;
 
 /// The remembered server, beside the token file.
 const SETTINGS_FILE: &str = "cli.json";
@@ -37,6 +38,9 @@ pub struct Environment {
     /// (`$XDG_STATE_HOME/rustdrive`).
     pub state: Option<PathBuf>,
     pub http: reqwest::Client,
+    /// Which streams are terminals and what `NO_COLOR` and `TERM` say: whether `--color auto`
+    /// styles the output (visual-refresh V4).
+    pub terminal: Terminal,
 }
 
 impl Environment {
@@ -50,10 +54,12 @@ impl Environment {
             resume: ResumeCache::default_location(),
             state: None,
             http: reqwest::Client::new(),
+            terminal: Terminal::detect(),
         }
     }
 
-    /// Everything under `dir`, with tokens in a 0600 file: for tests.
+    /// Everything under `dir`, with tokens in a 0600 file and no terminal (so output is plain
+    /// unless `--color always`): for tests.
     pub fn in_dir(dir: &Path) -> Self {
         Self {
             store: Some(Arc::new(rustdrive_client::auth::FileTokenStore::new(
@@ -63,6 +69,7 @@ impl Environment {
             resume: Some(ResumeCache::new(dir.join("uploads.json"))),
             state: Some(dir.join("state")),
             http: reqwest::Client::new(),
+            terminal: Terminal::default(),
         }
     }
 
@@ -287,7 +294,7 @@ mod tests {
         let ctx = Context {
             globals: &globals,
             env: &env,
-            output: Output { json: false },
+            output: Output::default(),
         };
         let failure = ctx.server().unwrap_err();
         assert_eq!(failure.exit, Exit::Unauthenticated);

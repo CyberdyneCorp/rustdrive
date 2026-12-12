@@ -32,11 +32,12 @@
 
 <style>
 	.failures {
-		border: 1px solid #b26a00;
-		background: #fff8e1;
-		border-radius: 4px;
-		padding: 0.5rem 1rem;
-		margin: 0.5rem 0;
+		border: 1px solid color-mix(in srgb, var(--color-warning) 40%, transparent);
+		border-left: 3px solid var(--color-warning);
+		background: var(--color-warning-soft);
+		border-radius: var(--radius-md);
+		padding: var(--space-3) var(--space-4);
+		margin: 0 0 var(--space-3);
 	}
 	ul {
 		margin: 0 0 0.5rem;

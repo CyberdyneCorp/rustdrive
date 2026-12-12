@@ -36,11 +36,11 @@
 
 <style>
 	.public-failure {
-		border: 1px solid #c62828;
-		border-radius: 4px;
+		border: 1px solid var(--color-danger);
+		border-radius: var(--radius-md);
 		padding: 0.75rem 1rem;
 		margin: 1rem 0;
-		background: #fff5f5;
+		background: var(--color-danger-soft);
 	}
 	.failure-title {
 		margin: 0 0 0.5rem;

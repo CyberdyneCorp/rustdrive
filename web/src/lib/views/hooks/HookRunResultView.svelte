@@ -61,7 +61,7 @@
 		overflow-wrap: anywhere;
 	}
 	pre {
-		background: #f6f6f6;
+		background: var(--color-surface-muted);
 		padding: 0.5rem;
 		overflow-x: auto;
 		margin: 0;

@@ -39,7 +39,7 @@
 		flex-direction: column;
 	}
 	.form-error {
-		color: #c62828;
+		color: var(--color-danger);
 		margin: 0;
 		flex-basis: 100%;
 	}

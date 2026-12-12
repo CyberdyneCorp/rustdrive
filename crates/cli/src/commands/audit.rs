@@ -7,6 +7,7 @@ use rustdrive_client::types::admin::{VerifyAuditReport, VerifyAuditRequest};
 use crate::args::{AuditCommand, AuditVerifyArgs};
 use crate::exit::{Exit, Failure};
 use crate::output::Io;
+use crate::pretty::{self, Span};
 use crate::session::Context;
 
 pub async fn run(command: AuditCommand, ctx: Context<'_>, io: &mut Io<'_>) -> Result<(), Failure> {
@@ -29,7 +30,7 @@ async fn verify(args: AuditVerifyArgs, ctx: Context<'_>, io: &mut Io<'_>) -> Res
             anchors: None,
         })
         .await?;
-    ctx.output.print(io, &report, render)?;
+    ctx.output.show(io, &report, render, styled)?;
     match verdict(&report) {
         Some(failure) => Err(failure),
         None => Ok(()),
@@ -37,12 +38,29 @@ async fn verify(args: AuditVerifyArgs, ctx: Context<'_>, io: &mut Io<'_>) -> Res
 }
 
 fn render(report: &VerifyAuditReport) -> String {
+    format!("audit chain {}: {}", state(report), details(report))
+}
+
+/// The verdict in green or red.
+fn styled(report: &VerifyAuditReport) -> Option<String> {
+    pretty::line(vec![
+        Span::plain("audit chain "),
+        Span::status(state(report)),
+        Span::plain(": "),
+        Span::muted(details(report)),
+    ])
+}
+
+fn state(report: &VerifyAuditReport) -> &'static str {
+    if report.ok { "verified" } else { "FAILED" }
+}
+
+fn details(report: &VerifyAuditReport) -> String {
     let through = report
         .checked_through
         .map_or_else(|| "nothing".to_owned(), |seq| format!("seq {seq}"));
-    let state = if report.ok { "verified" } else { "FAILED" };
     format!(
-        "audit chain {state}: {} entries and {} checkpoints checked, through {through}",
+        "{} entries and {} checkpoints checked, through {through}",
         report.entries_checked, report.checkpoints_checked
     )
 }
@@ -97,6 +115,20 @@ mod tests {
         assert_eq!(
             failure.message,
             "audit chain verification failed at seq 1042: entry hash mismatch"
+        );
+    }
+
+    #[test]
+    fn the_verdict_is_green_or_red() {
+        let ok = styled(&report(true, None)).unwrap();
+        assert_eq!(
+            crate::pretty::visible(&ok),
+            "audit chain [1;32]verified[/]: [2]3 entries and 1 checkpoints checked, through seq 3[/]"
+        );
+        let failed = styled(&report(false, Some(2))).unwrap();
+        assert!(
+            crate::pretty::visible(&failed).contains("[1;31]FAILED[/]"),
+            "{failed:?}"
         );
     }
 }

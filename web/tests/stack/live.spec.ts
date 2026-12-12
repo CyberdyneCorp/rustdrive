@@ -1,5 +1,5 @@
 import { expect, test } from '@playwright/test';
-import { createFolder, openDriveRoot, openFolder, row, uploadText } from './drive.ts';
+import { createFolder, openDriveRoot, openFolder, row, rowAction, uploadText } from './drive.ts';
 import { API_URL, devUser, WEB_URL } from './env.ts';
 import { signIn } from './session.ts';
 
@@ -44,7 +44,7 @@ test('a second browser sees a rename live', async ({ page, browser }) => {
 		});
 
 		await test.step('a rename in the first browser shows in the second without a reload', async () => {
-			await row(page, FILE).getByRole('button', { name: 'Rename' }).click();
+			await rowAction(page, FILE, 'Rename');
 			await page.getByLabel('New name').fill(RENAMED);
 			await page.getByRole('button', { name: 'Save' }).click();
 			await expect(row(page, RENAMED)).toBeVisible();

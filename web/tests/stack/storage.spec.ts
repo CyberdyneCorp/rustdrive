@@ -1,5 +1,5 @@
 import { expect, test, type Page } from '@playwright/test';
-import { createFolder, openDriveRoot, openFolder, row, uploadText } from './drive.ts';
+import { createFolder, openDriveRoot, openFolder, rowAction, uploadText } from './drive.ts';
 import { devUser } from './env.ts';
 import { grantCredits, mine, mint } from './publishing.ts';
 import { signIn } from './session.ts';
@@ -24,7 +24,7 @@ test('pin a file and see its CID, then archive it through the cost dialog', asyn
 	await createFolder(page, FOLDER);
 	await openFolder(page, FOLDER);
 	await uploadText(page, FILE, `figures ${RUN}\n`);
-	await row(page, FILE).getByRole('button', { name: `Storage of ${FILE}` }).click();
+	await rowAction(page, FILE, `Storage of ${FILE}`);
 	await expect(panel(page)).toContainText('Not pinned.');
 
 	await test.step('the pin shows its CID live', async () => {

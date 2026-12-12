@@ -5,7 +5,9 @@
 	import WebhookDeliveries from './WebhookDeliveries.svelte';
 	import WebhookDialog from './WebhookDialog.svelte';
 	import { failingText, filterText, statusText } from './webhooksText';
-
+	import Badge from '../ui/Badge.svelte';
+	import Button from '../ui/Button.svelte';
+	import EmptyState from '../ui/EmptyState.svelte';
 	/** Settings → Webhooks: subscriptions, their status, create (secret shown once), edit, disable, delete, delivery log. */
 	let { vm }: { vm: WebhooksVM } = $props();
 	let cancelButton = $state<HTMLButtonElement | null>(null);
@@ -22,27 +24,32 @@
 	}
 </script>
 
-<h1>Webhooks</h1>
-<p class="intro">Rustdrive signs and sends each matching change to your HTTPS endpoint, retrying for up to 24 hours.</p>
+<header class="page-header">
+	<div>
+		<h1>Webhooks</h1>
+		<p class="intro">Rustdrive signs and sends each matching change to your HTTPS endpoint, retrying for up to 24 hours.</p>
+	</div>
+	{#if vm.canManage}
+		<Button variant="primary" icon="plus" onclick={() => vm.openCreate()}>New webhook</Button>
+	{/if}
+</header>
 {#if !vm.dialogOpen}
 	<ErrorPanel presenter={vm.errors} />
 {/if}
-
-{#if vm.canManage}
-	<button type="button" onclick={() => vm.openCreate()}>New webhook</button>
-{/if}
-
 {#if vm.confirming}
-	<div class="confirm" role="alertdialog" aria-label="Delete webhook" tabindex="-1" onkeydown={onConfirmKeydown}>
+	<div class="confirm callout callout-danger" role="alertdialog" aria-label="Delete webhook" tabindex="-1" onkeydown={onConfirmKeydown}>
 		<p>Delete the webhook to {vm.confirming.targetUrl}? Pending deliveries are dropped.</p>
-		<button type="button" disabled={vm.errors.busy} onclick={() => void vm.confirmDelete()}>Delete</button>
+		<button type="button" class="button-danger" disabled={vm.errors.busy} onclick={() => void vm.confirmDelete()}>Delete</button>
 		<button type="button" bind:this={cancelButton} onclick={() => vm.cancelDelete()}>Cancel</button>
 	</div>
 {/if}
 
 {#if vm.loaded && vm.webhooks.length === 0}
-	<p class="empty">You have no webhooks.</p>
+	<div class="table-card">
+		<EmptyState icon="webhooks" title="You have no webhooks." hint="A webhook sends signed change events to your HTTPS endpoint." />
+	</div>
 {:else if vm.webhooks.length > 0}
+	<div class="table-card">
 	<table class="webhooks">
 		<thead>
 			<tr>
@@ -59,26 +66,27 @@
 					<td><code>{webhook.targetUrl}</code></td>
 					<td>{filterText(webhook, vm.folderNames)}</td>
 					<td>
-						{statusText(webhook)}
+						<Badge tone={webhook.status === 'active' ? 'success' : 'neutral'}>{statusText(webhook)}</Badge>
 						{#if failingText(webhook)}<br /><span class="failing">{failingText(webhook)}</span>{/if}
 					</td>
 					<td>{formatDate(webhook.createdAt)}</td>
 					<td class="actions">
-						<button type="button" aria-label={`Deliveries of ${webhook.targetUrl}`} onclick={() => void vm.showDeliveries(webhook)}>Deliveries</button>
+						<button type="button" class="button-sm" aria-label={`Deliveries of ${webhook.targetUrl}`} onclick={() => void vm.showDeliveries(webhook)}>Deliveries</button>
 						{#if vm.canManage}
-							<button type="button" aria-label={`Edit ${webhook.targetUrl}`} onclick={() => vm.openEdit(webhook)}>Edit</button>
+							<button type="button" class="button-sm" aria-label={`Edit ${webhook.targetUrl}`} onclick={() => vm.openEdit(webhook)}>Edit</button>
 							{#if webhook.status === 'active'}
-								<button type="button" aria-label={`Disable ${webhook.targetUrl}`} onclick={() => void vm.setActive(webhook, false)}>Disable</button>
+								<button type="button" class="button-sm" aria-label={`Disable ${webhook.targetUrl}`} onclick={() => void vm.setActive(webhook, false)}>Disable</button>
 							{:else}
-								<button type="button" aria-label={`Enable ${webhook.targetUrl}`} onclick={() => void vm.setActive(webhook, true)}>Enable</button>
+								<button type="button" class="button-sm" aria-label={`Enable ${webhook.targetUrl}`} onclick={() => void vm.setActive(webhook, true)}>Enable</button>
 							{/if}
-							<button type="button" aria-label={`Delete ${webhook.targetUrl}`} onclick={() => vm.askDelete(webhook)}>Delete</button>
+							<button type="button" class="button-sm button-danger" aria-label={`Delete ${webhook.targetUrl}`} onclick={() => vm.askDelete(webhook)}>Delete</button>
 						{/if}
 					</td>
 				</tr>
 			{/each}
 		</tbody>
 	</table>
+	</div>
 {/if}
 
 {#if vm.log}
@@ -90,50 +98,16 @@
 {/if}
 
 <style>
-	.intro,
-	.empty {
-		color: #555;
-	}
-	.confirm {
-		display: flex;
-		gap: 0.5rem;
-		align-items: center;
-		flex-wrap: wrap;
-		border: 1px solid #c62828;
-		border-radius: 4px;
-		padding: 0.5rem 0.75rem;
-		margin: 0.75rem 0;
-	}
-	.confirm p {
-		margin: 0;
-		flex-basis: 100%;
-	}
-	.webhooks {
-		width: 100%;
-		border-collapse: collapse;
-		margin-top: 0.75rem;
-	}
-	.webhooks th,
-	.webhooks td {
-		text-align: left;
-		padding: 0.25rem 0.5rem;
-		border-bottom: 1px solid #eee;
-		overflow-wrap: anywhere;
+	.intro {
+		color: var(--color-text-muted);
 	}
 	tr.disabled td {
-		color: #777;
+		color: var(--color-text-muted);
 	}
 	.failing {
-		color: #c62828;
+		color: var(--color-danger);
 	}
 	.actions {
 		white-space: nowrap;
-	}
-	.visually-hidden {
-		position: absolute;
-		width: 1px;
-		height: 1px;
-		overflow: hidden;
-		clip-path: inset(50%);
 	}
 </style>

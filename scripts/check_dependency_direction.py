@@ -10,8 +10,11 @@ Rules, read from `cargo metadata`:
 - Only the binary may depend on adapter (crates/adapters/*) or interface (crates/interfaces/*)
   crates; dev-dependencies (tests) are exempt. Crates are classified by directory, so new
   adapters and interfaces are covered without editing this script.
-- rustdrive-cli never depends on Termite (decision D10), directly or through rustdrive-tui.
-  Only direct dependencies are visible here; the TUI workflow's `cargo tree` job covers the rest.
+- Termite stays out of the server crates and the client (visual-refresh V5, which reversed
+  decision D10: rustdrive-cli renders its output with Termite now): rustdrive-domain,
+  rustdrive-application, rustdrive-api-types, rustdrive-crypto, rustdrive-client and every
+  adapter and interface crate depend neither on a termite* package nor on rustdrive-tui. Only
+  direct dependencies are visible here; `cli.yml` job `termite-free` checks the whole tree.
 - rustdrive-tui depends on no workspace crate but rustdrive-client: the TUI is a client of the
   REST API like the CLI (phase 4c, D-4c.1).
 - rustdrive-s3 and rustdrive-webdav depend only on rustdrive-domain and rustdrive-application:
@@ -42,6 +45,14 @@ MAY_USE_ADAPTERS = {"rustdrive"}
 SHARED_ADAPTERS = {"rustdrive-hooks-protocol"}
 # The only crate that may link wasmtime (besides the binary, through it).
 MAY_USE_WASMTIME = {"rustdrive-hooks-wasmtime"}
+# Crates that never depend on Termite, besides every adapter and interface (visual-refresh V5).
+TERMITE_FREE = {
+    "rustdrive-domain",
+    "rustdrive-application",
+    "rustdrive-api-types",
+    "rustdrive-crypto",
+    "rustdrive-client",
+}
 ALLOWED_CORE = {
     "rustdrive-domain": set(),
     "rustdrive-application": {"rustdrive-domain", "rustdrive-crypto"},
@@ -106,8 +117,9 @@ def violations(graph, kinds):
         uses_interfaces = normal & interfaces
         if uses_interfaces and crate not in MAY_USE_ADAPTERS:
             found.append(f"{crate} must not depend on interfaces {sorted(uses_interfaces)}")
-        if crate == "rustdrive-cli" and pulls_in_termite(every):
-            found.append("rustdrive-cli must not depend on Termite")
+        termite_free = crate in TERMITE_FREE or kinds.get(crate) in ("adapter", "interface")
+        if termite_free and pulls_in_termite(every):
+            found.append(f"{crate} must not depend on Termite")
         if crate not in MAY_USE_WASMTIME and any(n.startswith("wasmtime") for n in every):
             found.append(f"{crate} must not depend on wasmtime")
     return found

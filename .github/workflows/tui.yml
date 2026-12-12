@@ -149,27 +149,24 @@ jobs:
           docker logs blob
 
   termite-free:
-    # Task 1.4 (D-4c.2): Termite reaches only the tui-featured binary. The default build and the
-    # plain CLI (crates/cli, from phase 4b, checked once it exists) resolve no Termite crate,
-    # directly or transitively.
-    name: default build and CLI are Termite-free
+    # Task 1.4 (D-4c.2), narrowed by visual-refresh V5: decision D10 was reversed, so the CLI and
+    # with it every `rustdrive` build link Termite to style their output. The `tui` feature still
+    # gates the full-screen client: the default build resolves no `rustdrive-tui`. That Termite
+    # stays out of the server crates and rustdrive-client is `cli.yml` job `termite-free`.
+    name: default build leaves out the TUI
     runs-on: ubuntu-24.04
     timeout-minutes: 15
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
       - uses: ./.github/actions/setup-rust
-      - name: cargo tree shows no Termite under the default binary or the CLI
+      - name: cargo tree shows rustdrive-tui only under the tui feature
         run: |
-          packages="rustdrive"
-          if [ -f crates/cli/Cargo.toml ]; then packages="$packages rustdrive-cli"; fi
-          for package in $packages; do
-            if cargo tree --locked -p "$package" -e normal,build --prefix none | grep -q '^termite'; then
-              echo "::error::$package pulls in Termite"
-              exit 1
-            fi
-            echo "$package is Termite-free"
-          done
-          if ! cargo tree --locked -p rustdrive --features tui -e normal --prefix none | grep -q '^termite-tui '; then
-            echo "::error::the check is blind: rustdrive --features tui does not show termite-tui"
+          if cargo tree --locked -p rustdrive -e normal,build --prefix none | grep -q '^rustdrive-tui '; then
+            echo "::error::the default rustdrive build pulls in rustdrive-tui"
+            exit 1
+          fi
+          echo "the default rustdrive build has no rustdrive-tui"
+          if ! cargo tree --locked -p rustdrive --features tui -e normal --prefix none | grep -q '^rustdrive-tui '; then
+            echo "::error::the check is blind: rustdrive --features tui does not show rustdrive-tui"
             exit 1
           fi

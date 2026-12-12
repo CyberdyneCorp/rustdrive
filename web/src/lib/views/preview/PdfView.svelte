@@ -32,7 +32,7 @@
 		display: block;
 		max-width: 100%;
 		height: auto;
-		border: 1px solid #ddd;
+		border: 1px solid var(--color-border);
 	}
 	.pages {
 		display: flex;

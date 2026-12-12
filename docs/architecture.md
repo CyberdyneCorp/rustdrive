@@ -29,6 +29,7 @@ Source plan: [Rustdrive — Architecture & Delivery Plan](https://claude.ai/arti
 | 2026-12-09 | Tenant sharding (phase 8): tenant-per-shard at the application level (not Citus); a catalog maps each tenant to one PostgreSQL shard, one router point hands each request its shard's services, and each shard's own residency gate refuses tenants it does not own. Phase 8 ships the fenced tenant move; the online move is phase 9 |
 | 2026-12-09 | Online tenant move (phase 9): logical replication with a per-move publication filtered to the tenant (no `TRUNCATE`) and a native subscription on the destination, which stays `importing` behind the residency gate; the phase-8 fence, drain and cut-over are reused with the fence capped at 5 s (p99 target < 2 s); migrations are refused while a shard takes part in an online move; the fenced move stays as the fallback. Decisions L1–L22: [phase-9 streams](../openspec/changes/phase-9-online-tenant-move/streams.md) |
 | 2026-12-11 | No upload holds a database transaction across staging or copying a blob: simple uploads stage and copy their content to their own blob key before a short commit transaction (which only checks the copy with one HEAD under the object-key lock, and copies it again in the rare case a sweep deleted it), so the tenant gate is never held for seconds and an online move's fence gets it (phase 9, L16) |
+| 2026-12-12 | Decision D10 reversed by the owner (visual-refresh): the CLI renders its human output with Termite (tables, panels, colors, progress) whenever stdout is a terminal, and prints the earlier plain text otherwise; Termite stays out of the server crates and `rustdrive-client` (`cli.yml` job `termite-free`) |
 
 ## Guiding decisions
 
@@ -45,7 +46,7 @@ Each external system sits behind a port so it can be swapped or mocked.
 | D7 | IPFS through a Kubo sidecar or IPFS Cluster behind `IpfsPort` | Rust IPFS libraries lag Kubo on Bitswap, DHT and pinning |
 | D8 | Encryption on by default: every blob is encrypted before it reaches RustFS, IPFS or Arweave; plaintext leaves only on an explicit publish | Storage operators and public networks never see plaintext; enables crypto-shredding |
 | D9 | Every state change writes one event in the same transaction; change feed, webhooks, SSE, cache invalidation, hooks and the audit log all consume it | One consistent record of what happened, across nodes |
-| D10 | The TUI is built on Termite; the plain CLI uses clap only | Rich widgets, while keeping a young dependency out of the CLI |
+| D10 | The TUI is built on Termite, and the CLI renders its human output with Termite (headless frames encoded as SGR text; plain text without a terminal, with `--json`, `--color never` or `NO_COLOR`). Was: "the plain CLI uses clap only"; reversed by the owner in visual-refresh (V4, V5) | Rich widgets and one look across the TUI and the CLI. Termite stays out of the server crates and `rustdrive-client`, and the plain output stays the scripts' contract, so the young dependency cannot break a server or a script |
 | D11 | The web frontend is a SvelteKit 2 / Svelte 5 single-page app using MVVM | Same stack as the Pyloros console; view models hold the logic and are tested without a browser |
 
 ## High-level architecture
@@ -117,7 +118,7 @@ rustdrive/
       sites/           # static site serving
     bin/rustdrive/     # serve --role ..., migrate, admin (audit verify, keys rotate)
     hook-worker/       # isolated wasmtime host process
-    cli/               # clap CLI (no Termite dependency)
+    cli/               # clap CLI; human output styled with Termite (D10, reversed)
     tui/               # Termite app
     client/            # OpenAPI-generated client shared by CLI, TUI, tests
   wit/rustdrive-hooks.wit
@@ -143,7 +144,7 @@ rustdrive/
 | Auth | jsonwebtoken + JWKS cache, openidconnect for the device flow |
 | Webhook signing | Standard Webhooks (HMAC-SHA256) via hmac, sha2 |
 | OpenAPI | utoipa + utoipa-swagger-ui |
-| CLI | clap, indicatif |
+| CLI | clap, termite (package `termite-tui`, the same pinned revision as the TUI) |
 | TUI | termite (package termite-tui, pinned git revision) |
 | IPFS | cid, multihash, reqwest → Kubo RPC |
 | Hashing and chunking | sha2, blake3, fastcdc |
@@ -542,7 +543,7 @@ GET /v1/admin/audit   POST /v1/admin/audit/verify
 
 ### CLI
 
-clap, no Termite dependency: `login` (device flow), `ls`, `cp`, `mv`, `rm`, `share`, `link`, `request`, `meta`, `pin`, `arweave`, `publish`, `hooks`, `webhooks`, `changes --follow`, `sync <local> <remote>`, `audit verify`, with `--json` output for scripts.
+clap, with human output styled by Termite on a terminal (D10, reversed in visual-refresh; [cli.md](cli.md#colors-and-styling)): `login` (device flow), `ls`, `cp`, `mv`, `rm`, `share`, `link`, `request`, `meta`, `pin`, `arweave`, `publish`, `hooks`, `webhooks`, `changes --follow`, `sync <local> <remote>`, `audit verify`, with `--json` output for scripts.
 
 ### TUI on Termite
 
@@ -601,7 +602,7 @@ Every mitigation is a commitment tied to a phase.
 
 | Risk | Committed mitigation | Phase |
 | --- | --- | --- |
-| Termite: young project, not on crates.io | Git dependency pinned to a tag and commit; license (`MIT OR Apache-2.0`) recorded and re-checked on upgrades; views as pure functions of state; CLI independent of Termite | 4 |
+| Termite: young project, not on crates.io | Git dependency pinned to a tag and commit; license (`MIT OR Apache-2.0`) recorded and re-checked on upgrades; views as pure functions of state; kept out of the server crates and `rustdrive-client` (`termite-free` CI job). The CLI uses it only for styled output and falls back to its plain text, the tested contract, whenever styling is off or a frame cannot be laid out (was: "CLI independent of Termite", until visual-refresh) | 4 |
 | RustFS maturity | Only its S3 API, behind BlobStore; conformance suite in CI against RustFS and MinIO; pinned image versions | 0–1 |
 | Pyloros still under development | Only documented OAuth and ReBAC endpoints (`openapi/rebac.yaml`); contract tests against a pinned Pyloros image in CI | 2 |
 | ReBAC call volume and latency on listings | `check/bulk` per page, short-TTL decision cache, local `share_index`, co-located with Pyloros; perf budget test in CI | 2 |

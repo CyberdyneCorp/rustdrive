@@ -24,15 +24,22 @@
 		onSort={(orderBy) => void vm.sortBy(orderBy)}
 		{actions}
 		emptyText={vm.nextPageToken ? 'No matches on this page yet.' : 'No files match.'}
+		emptyHint={vm.nextPageToken ? 'Load more to look further.' : 'Try other words, or a label: or name ~ query.'}
+		emptyIcon="search"
 	/>
 	{#if vm.nextPageToken}
-		<button type="button" disabled={vm.loading} onclick={() => void vm.loadMore()}>Load more</button>
+		<div class="more"><button type="button" disabled={vm.loading} onclick={() => void vm.loadMore()}>Load more</button></div>
 	{/if}
 </section>
 
 <style>
 	.summary {
-		color: #666;
-		margin: 0 0 0.5rem;
+		color: var(--color-text-muted);
+		margin: 0 0 var(--space-3);
+	}
+	.more {
+		display: flex;
+		justify-content: center;
+		margin-top: var(--space-4);
 	}
 </style>

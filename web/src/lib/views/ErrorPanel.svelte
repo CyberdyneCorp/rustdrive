@@ -27,15 +27,21 @@
 
 <style>
 	.error-panel {
-		border: 1px solid #c62828;
-		border-radius: 4px;
+		color: var(--color-text);
+		border: 1px solid color-mix(in srgb, var(--color-danger) 40%, transparent);
+		border-left: 3px solid var(--color-danger);
+		border-radius: var(--radius-md);
 		padding: 0.75rem 1rem;
 		margin: 1rem 0;
-		background: #fff5f5;
+		background: var(--color-danger-soft);
 	}
 	.error-title {
 		margin: 0 0 0.5rem;
 		font-weight: 600;
+		color: var(--color-danger);
+	}
+	.error-title:last-child {
+		margin-bottom: 0;
 	}
 	.error-hint {
 		margin: 0.5rem 0 0;

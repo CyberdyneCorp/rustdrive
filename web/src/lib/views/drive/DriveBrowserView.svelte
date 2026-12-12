@@ -30,6 +30,12 @@
 	import DriveNameForm from './DriveNameForm.svelte';
 	import DriveNotFound from './DriveNotFound.svelte';
 	import DriveOperationFailures from './DriveOperationFailures.svelte';
+	import Button from '../ui/Button.svelte';
+	import Dialog from '../ui/Dialog.svelte';
+	import Icon from '../ui/Icon.svelte';
+	import IconButton from '../ui/IconButton.svelte';
+	import { shellSlots } from '../ui/shellSlots.svelte';
+	import Spinner from '../ui/Spinner.svelte';
 
 	interface Props {
 		browser: DriveBrowserVM;
@@ -113,8 +119,8 @@
 			: actions
 	);
 
-	type Dialog = { kind: 'none' } | { kind: 'new-folder' } | { kind: 'move' | 'copy'; tree: DriveFolderTreeVM };
-	let dialog = $state<Dialog>({ kind: 'none' });
+	type OpenDialog = { kind: 'none' } | { kind: 'new-folder' } | { kind: 'move' | 'copy'; tree: DriveFolderTreeVM };
+	let dialog = $state<OpenDialog>({ kind: 'none' });
 	let dragging = $state(false);
 
 	function openPicker(kind: 'move' | 'copy') {
@@ -140,12 +146,40 @@
 		input.value = '';
 	}
 
+	// Inside the app shell the search goes to the top bar and the folder tree to the sidebar.
+	const slots = shellSlots();
+	$effect(() => slots?.fill('search', search ? searchBar : null));
+	$effect(() => slots?.fill('folders', shellFolders));
+
+	const canWrite = $derived(browser.drive?.access === 'write' || browser.drive?.access === 'manage');
+
 	function drop(event: DragEvent) {
 		event.preventDefault();
 		dragging = false;
 		upload(droppedFiles(event.dataTransfer));
 	}
 </script>
+
+{#snippet searchBar()}
+	{#if search}<SearchBox vm={search} />{/if}
+{/snippet}
+
+{#snippet folderTree()}
+	{#if browser.drive && browser.tree.root}
+		<ul class="tree">
+			<DriveFolderTree tree={browser.tree} node={browser.tree.root} drive={browser.drive} mode="links" isRoot />
+		</ul>
+	{/if}
+{/snippet}
+
+{#snippet shellFolders()}
+	{#if browser.drive && browser.tree.root}
+		<nav class="shell-folders" aria-label="Folders">
+			<p class="group" aria-hidden="true">Folders</p>
+			{@render folderTree()}
+		</nav>
+	{/if}
+{/snippet}
 
 <ErrorPanel presenter={browser.errors} />
 
@@ -154,15 +188,13 @@
 {:else if browser.drive && browser.folder}
 	{@const drive = browser.drive}
 	<div class="browser">
-		<nav class="side" aria-label="Folders">
-			{#if browser.tree.root}
-				<ul class="tree">
-					<DriveFolderTree tree={browser.tree} node={browser.tree.root} {drive} mode="links" isRoot />
-				</ul>
-			{/if}
-			<a href={resolve('/drives/[driveId]/trash', { driveId: drive.id })}>Trash</a>
-			<a href={resolve('/shared-with-me')}>Shared with me</a>
-		</nav>
+		{#if !slots}
+			<nav class="side" aria-label="Folders">
+				{@render folderTree()}
+				<a href={resolve('/drives/[driveId]/trash', { driveId: drive.id })}>Trash</a>
+				<a href={resolve('/shared-with-me')}>Shared with me</a>
+			</nav>
+		{/if}
 
 		<section
 			class="content"
@@ -175,45 +207,58 @@
 			ondragleave={() => (dragging = false)}
 			ondrop={drop}
 		>
-			{#if search}<SearchBox vm={search} />{/if}
-			<DriveBreadcrumbs {drive} path={browser.breadcrumbs} />
+			{#if search && !slots}<SearchBox vm={search} />{/if}
 
-			<div class="toolbar">
-				<button type="button" onclick={() => (dialog = { kind: 'new-folder' })}>New folder</button>
-				{#if drive.access === 'write' || drive.access === 'manage'}
-					<!-- Creating a file request needs write on the folder. -->
-					<button type="button" onclick={onOpenRequests}>File requests</button>
-				{/if}
-				{#if onOpenPublish && drive.access === 'manage'}
-					<!-- The page passes onOpenPublish only to holders of drive.site.publish. -->
-					<button type="button" onclick={onOpenPublish}>Publish site</button>
-				{/if}
-				<label class="upload">
-					Upload files
-					<input type="file" multiple onchange={(event) => choose(event.currentTarget)} />
-				</label>
-				<label class="upload">
-					Upload folder
-					<input type="file" webkitdirectory onchange={(event) => choose(event.currentTarget)} />
-				</label>
-				{#if browser.selection.size > 0 && !search?.active}
-					<span>{browser.selection.size} selected</span>
-					<button type="button" disabled={ops.busy} onclick={() => openPicker('move')}>Move</button>
-					<button type="button" disabled={ops.busy} onclick={() => openPicker('copy')}>Copy</button>
-					<button type="button" disabled={ops.busy} onclick={() => void ops.trashSelected()}>Trash</button>
-				{/if}
-				<span class="spacer"></span>
-				<button type="button" aria-pressed={browser.layout === 'list'} onclick={() => browser.setLayout('list')}>List</button>
-				<button type="button" aria-pressed={browser.layout === 'grid'} onclick={() => browser.setLayout('grid')}>Grid</button>
+			<div class="page-head">
+				<div class="where">
+					<DriveBreadcrumbs {drive} path={browser.breadcrumbs} />
+					{#if browser.errors.busy}<Spinner label="Loading folder" />{/if}
+				</div>
+				<div class="toolbar">
+					<Button icon="folder-plus" onclick={() => (dialog = { kind: 'new-folder' })}>New folder</Button>
+					{#if canWrite}
+						<!-- Creating a file request needs write on the folder. -->
+						<Button variant="ghost" icon="inbox" onclick={onOpenRequests}>File requests</Button>
+					{/if}
+					{#if onOpenPublish && drive.access === 'manage'}
+						<!-- The page passes onOpenPublish only to holders of drive.site.publish. -->
+						<Button variant="ghost" icon="sites" onclick={onOpenPublish}>Publish site</Button>
+					{/if}
+					<label class="button upload">
+						<Icon name="folder" />
+						Upload folder
+						<input class="visually-hidden" type="file" webkitdirectory onchange={(event) => choose(event.currentTarget)} />
+					</label>
+					<label class="button button-primary upload">
+						<Icon name="upload" />
+						Upload files
+						<input class="visually-hidden" type="file" multiple onchange={(event) => choose(event.currentTarget)} />
+					</label>
+					<span class="layout" role="group" aria-label="Layout">
+						<IconButton label="List" icon="list" aria-pressed={browser.layout === 'list'} onclick={() => browser.setLayout('list')} />
+						<IconButton label="Grid" icon="grid" aria-pressed={browser.layout === 'grid'} onclick={() => browser.setLayout('grid')} />
+					</span>
+				</div>
 			</div>
 
+			{#if browser.selection.size > 0 && !search?.active}
+				<div class="selection-bar">
+					<span class="count">{browser.selection.size} selected</span>
+					<Button size="sm" variant="ghost" icon="move" disabled={ops.busy} onclick={() => openPicker('move')}>Move</Button>
+					<Button size="sm" variant="ghost" icon="copy" disabled={ops.busy} onclick={() => openPicker('copy')}>Copy</Button>
+					<Button size="sm" variant="danger" icon="trash" disabled={ops.busy} onclick={() => void ops.trashSelected()}>Trash</Button>
+				</div>
+			{/if}
+
 			{#if dialog.kind === 'new-folder'}
-				<DriveNameForm
-					label="Folder name"
-					submitLabel="Create"
-					onSubmit={(name) => ops.createFolder(name)}
-					onCancel={() => (dialog = { kind: 'none' })}
-				/>
+				<Dialog title="New folder" onClose={() => (dialog = { kind: 'none' })}>
+					<DriveNameForm
+						label="Folder name"
+						submitLabel="Create"
+						onSubmit={(name) => ops.createFolder(name)}
+						onCancel={() => (dialog = { kind: 'none' })}
+					/>
+				</Dialog>
 			{:else if dialog.kind === 'move' || dialog.kind === 'copy'}
 				{@const kind = dialog.kind}
 				<DriveFolderPicker
@@ -237,24 +282,29 @@
 					sort={browser.sort}
 					selection={browser.selection}
 					onSort={(orderBy) => void browser.sortBy(orderBy)}
+					emptyHint={canWrite ? 'Drop files here, or use Upload files.' : 'Nothing has been added here yet.'}
 					{actions}
 				/>
 				{#if browser.nextPageToken}
-					<button type="button" onclick={() => void browser.loadMore()}>Load more</button>
+					<div class="more"><Button onclick={() => void browser.loadMore()}>Load more</Button></div>
 				{/if}
 			{/if}
 
 			<UploadQueue {queue} />
 		</section>
 
-		{#if versions}
-			<VersionHistory vm={versions} onClose={onCloseVersions} />
-		{/if}
-		{#if labels}
-			<LabelsPanel vm={labels.vm} fileName={labels.fileName} onClose={onCloseLabels} />
-		{/if}
-		{#if storage}
-			<StoragePanel fileId={storage.fileId} onClose={onCloseStorage} />
+		{#if versions || labels || storage}
+			<div class="panels">
+				{#if versions}
+					<VersionHistory vm={versions} onClose={onCloseVersions} />
+				{/if}
+				{#if labels}
+					<LabelsPanel vm={labels.vm} fileName={labels.fileName} onClose={onCloseLabels} />
+				{/if}
+				{#if storage}
+					<StoragePanel fileId={storage.fileId} onClose={onCloseStorage} />
+				{/if}
+			</div>
 		{/if}
 	</div>
 	{#if sharing}
@@ -266,42 +316,133 @@
 	{#if publish}
 		<PublishDialog folderId={publish.folderId} folderName={publish.folderName} onClose={onClosePublish} />
 	{/if}
+{:else if browser.errors.busy}
+	<div class="loading"><Spinner label="Loading folder" showLabel /></div>
 {/if}
 
 <style>
 	.browser {
 		display: flex;
-		gap: 1rem;
+		gap: var(--space-6);
 		align-items: flex-start;
 	}
 	.side {
-		min-width: 12rem;
+		flex: 0 0 13rem;
 		display: flex;
 		flex-direction: column;
-		gap: 0.5rem;
+		gap: var(--space-2);
 	}
 	.tree {
 		padding: 0;
 		margin: 0;
 	}
+	.group {
+		margin: 0 0 var(--space-1);
+		padding: 0 var(--space-3);
+		font-size: var(--text-xs);
+		font-weight: 600;
+		letter-spacing: 0.06em;
+		text-transform: uppercase;
+		color: var(--color-text-muted);
+	}
 	.content {
 		flex: 1;
 		min-width: 0;
+		border-radius: var(--radius-lg);
+		transition: outline-color var(--duration) ease;
+		outline: 2px dashed transparent;
+		outline-offset: 6px;
 	}
 	.content.dragging {
-		outline: 2px dashed #1a73e8;
+		outline-color: var(--color-accent);
+	}
+	.page-head {
+		display: flex;
+		flex-wrap: wrap;
+		align-items: center;
+		justify-content: space-between;
+		gap: var(--space-3) var(--space-4);
+		margin-bottom: var(--space-4);
+	}
+	.where {
+		display: flex;
+		align-items: center;
+		gap: var(--space-3);
+		min-width: 0;
 	}
 	.toolbar {
 		display: flex;
 		flex-wrap: wrap;
-		gap: 0.5rem;
+		gap: var(--space-2);
 		align-items: center;
-		margin-bottom: 0.5rem;
 	}
-	.spacer {
-		flex: 1;
+	.upload {
+		position: relative;
 	}
-	.upload input {
-		max-width: 14rem;
+	.upload:focus-within {
+		outline: 2px solid var(--color-accent);
+		outline-offset: 2px;
+	}
+	.layout {
+		display: inline-flex;
+		gap: 2px;
+		padding: 2px;
+		margin-left: var(--space-1);
+		background: var(--color-surface-muted);
+		border-radius: var(--radius-md);
+	}
+	.layout :global(.icon-button) {
+		width: 2rem;
+		min-height: 2rem;
+	}
+	.layout :global(.icon-button[aria-pressed='true']) {
+		background: var(--color-surface);
+		box-shadow: var(--shadow-sm);
+	}
+	.selection-bar {
+		display: flex;
+		flex-wrap: wrap;
+		align-items: center;
+		gap: var(--space-2);
+		margin-bottom: var(--space-3);
+		padding: var(--space-2) var(--space-3);
+		background: var(--color-accent-soft);
+		border: 1px solid color-mix(in srgb, var(--color-accent) 30%, transparent);
+		border-radius: var(--radius-md);
+	}
+	.count {
+		margin-right: auto;
+		font-weight: 600;
+		color: var(--color-accent);
+	}
+	.more {
+		display: flex;
+		justify-content: center;
+		margin-top: var(--space-4);
+	}
+	.panels {
+		flex: 0 0 22rem;
+		display: flex;
+		flex-direction: column;
+		gap: var(--space-4);
+		position: sticky;
+		top: 5rem;
+		max-height: calc(100dvh - 6rem);
+		overflow-y: auto;
+	}
+	.loading {
+		display: flex;
+		justify-content: center;
+		padding: var(--space-8);
+	}
+	@media (max-width: 1100px) {
+		.browser {
+			flex-wrap: wrap;
+		}
+		.panels {
+			position: static;
+			flex: 1 1 100%;
+			max-height: none;
+		}
 	}
 </style>

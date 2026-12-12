@@ -69,7 +69,7 @@
 					{#if link.revokedAt}
 						<span class="revoked">revoked</span>
 					{:else}
-						<button type="button" onclick={() => void vm.revoke(link)}>Revoke</button>
+						<button type="button" class="button-sm button-danger" onclick={() => void vm.revoke(link)}>Revoke</button>
 					{/if}
 				</li>
 			{/each}
@@ -107,13 +107,14 @@
 		flex-wrap: wrap;
 		gap: 0.75rem;
 		align-items: center;
-		padding: 0.25rem 0;
-		border-bottom: 1px solid #eee;
+		padding: var(--space-2) 0;
+		font-size: var(--text-sm);
+		border-bottom: 1px solid var(--color-border);
 	}
 	.revoked {
-		color: #c62828;
+		color: var(--color-danger);
 	}
 	.form-error {
-		color: #c62828;
+		color: var(--color-danger);
 	}
 </style>

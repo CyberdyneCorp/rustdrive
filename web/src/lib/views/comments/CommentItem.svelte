@@ -42,14 +42,14 @@
 		display: flex;
 		gap: 0.5rem;
 		font-size: 0.875rem;
-		color: #555;
+		color: var(--color-text-muted);
 	}
 	.author {
 		font-weight: 600;
-		color: #222;
+		color: var(--color-text);
 	}
 	.deleted {
-		color: #888;
+		color: var(--color-text-muted);
 		font-style: italic;
 	}
 	.body {

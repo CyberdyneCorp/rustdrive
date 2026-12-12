@@ -28,5 +28,5 @@
 {#if publicPage}
 	{@render children()}
 {:else}
-	<AppShell {shell}>{@render children()}</AppShell>
+	<AppShell {shell} path={page.url.pathname} driveId={page.params.driveId}>{@render children()}</AppShell>
 {/if}

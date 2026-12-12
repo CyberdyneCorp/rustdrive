@@ -69,7 +69,7 @@ Each capability is introduced by exactly one change. Later phases add new capabi
 | 0–1 | RustFS only through its S3 API; conformance in CI against RustFS and MinIO; pinned images |
 | 1 | Encryption on by default; per-tenant convergent dedup with HMAC'd object keys; random DEKs for confidential folders; crypto-shredding; backpressured streaming with segment-aligned Range; single elected audit writer + tamper test; browser token in memory only, strict CSP |
 | 2 | Pyloros contract tests against a pinned image; `check/bulk` per page, short-TTL decision cache with cross-node invalidation within 2 s, local `share_index`, perf budget test; file-request rate limits, caps, virus scan, expiry |
-| 4 | Termite pinned to a git tag and commit with its license recorded; CLI free of Termite; WebDAV over TLS only with scoped, revocable app passwords |
+| 4 | Termite pinned to a git tag and commit with its license recorded; Termite kept out of the server crates and the client crate (the CLI styles its output with it since visual-refresh, which reversed "CLI free of Termite"); WebDAV over TLS only with scoped, revocable app passwords |
 | 5 | Hook worker isolation (separate process, fuel, epoch deadline, memory limit, no WASI FS, egress allowlist); webhook SSRF protection and authz re-check at delivery |
 | 6 | Plaintext only via confirmed publish with `site.publish`; anchor-only Arweave mode; crypto-shredding documented for permanent copies |
 | 7 | Per-node throughput metrics and horizontal scaling; audit chain leader election verified under multi-node load |

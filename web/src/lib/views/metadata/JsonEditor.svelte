@@ -33,7 +33,7 @@
 		font-family: monospace;
 	}
 	.field-error {
-		color: #c62828;
+		color: var(--color-danger);
 		font-size: 0.85rem;
 		margin: 0.25rem 0 0;
 	}

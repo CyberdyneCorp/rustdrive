@@ -39,7 +39,7 @@ describe('PublicLinkView', () => {
 		await userEvent.type(screen.getByLabelText('Password'), 'pw{Enter}');
 
 		expect(await screen.findByRole('heading', { name: 'Tax 2026' })).toBeInTheDocument();
-		expect(screen.getByText('📄 receipt.pdf')).toBeInTheDocument();
+		expect(screen.getByText('receipt.pdf')).toBeInTheDocument();
 		expect(screen.queryByLabelText('Password')).toBeNull();
 	});
 
@@ -51,7 +51,7 @@ describe('PublicLinkView', () => {
 		await vm.open('tok');
 		render(PublicLinkView, { vm });
 
-		await userEvent.click(screen.getByRole('button', { name: '📁 Inner' }));
+		await userEvent.click(screen.getByRole('button', { name: 'Inner' }));
 		expect(await screen.findByRole('heading', { name: 'Inner' })).toBeInTheDocument();
 		await userEvent.click(screen.getByRole('button', { name: 'Download deep.txt' }));
 		expect(saved).toEqual(['deep.txt']);

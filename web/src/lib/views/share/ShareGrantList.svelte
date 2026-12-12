@@ -35,7 +35,7 @@
 							{/each}
 						</select>
 					</label>
-					<button type="button" aria-label={`Remove ${who}`} onclick={() => void vm.revoke(grant)}>Remove</button>
+					<button type="button" class="button-sm button-ghost" aria-label={`Remove ${who}`} onclick={() => void vm.revoke(grant)}>Remove</button>
 				{:else}
 					<span>{ROLE_LABELS[grant.role]}</span>
 				{/if}
@@ -68,8 +68,8 @@
 		flex-wrap: wrap;
 		gap: 0.5rem;
 		align-items: center;
-		padding: 0.25rem 0;
-		border-bottom: 1px solid #eee;
+		padding: var(--space-2) 0;
+		border-bottom: 1px solid var(--color-border);
 	}
 	.who {
 		flex: 1;
@@ -77,7 +77,7 @@
 	}
 	.source,
 	.empty {
-		color: #555;
+		color: var(--color-text-muted);
 		font-size: 0.875rem;
 	}
 	.visually-hidden {

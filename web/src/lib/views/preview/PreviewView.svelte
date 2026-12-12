@@ -7,6 +7,9 @@
 	import ErrorPanel from '../ErrorPanel.svelte';
 	import FileLabels from '../labels/FileLabels.svelte';
 	import { formatDate, formatSize } from '../drive/driveFormat';
+	import FileTypeIcon from '../ui/FileTypeIcon.svelte';
+	import Icon from '../ui/Icon.svelte';
+	import Spinner from '../ui/Spinner.svelte';
 	import MarkdownView from './MarkdownView.svelte';
 	import PdfView from './PdfView.svelte';
 
@@ -37,19 +40,22 @@
 
 <section class="preview" aria-label="File preview">
 	<header>
-		<a href={backHref}>Back</a>
+		<a class="back button button-ghost" href={backHref}><Icon name="chevron-right" size={16} class="back-icon" />Back</a>
 		{#if vm.file}
-			<h1 class="file-name">{vm.file.name}</h1>
-			<span class="details">{formatSize(vm.file.size)} · {formatDate(vm.file.modifiedAt)}</span>
-			<button type="button" onclick={() => void vm.download()}>Download</button>
+			<span class="type"><FileTypeIcon file={vm.file} size={28} /></span>
+			<div class="title">
+				<h1 class="file-name">{vm.file.name}</h1>
+				<span class="details">{formatSize(vm.file.size)} · {formatDate(vm.file.modifiedAt)}</span>
+			</div>
+			<button type="button" class="button-primary" onclick={() => void vm.download()}><Icon name="download" />Download</button>
 		{/if}
 	</header>
-	{#if labels && vm.file}<FileLabels vm={labels} />{/if}
+	{#if labels && vm.file}<div class="labels"><FileLabels vm={labels} /></div>{/if}
 	<ErrorPanel presenter={vm.errors} />
 	{#if vm.notFound}
 		<p>This file does not exist, or you do not have access to it.</p>
 	{:else if vm.content === null}
-		{#if vm.loading}<p aria-live="polite">Loading preview…</p>{/if}
+		{#if vm.loading}<p class="loading" aria-live="polite"><Spinner label="Loading preview" showLabel /></p>{/if}
 	{:else if vm.content.kind === 'image'}
 		<AnnotationSurface {layer} tool="box">
 			<img class="media" src={vm.content.url} alt={vm.file?.name ?? ''} data-testid="preview-image" />
@@ -78,29 +84,73 @@
 </section>
 
 <style>
+	.preview {
+		min-width: 0;
+	}
 	header {
 		display: flex;
 		flex-wrap: wrap;
-		gap: 0.75rem;
-		align-items: baseline;
-		margin-bottom: 1rem;
+		gap: var(--space-3);
+		align-items: center;
+		margin-bottom: var(--space-4);
+	}
+	.back {
+		padding-left: var(--space-2);
+		color: var(--color-text-muted);
+	}
+	.back :global(.back-icon) {
+		transform: rotate(180deg);
+	}
+	.type {
+		display: grid;
+		place-items: center;
+		width: 3rem;
+		height: 3rem;
+		border-radius: var(--radius-md);
+		background: var(--color-surface);
+		border: 1px solid var(--color-border);
+	}
+	.title {
+		flex: 1;
+		min-width: 12rem;
 	}
 	.file-name {
-		font-size: 1.25rem;
+		font-size: var(--text-xl);
 		margin: 0;
 		overflow-wrap: anywhere;
 	}
 	.details {
-		color: #666;
+		font-size: var(--text-sm);
+		color: var(--color-text-muted);
+	}
+	.labels {
+		margin-bottom: var(--space-4);
+		padding: var(--space-3) var(--space-4);
+		background: var(--color-surface);
+		border: 1px solid var(--color-border);
+		border-radius: var(--radius-lg);
+	}
+	.loading {
+		display: flex;
+		justify-content: center;
+		padding: var(--space-8);
 	}
 	.media {
+		display: block;
 		max-width: 100%;
 		max-height: 80vh;
+		margin: 0 auto;
+		border-radius: var(--radius-md);
 	}
 	.text {
+		margin: 0;
 		white-space: pre-wrap;
 		overflow-wrap: anywhere;
-		background: #f6f8fa;
-		padding: 0.75rem;
+		padding: var(--space-5);
+		background: var(--color-surface);
+		border: 1px solid var(--color-border);
+		border-radius: var(--radius-lg);
+		box-shadow: var(--shadow-sm);
+		line-height: 1.6;
 	}
 </style>

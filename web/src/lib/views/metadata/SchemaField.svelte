@@ -75,18 +75,18 @@
 		margin-bottom: 0.75rem;
 	}
 	.object {
-		border: 1px solid #ddd;
-		border-radius: 4px;
+		border: 1px solid var(--color-border);
+		border-radius: var(--radius-md);
 		margin: 0 0 0.75rem;
 		padding: 0.5rem 0.75rem;
 	}
 	.hint {
-		color: #666;
+		color: var(--color-text-muted);
 		font-size: 0.8rem;
 		margin: 0;
 	}
 	.field-error {
-		color: #c62828;
+		color: var(--color-danger);
 		font-size: 0.85rem;
 		margin: 0;
 	}

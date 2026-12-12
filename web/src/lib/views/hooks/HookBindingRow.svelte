@@ -64,11 +64,11 @@
 
 <style>
 	.binding {
-		border-bottom: 1px solid #eee;
+		border-bottom: 1px solid var(--color-border);
 		padding: 0.5rem 0;
 	}
 	.binding.disabled .summary {
-		color: #777;
+		color: var(--color-text-muted);
 	}
 	.summary,
 	.actions,

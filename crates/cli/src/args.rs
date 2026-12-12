@@ -12,6 +12,7 @@ use std::time::Duration;
 use clap::{ArgGroup, Args, Subcommand, ValueEnum};
 
 use crate::paths::{Location, RemotePath};
+use crate::pretty::ColorChoice;
 
 /// Options every client command takes. They are global, so they go before or after the
 /// command (`rustdrive --json ls` or `rustdrive ls --json`).
@@ -28,6 +29,17 @@ pub struct ClientGlobals {
     /// options, as client commands ignore `--config`).
     #[arg(long, global = true)]
     pub json: bool,
+    /// Style the human output of client commands (tables, panels, colors): `auto` on a terminal
+    /// unless `NO_COLOR` is set or `TERM=dumb`; `always`; or `never` (the plain text scripts
+    /// read). Server and operator commands always print plain text.
+    #[arg(
+        long,
+        global = true,
+        value_enum,
+        value_name = "WHEN",
+        default_value_t = ColorChoice::Auto
+    )]
+    pub color: ColorChoice,
 }
 
 /// The client commands.

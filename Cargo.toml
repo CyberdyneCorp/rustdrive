@@ -132,7 +132,6 @@ dav-server = { version = "0.12.0", default-features = false, features = ["proppa
 # `keyring` stays in crates/client/Cargo.toml, where W1-CLIENT declared it.
 rmcp = { version = "3.12.1", default-features = false, features = ["server", "transport-streamable-http-server"] }
 schemars = { version = "1.2.3", features = ["uuid1"] }
-indicatif = "0.18.6"
 # Phase 5 (events and hooks). wasmtime 49 is the newest release whose rust-version (1.96.0)
 # matches the workspace's; 50 and later need 1.97. Only the features the sandbox uses: the
 # component model, cranelift, async host calls, fuel and epochs (always built in); no GC

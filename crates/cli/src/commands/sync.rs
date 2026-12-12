@@ -23,11 +23,12 @@ use serde_json::{Value, json};
 use sha2::{Digest, Sha256};
 use uuid::Uuid;
 
-use super::cp::{local_failure, progress_bar, upload};
+use super::cp::{local_failure, upload};
 use crate::args::SyncArgs;
 use crate::exit::{Exit, Failure};
 use crate::output::Io;
 use crate::paths::RemotePath;
+use crate::pretty::{self, Line, Span, Tone};
 use crate::remote::Lookup;
 use crate::session::{Connection, Context};
 
@@ -157,7 +158,7 @@ pub async fn run(args: SyncArgs, ctx: Context<'_>, io: &mut Io<'_>) -> Result<()
             .collect(),
         unchanged: diff.unchanged,
     };
-    ctx.output.print(io, &report, render)
+    ctx.output.show(io, &report, render, styled)
 }
 
 fn render(report: &Report) -> String {
@@ -169,15 +170,44 @@ fn render(report: &Report) -> String {
     let summary = format!(
         "{} {}, {} unchanged",
         report.actions.len(),
-        if report.dry_run {
-            "planned (dry run, nothing changed)"
-        } else {
-            "done"
-        },
+        outcome(report),
         report.unchanged
     );
     lines.push(summary);
     lines.join("\n")
+}
+
+/// Each step's word colored (upload green, update yellow, trash red), the summary bold.
+fn styled(report: &Report) -> Option<String> {
+    let mut lines: Vec<Line> = report
+        .actions
+        .iter()
+        .map(|a| {
+            let step = step_name(a.action);
+            vec![Span::status(step), Span::plain(format!(" {}", a.path))]
+        })
+        .collect();
+    let tone = if report.dry_run {
+        Tone::Warn
+    } else {
+        Tone::Good
+    };
+    lines.push(vec![
+        Span::new(
+            format!("{} {}", report.actions.len(), outcome(report)),
+            tone,
+        ),
+        Span::muted(format!(", {} unchanged", report.unchanged)),
+    ]);
+    pretty::lines(&lines)
+}
+
+fn outcome(report: &Report) -> &'static str {
+    if report.dry_run {
+        "planned (dry run, nothing changed)"
+    } else {
+        "done"
+    }
 }
 
 fn step_name(step: Step) -> &'static str {
@@ -511,7 +541,7 @@ async fn mkdir(
 async fn send(
     connection: &Connection,
     ctx: Context<'_>,
-    io: &Io<'_>,
+    io: &mut Io<'_>,
     action: &Action,
     folders: &HashMap<String, Uuid>,
 ) -> Result<(), Failure> {
@@ -532,9 +562,9 @@ async fn send(
         Some(content) => content.clone(),
         None => hash_file(local).await?,
     };
-    let bar = progress_bar(ctx, io);
-    let file = upload(connection, ctx.env, local, target, &bar).await?;
-    bar.finish_and_clear();
+    let mut progress = ctx.output.progress(io);
+    let file = upload(connection, ctx.env, local, target, &mut progress).await?;
+    drop(progress);
     let after = hash_file(local).await?;
     let Some(record) = verified_record(&before, &after, &file) else {
         return Ok(());
@@ -797,6 +827,11 @@ mod tests {
         assert_eq!(
             render(&report),
             "upload drive:/docs/a.txt\n1 planned (dry run, nothing changed), 2 unchanged"
+        );
+        assert_eq!(
+            crate::pretty::visible(&styled(&report).unwrap()),
+            "[1;32]upload[/] drive:/docs/a.txt\n\
+             [1;33]1 planned (dry run, nothing changed)[2], 2 unchanged[/]"
         );
     }
 }

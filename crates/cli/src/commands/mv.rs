@@ -29,8 +29,12 @@ pub async fn run(args: MvArgs, ctx: Context<'_>, io: &mut Io<'_>) -> Result<(), 
         .client
         .update_file(node.id, &request, Some(&node.etag))
         .await?;
-    ctx.output
-        .print(io, &NodeView::from(&moved), NodeView::display_name)
+    ctx.output.show(
+        io,
+        &NodeView::from(&moved),
+        NodeView::display_name,
+        NodeView::styled_name,
+    )
 }
 
 /// The change that puts `node` at the destination: into an existing folder under its own
