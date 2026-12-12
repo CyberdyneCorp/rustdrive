@@ -3,17 +3,18 @@
 //! A permanent delete, an empty-trash and the retention purge remove a subtree at most
 //! `Settings::delete_part_nodes` nodes per transaction, so none of them holds the tenant gate
 //! for as long as the whole delete runs and an online move's fence gets the gate between two
-//! parts. Each part deletes the deepest nodes left (leaves first): every committed state is a
-//! consistent tree, with no child left without its parent, the deleted versions' blob
-//! references released and their `parent` relationships deleted through the outbox. Each part
-//! appends its own audited `file.deleted` naming the top of the delete, with the nodes it
-//! removed, and `partial: true` until the part that deletes the top.
+//! parts. A part deletes nodes without a child (leaves first; the whole rest, deepest first,
+//! once it fits in one part): every committed state is a consistent tree, with no child left
+//! without its parent, the deleted versions' blob references released and their `parent`
+//! relationships deleted through the outbox. Each part appends its own audited `file.deleted`
+//! naming the top of the delete, with the nodes it removed, and `partial: true` until the part
+//! that deletes the top.
 //!
-//! A subtree that one part does not finish becomes a trash root marked `purging` in that
-//! part's transaction (a live node is trashed first): restoring it is refused from then on, so
-//! a half-deleted tree never comes back, and if the delete stops between two parts (a crash, a
-//! lost connection) the item stays in the trash and the `trash.purge` singleton finishes it on
-//! its next run, whatever its age.
+//! A top that one part does not finish is marked `purging` in that part's transaction (a live
+//! top is trashed first, as `trash_node` would): restoring it, or the item it was trashed
+//! with, is refused from then on, so a half-deleted tree never comes back, and if the delete
+//! stops between two parts (a crash, a lost connection) it stays in the trash and the
+//! `trash.purge` singleton finishes it on its next run, whatever its age.
 
 use rustdrive_domain::{
     EventKind, NewEvent, Node, NodeId, RelationshipOp, SubjectId, TenantId, Timestamp, Trash,
@@ -48,15 +49,22 @@ pub(crate) struct Deleter {
 
 impl Deleter {
     /// Deletes the next part of `top`'s subtree in `tx`, which holds `top` locked, appends the
-    /// part's event and commits. A part that does not finish the delete marks `top` purging,
-    /// trashing it first when it is live.
+    /// part's event and commits. The first part moves the items trashed on their own inside
+    /// `top` to the drive root (decision A13); if it does not finish the delete it marks `top`
+    /// purging, trashing it first when it is live.
     pub(crate) async fn commit_part(
         &self,
         mut tx: Box<dyn Tx>,
         top: &Node,
     ) -> Result<Part, AppError> {
+        // A later part: `top` is trashed, so nothing inside it was trashed on its own since.
+        let resumed = tx.tree().is_purging(top.tenant, top.id).await?;
+        if !resumed {
+            let nested = tx.tree().trash_roots_within(top.tenant, top.id).await?;
+            rescue_trash_roots(tx.as_mut(), top.tenant, &nested).await?;
+        }
         let part = remove_part(tx.as_mut(), top.tenant, top.id, self.limit.max(1)).await?;
-        if !part.done {
+        if !part.done && !resumed {
             self.mark_purging(tx.as_mut(), top).await?;
         }
         let mut event = NewEvent::new(top.tenant, EventKind::FileDeleted, self.actor.clone())
@@ -99,7 +107,7 @@ impl Deleter {
     }
 
     /// Runs the remaining parts of `top`, which an earlier part marked purging, until it is
-    /// gone. Returns the nodes removed.
+    /// gone. Returns the nodes removed. `top` may be a node trashed with its folder.
     pub(crate) async fn finish(
         &self,
         uow: &dyn UnitOfWork,
@@ -112,7 +120,7 @@ impl Deleter {
             let Some(node) = tx.tree().get_for_update(tenant, top).await? else {
                 return Ok(removed);
             };
-            if !is_own_trash_root(&node) || !tx.tree().is_purging(tenant, top).await? {
+            if !tx.tree().is_purging(tenant, top).await? {
                 return Ok(removed);
             }
             let part = self.commit_part(tx, &node).await?;
@@ -123,7 +131,9 @@ impl Deleter {
         }
     }
 
-    /// Marks `top` purging; a live `top` is trashed first, with what is left of its subtree.
+    /// Marks `top` purging. A live `top` is trashed first, with what is left of its subtree,
+    /// and touched as `trash_node` does; that trash is one statement over the subtree, as long
+    /// as trashing the folder would be (design L16 lists it).
     async fn mark_purging(&self, tx: &mut dyn Tx, top: &Node) -> Result<(), AppError> {
         if !top.is_trashed() {
             let by = self
@@ -136,6 +146,9 @@ impl Deleter {
                 root: top.id,
             };
             tx.tree().trash_subtree(top.tenant, top.id, &trash).await?;
+            let mut touched = top.clone();
+            touched.touch(self.now);
+            tx.tree().update(&touched).await?;
         }
         tx.tree().mark_purging(top.tenant, top.id).await
     }
@@ -146,19 +159,16 @@ pub(crate) fn is_own_trash_root(node: &Node) -> bool {
     node.trash.as_ref().is_some_and(|t| t.root == node.id)
 }
 
-/// Deletes the next `limit` nodes of `top`'s subtree, deepest first, in `tx`: items trashed on
-/// their own inside it are moved to the drive root first (decision A13), the deleted versions'
-/// blob references are released and the deleted nodes' `parent` relationships are deleted
-/// through the outbox.
+/// Deletes the next part of at most `limit` nodes of `top`'s subtree in `tx`
+/// (`TreeRepo::next_delete_part`), releases the deleted versions' blob references and deletes
+/// the deleted nodes' `parent` relationships through the outbox.
 pub(crate) async fn remove_part(
     tx: &mut dyn Tx,
     tenant: TenantId,
     top: NodeId,
     limit: u16,
 ) -> Result<Part, AppError> {
-    let nested = tx.tree().trash_roots_within(tenant, top).await?;
-    rescue_trash_roots(tx, tenant, &nested).await?;
-    let doomed = tx.tree().deepest_in_subtree(tenant, top, limit).await?;
+    let doomed = tx.tree().next_delete_part(tenant, top, limit).await?;
     let ids: Vec<NodeId> = doomed.iter().map(|n| n.id).collect();
     let deleted = tx.tree().delete_nodes(tenant, &ids).await?;
     for blob in deleted.iter().flat_map(|d| &d.blobs) {

@@ -18,7 +18,8 @@ use crate::usecases::{Services, access, locks};
 /// A subtree larger than `delete_part_nodes` is deleted in parts, each with its own
 /// `file.deleted` (`partial` until the last); the first such part moves what is left to the
 /// trash, marked purging, so a stop between two parts leaves it there for the trash purge to
-/// finish, and it can no longer be restored.
+/// finish, and it can no longer be restored. A node trashed with its folder stays where it
+/// is; the folder cannot be restored until the node is gone.
 pub async fn delete_node(s: &Services, ctx: &RequestContext, id: NodeId) -> Result<(), AppError> {
     ctx.require_scope(Scope::Write)?;
     access::authorize_node(s, ctx, id, Access::Manage).await?;
@@ -29,6 +30,11 @@ pub async fn delete_node(s: &Services, ctx: &RequestContext, id: NodeId) -> Resu
         return Err(DomainError::DriveRoot.into());
     }
     locks::ensure_detachable(tx.as_mut(), ctx, &node, s.clock.now()).await?;
+    // A node trashed with its folder: a restore of that folder, which locks it first, waits
+    // for this part, then sees the node purging and is refused.
+    if let Some(trash) = node.trash.as_ref().filter(|t| t.root != id) {
+        lock_node(tx.as_mut(), ctx.tenant, trash.root).await?;
+    }
     let part = deleter.commit_part(tx, &node).await?;
     if !part.done {
         deleter.finish(s.uow.as_ref(), ctx.tenant, id).await?;
@@ -115,6 +121,7 @@ mod tests {
     }
     use crate::error::ErrorCode;
     use crate::fakes::FakeWorld;
+    use crate::uow::UnitOfWork;
 
     #[tokio::test]
     async fn delete_removes_the_subtree_its_versions_and_stars_and_releases_blobs() {
@@ -329,6 +336,7 @@ mod tests {
             assert_eq!(node_count(&world).await, before - 2 * committed);
             assert_consistent(&world, before).await;
             let left = stored(&world, big.id).await.unwrap();
+            assert!(left.revision > big.revision, "trashed and touched");
             assert_eq!(left.trash.map(|t| t.root), Some(big.id), "{committed}");
             assert_eq!(trash_of(&world, drive.id).await, vec![big.id]);
             let refused = restore_node(&world.services, &ctx, big.id).await;
@@ -430,5 +438,66 @@ mod tests {
         assert_eq!(removed, None);
         assert!(stored(&world, a.id).await.is_some());
         assert_eq!(trash_of(&world, drive.id).await, Vec::<NodeId>::new());
+    }
+
+    /// Regression (review of task 8.5): a large node trashed with its folder, deleted on its
+    /// own, was marked purging without being a trash root: the delete answered 204 with the
+    /// node half deleted, and restoring the folder brought the rest back. Now the node stays
+    /// in its folder's trash item, purging, the folder cannot be restored until the delete
+    /// finishes, and a retry finishes it.
+    #[tokio::test]
+    async fn deleting_a_large_node_trashed_with_its_folder_blocks_the_folder_restore_until_done() {
+        let world = small_parts();
+        let (drive, root) = world.personal_drive("alice").await;
+        let ctx = world.ctx("alice");
+        let p = folder(&world, "alice", root.id, "p").await;
+        let (keep, _) = file(&world, &p, "keep.pdf", 1).await;
+        let (x, blobs) = big_folder(&world, p.id).await;
+        trash_node(&world.services, &ctx, p.id).await.unwrap();
+        let before = node_count(&world).await;
+        world.uow.fail_commit_number(2);
+
+        let err = delete_node(&world.services, &ctx, x.id).await.unwrap_err();
+
+        assert_eq!(err.code(), ErrorCode::Unavailable);
+        assert_eq!(node_count(&world).await, before - 2);
+        assert_consistent(&world, before).await;
+        let left = stored(&world, x.id).await.unwrap();
+        assert_eq!(left.trash.map(|t| t.root), Some(p.id), "still in p's item");
+        assert!(world.uow.state().await.tree.purging.contains(&x.id));
+        assert_eq!(trash_of(&world, drive.id).await, vec![p.id]);
+        let refused = restore_node(&world.services, &ctx, p.id).await;
+        assert_eq!(refused.unwrap_err().code(), ErrorCode::Conflict);
+
+        delete_node(&world.services, &ctx, x.id).await.unwrap();
+
+        assert!(stored(&world, x.id).await.is_none());
+        assert_eq!(node_count(&world).await, before - 9);
+        assert_consistent(&world, before).await;
+        for blob in blobs {
+            assert_eq!(refcount(&world, blob).await, 0);
+        }
+        restore_node(&world.services, &ctx, p.id).await.unwrap();
+        assert!(stored(&world, keep.id).await.unwrap().trash.is_none());
+        assert!(world.uow.state().await.tree.purging.is_empty());
+        trash_node(&world.services, &ctx, p.id).await.unwrap();
+        assert_eq!(trash_of(&world, drive.id).await, vec![p.id]);
+    }
+
+    /// Only a trashed node can be marked purging, so a live node never carries the mark.
+    #[tokio::test]
+    async fn a_live_node_cannot_be_marked_purging() {
+        let world = FakeWorld::new();
+        let (_, root) = world.personal_drive("alice").await;
+        let a = folder(&world, "alice", root.id, "a").await;
+        let mut tx = world.uow.begin().await.unwrap();
+
+        let err = tx
+            .tree()
+            .mark_purging(world.tenant(), a.id)
+            .await
+            .unwrap_err();
+
+        assert_eq!(err.code(), ErrorCode::Internal);
     }
 }

@@ -54,8 +54,9 @@ pub async fn trash_node(
 /// It returns to its original parent, or to the drive root when that parent was deleted or is
 /// itself in the trash (decision A13); a taken name gets a ` (n)` suffix. Needs write access.
 /// A node that was trashed as part of a folder is restored by restoring that folder
-/// (`conflict` otherwise). An item a delete in parts has started on (purging, phase 9, L16)
-/// is refused with `conflict` too: part of its subtree is already gone.
+/// (`conflict` otherwise). An item a delete in parts has started on (purging, phase 9, L16),
+/// or holding a node trashed with it that one has started on, is refused with `conflict` too:
+/// part of its subtree is already gone. It can be restored once that delete has finished.
 pub async fn restore_node(
     s: &Services,
     ctx: &RequestContext,
@@ -66,9 +67,9 @@ pub async fn restore_node(
     let mut tx = s.uow.begin().await?;
     let node = lock_node(tx.as_mut(), ctx.tenant, id).await?;
     let trash = own_trash(&node)?;
-    if tx.tree().is_purging(ctx.tenant, id).await? {
+    if tx.tree().purging_in_trash_item(ctx.tenant, id).await? {
         return Err(AppError::conflict(
-            "this item is being deleted for good and cannot be restored",
+            "this item, or an item inside it, is being deleted for good and cannot be restored",
         ));
     }
     let parent = restore_parent(tx.as_mut(), &node).await?;

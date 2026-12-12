@@ -1,6 +1,6 @@
 {
   "db_name": "PostgreSQL",
-  "query": "SELECT tenant_id, id FROM nodes\n               WHERE trash_root_id = id AND (purging OR trashed_at < $1)\n                 AND tenant_id IN (SELECT tenant_id FROM tenant_residency WHERE state = 'active')\n               ORDER BY purging DESC, trashed_at\n               LIMIT $2",
+  "query": "SELECT tenant_id, id FROM nodes\n               WHERE trash_root_id = id AND trashed_at < $1 AND NOT purging\n                 AND tenant_id IN (SELECT tenant_id FROM tenant_residency WHERE state = 'active')\n               ORDER BY trashed_at\n               LIMIT $2",
   "describe": {
     "columns": [
       {
@@ -37,5 +37,5 @@
       false
     ]
   },
-  "hash": "764129625740590e1650fbd488a2969fb34651dde17e0deed587e89264d06ceb"
+  "hash": "122acff7429ac40a44bcdfd6fa12f5118c49aedcbf0fd0f3da6f5ea11c68e1b1"
 }

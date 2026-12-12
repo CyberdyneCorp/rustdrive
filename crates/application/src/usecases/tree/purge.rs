@@ -89,7 +89,8 @@ impl TrashPurge {
     }
 
     /// A gated transaction holding item `id` locked, with the reason to delete it: expired
-    /// (`trash_retention`), or left purging by a stopped delete (`delete_resumed`). `None` when
+    /// (`trash_retention`), or left purging by a stopped delete (`delete_resumed`, also a node
+    /// trashed with its folder that was deleted on its own). `None` when
     /// it is not due or its tenant is not `active` here.
     async fn due(
         &self,
@@ -104,10 +105,9 @@ impl TrashPurge {
         let Some(node) = tx.tree().get_for_update(tenant, id).await? else {
             return Ok(None);
         };
-        if !is_own_trash_root(&node) {
-            return Ok(None);
-        }
-        let expired = node.trash.as_ref().is_some_and(|t| t.at < cutoff);
+        // A node trashed with its folder is due only when a delete in parts left it purging.
+        let expired =
+            is_own_trash_root(&node) && node.trash.as_ref().is_some_and(|t| t.at < cutoff);
         let reason = if expired {
             "trash_retention"
         } else if tx.tree().is_purging(tenant, id).await? {
@@ -419,6 +419,42 @@ mod tests {
             .collect();
         assert_eq!(resumed.len(), 1, "the five nodes left go in one part");
         assert!(resumed.iter().all(|e| e.actor.is_none()));
+    }
+
+    /// Regression (review of task 8.5): a stopped delete of a node trashed with its folder is
+    /// finished by the purge although the node is no trash root of its own; the folder, not
+    /// expired, stays in the trash and can be restored once the node is gone.
+    #[tokio::test]
+    async fn a_stopped_delete_of_a_node_trashed_with_its_folder_is_finished_by_the_purge() {
+        let mut world = FakeWorld::new();
+        world.services.settings.delete_part_nodes = 2;
+        let (_, root) = world.personal_drive("alice").await;
+        let ctx = world.ctx("alice");
+        let p = folder(&world, "alice", root.id, "p").await;
+        let (x, blobs) = big_folder(&world, p.id).await;
+        trash_node(&world.services, &ctx, p.id).await.unwrap();
+        let before = node_count(&world).await;
+        world.uow.fail_commit_number(2);
+        let err = super::super::delete_node(&world.services, &ctx, x.id)
+            .await
+            .unwrap_err();
+        assert_eq!(err.code(), crate::error::ErrorCode::Unavailable);
+        assert!(is_purging(&world, x.id).await);
+
+        tick(&world).await;
+
+        assert!(stored(&world, x.id).await.is_none());
+        assert_eq!(node_count(&world).await, before - 9);
+        assert_consistent(&world, before).await;
+        for blob in blobs {
+            assert_eq!(refcount(&world, blob).await, 0);
+        }
+        let resumed = world.uow.events_of(EventKind::FileDeleted).await;
+        let last = resumed.last().unwrap();
+        assert_eq!(last.node, Some(x.id));
+        assert_eq!(last.payload["reason"], "delete_resumed");
+        assert!(stored(&world, p.id).await.unwrap().trash.is_some(), "kept");
+        restore_node(&world.services, &ctx, p.id).await.unwrap();
     }
 
     async fn is_purging(world: &FakeWorld, id: NodeId) -> bool {

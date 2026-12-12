@@ -475,7 +475,7 @@ impl TreeRepo for FakeTx {
         Ok(deleted)
     }
 
-    async fn deepest_in_subtree(
+    async fn next_delete_part(
         &mut self,
         tenant: TenantId,
         id: NodeId,
@@ -487,6 +487,10 @@ impl TreeRepo for FakeTx {
         };
         let mut nodes = tree.descendants(tenant, id);
         nodes.insert(0, root.clone());
+        if nodes.len() > usize::from(limit) {
+            let has_child = |n: &Node| tree.nodes.values().any(|c| c.parent == Some(n.id));
+            nodes.retain(|n| !has_child(n));
+        }
         nodes.sort_by(|a, b| b.depth.cmp(&a.depth).then(a.id.cmp(&b.id)));
         nodes.truncate(usize::from(limit));
         Ok(nodes)
@@ -549,7 +553,12 @@ impl TreeRepo for FakeTx {
 
     async fn mark_purging(&mut self, tenant: TenantId, id: NodeId) -> Result<(), AppError> {
         let tree = &mut self.state().tree;
-        tree.find(tenant, id).ok_or_else(AppError::not_found)?;
+        let node = tree.find(tenant, id).ok_or_else(AppError::not_found)?;
+        if !node.is_trashed() {
+            return Err(AppError::internal(
+                "only a trashed node is deleted in parts",
+            ));
+        }
         tree.purging.insert(id);
         Ok(())
     }
@@ -559,21 +568,37 @@ impl TreeRepo for FakeTx {
         Ok(tree.find(tenant, id).is_some() && tree.purging.contains(&id))
     }
 
+    async fn purging_in_trash_item(
+        &mut self,
+        tenant: TenantId,
+        root: NodeId,
+    ) -> Result<bool, AppError> {
+        let tree = &self.state().tree;
+        Ok(tree
+            .purging
+            .iter()
+            .filter_map(|id| tree.find(tenant, *id))
+            .any(|n| n.trash.as_ref().is_some_and(|t| t.root == root)))
+    }
+
     async fn trash_roots_before(
         &mut self,
         cutoff: Timestamp,
         limit: u16,
     ) -> Result<Vec<(TenantId, NodeId)>, AppError> {
         let tree = &self.state().tree;
-        let root = |n: &&Node| n.trash.as_ref().is_some_and(|t| t.root == n.id);
-        let purging = tree
+        let purging = tree.purging.iter().filter_map(|id| tree.nodes.get(id));
+        let mut expired: Vec<&Node> = tree
             .nodes
             .values()
-            .filter(root)
-            .filter(|n| tree.purging.contains(&n.id));
-        let expired = tree.nodes.values().filter(root).filter(|n| {
-            !tree.purging.contains(&n.id) && n.trash.as_ref().is_some_and(|t| t.at < cutoff)
-        });
+            .filter(|n| !tree.purging.contains(&n.id))
+            .filter(|n| {
+                n.trash
+                    .as_ref()
+                    .is_some_and(|t| t.root == n.id && t.at < cutoff)
+            })
+            .collect();
+        expired.sort_by_key(|n| n.trash.as_ref().map(|t| t.at));
         Ok(purging
             .chain(expired)
             .take(usize::from(limit))
