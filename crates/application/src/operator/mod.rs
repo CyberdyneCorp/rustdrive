@@ -147,13 +147,18 @@ pub struct OperatorServices {
 
 impl OperatorServices {
     /// Takes one permit of `op`'s request limit: 429 `rate_limited` with `Retry-After` when
-    /// spent. Checked before any operator query runs.
+    /// spent, and 503 with `Retry-After` when the limiter does not answer (K11.6). Checked
+    /// before any operator query runs.
     pub async fn admit(&self, op: &OperatorContext) -> Result<(), AppError> {
         let Some(limit) = &self.limit else {
             return Ok(());
         };
         let key = RateKey::new("operator.read", op.subject());
-        limit.limiter.require(&key, limit.rate).await
+        limit
+            .limiter
+            .require(&key, limit.rate)
+            .await
+            .map_err(undetermined)
     }
 
     fn reports_of(&self, shard: &ShardId) -> Option<Arc<dyn ShardReports>> {
@@ -239,9 +244,10 @@ fn shards_failed<'a>(failures: impl IntoIterator<Item = &'a ShardFailure>) -> Ve
     out
 }
 
-/// A catalog error as the request's answer: one that did not answer is 503 with `Retry-After`
+/// An error as an operator request's answer: a dependency that did not answer (the catalog,
+/// the request limiter, the audit append of a denial) is 503 with `Retry-After`
 /// (undetermined, K11.6); anything else is unchanged.
-fn undetermined(err: AppError) -> AppError {
+pub fn undetermined(err: AppError) -> AppError {
     let unanswered = matches!(
         err.code(),
         ErrorCode::Unavailable | ErrorCode::ShardUnavailable

@@ -12,6 +12,7 @@ use std::time::Duration;
 use axum::body::Body;
 use axum::http::{Method, Request, StatusCode, header};
 use http_body_util::BodyExt;
+use rustdrive_application::AppError;
 use rustdrive_application::auth::Authenticator;
 use rustdrive_application::fakes::tenant_directory::FakeTenantDirectory;
 use rustdrive_application::fakes::{
@@ -21,9 +22,9 @@ use rustdrive_application::fakes::{
 use rustdrive_application::operator::{
     AnswerCache, NodeInfo, OperatorLimit, OperatorServices, OperatorShard,
 };
-use rustdrive_application::ports::Clock;
 use rustdrive_application::ports::auth::{Grants, Identity};
 use rustdrive_application::ports::tenant_moves::{MoveId, TenantMove};
+use rustdrive_application::ports::{Clock, RateKey, RateLimiter};
 use rustdrive_application::tenancy::TenantRouter;
 use rustdrive_application::tenancy::reports::AuditState;
 use rustdrive_domain::shard::{
@@ -341,6 +342,48 @@ async fn an_undecided_caller_is_503_with_retry_after() {
     assert_eq!(answer.status, StatusCode::SERVICE_UNAVAILABLE);
     assert_eq!(answer.body["code"], "unavailable");
     assert!(answer.retry_after.is_some());
+}
+
+#[tokio::test]
+async fn an_unreachable_request_limiter_is_503_with_retry_after() {
+    let mut w = Fixture::new();
+    w.services.limit = Some(OperatorLimit {
+        limiter: Arc::new(DownLimiter),
+        rate: Rate::per_minute(60),
+    });
+    let answer = get(w.app(), "/v1/operator/overview", OPERATOR).await;
+    assert_eq!(answer.status, StatusCode::SERVICE_UNAVAILABLE);
+    assert_eq!(answer.body["code"], "unavailable");
+    assert!(answer.retry_after.is_some());
+}
+
+#[tokio::test]
+async fn a_denial_whose_audit_append_fails_is_503_with_retry_after() {
+    let w = Fixture::new();
+    w.tenants.uow.fail_next_commit();
+    let answer = get(w.app(), "/v1/operator/overview", ACME_ADMIN).await;
+    assert_eq!(answer.status, StatusCode::SERVICE_UNAVAILABLE);
+    assert_eq!(answer.body["code"], "unavailable");
+    assert!(answer.retry_after.is_some());
+}
+
+/// A request limiter whose store does not answer, as an unreachable catalog would.
+#[derive(Debug)]
+struct DownLimiter;
+
+#[async_trait::async_trait]
+impl RateLimiter for DownLimiter {
+    async fn acquire(&self, _: &RateKey, _: Rate) -> Result<Result<(), Duration>, AppError> {
+        Err(AppError::unavailable("the catalog did not answer"))
+    }
+
+    async fn check(&self, _: &RateKey, _: Rate) -> Result<Result<(), Duration>, AppError> {
+        Err(AppError::unavailable("the catalog did not answer"))
+    }
+
+    async fn release(&self, _: &RateKey, _: Rate) -> Result<(), AppError> {
+        Err(AppError::unavailable("the catalog did not answer"))
+    }
 }
 
 #[tokio::test]

@@ -199,6 +199,37 @@ async fn the_request_limit_is_per_subject() {
         .unwrap();
 }
 
+/// A request limiter whose store does not answer, as an unreachable catalog would.
+#[derive(Debug)]
+struct DownLimiter;
+
+#[async_trait::async_trait]
+impl crate::ports::rate_limiter::RateLimiter for DownLimiter {
+    async fn acquire(&self, _: &RateKey, _: Rate) -> Result<Result<(), Duration>, AppError> {
+        Err(AppError::unavailable("the catalog did not answer"))
+    }
+
+    async fn check(&self, _: &RateKey, _: Rate) -> Result<Result<(), Duration>, AppError> {
+        Err(AppError::unavailable("the catalog did not answer"))
+    }
+
+    async fn release(&self, _: &RateKey, _: Rate) -> Result<(), AppError> {
+        Err(AppError::unavailable("the catalog did not answer"))
+    }
+}
+
+#[tokio::test]
+async fn a_limiter_that_does_not_answer_is_503_with_retry_after() {
+    let mut world = World::new();
+    world.services.limit = Some(OperatorLimit {
+        limiter: Arc::new(DownLimiter),
+        rate: Rate::per_minute(1),
+    });
+    let err = world.services.admit(&op()).await.unwrap_err();
+    assert_eq!(err.code(), ErrorCode::Unavailable);
+    assert_eq!(err.retry_after(), Some(RETRY_AFTER));
+}
+
 // --- overview and shards --------------------------------------------------------------------
 
 #[tokio::test]

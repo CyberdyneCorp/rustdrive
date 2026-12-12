@@ -3,7 +3,8 @@
 //! The caller must carry the `rustdrive:admin` scope (403 `insufficient_scope`) and hold
 //! `drive.operator.read` in the operator organization (403 `forbidden`, recorded as an
 //! `authz.denied` event in the caller's tenant). An undecided caller (role claims missing, the
-//! identity provider or the catalog unreachable) is 503 with `Retry-After`, never 200 or 403.
+//! identity provider, the catalog, the request limiter or the denial's audit append
+//! unreachable) is 503 with `Retry-After`, never 200 or 403.
 //! The per-subject request limit is taken last (429 `rate_limited`).
 //!
 //! The operator services reach a handler only as a request extension that the runtime layers
@@ -19,7 +20,7 @@ use axum::middleware::Next;
 use axum::response::Response;
 use rustdrive_application::auth::permissions::authorize_install_permission;
 use rustdrive_application::metrics::record_operator_request;
-use rustdrive_application::operator::{OperatorContext, OperatorServices};
+use rustdrive_application::operator::{OperatorContext, OperatorServices, undetermined};
 use rustdrive_application::{AppError, RequestContext};
 use rustdrive_domain::{InstallPermission, Scope, TenantId};
 
@@ -53,7 +54,7 @@ impl FromRequestParts<AppState> for RequireOperator {
         if let Some(caller) = parts.extensions.get::<Caller>() {
             let _ = caller.0.set(ctx.subject.as_str().to_owned());
         }
-        authorize(state, &ctx).await?;
+        authorize(state, &ctx).await.map_err(undetermined)?;
         let op = OperatorContext::authorize(&ctx)?;
         services.admit(&op).await?;
         Ok(Self {
