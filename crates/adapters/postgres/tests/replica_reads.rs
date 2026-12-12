@@ -461,7 +461,7 @@ async fn sign_in(s: &Services, rebac: &FakeRebac, subject: &str) -> RequestConte
     let tenant = provisioner.resolve(&caller).await.unwrap();
     rebac.add_org_member(&OrgId::new(ORG), &SubjectId::new(subject));
     RequestContext {
-        install_permissions: Default::default(),
+        install_permissions: std::collections::BTreeSet::new(),
         tenant,
         subject: SubjectId::new(subject),
         permissions: permissions_for(&roles),

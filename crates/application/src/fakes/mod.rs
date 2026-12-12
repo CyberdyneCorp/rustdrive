@@ -698,7 +698,7 @@ impl FakeWorld {
     pub fn ctx(&self, subject: &str) -> RequestContext {
         let roles = BTreeSet::from([Role::Member]);
         RequestContext {
-            install_permissions: Default::default(),
+            install_permissions: std::collections::BTreeSet::new(),
             tenant: self.tenant,
             subject: SubjectId::new(subject),
             permissions: crate::auth::roles::permissions_for(&roles),

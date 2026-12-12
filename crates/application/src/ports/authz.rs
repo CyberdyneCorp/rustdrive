@@ -73,7 +73,7 @@ pub trait AuthzPort: Send + Sync + fmt::Debug {
         let mut out = Vec::with_capacity(users.len());
         for user in users {
             let as_user = RequestContext {
-                install_permissions: Default::default(),
+                install_permissions: std::collections::BTreeSet::new(),
                 tenant: ctx.tenant,
                 subject: user.clone(),
                 roles: BTreeSet::new(),
@@ -145,7 +145,7 @@ mod tests {
     async fn readers_among_judges_each_user_without_the_callers_roles() {
         let roles = BTreeSet::from([Role::Admin]);
         let admin = RequestContext {
-            install_permissions: Default::default(),
+            install_permissions: std::collections::BTreeSet::new(),
             tenant: TenantId::from_uuid(Uuid::from_u128(1)),
             subject: SubjectId::new("root"),
             permissions: crate::auth::roles::permissions_for(&roles),

@@ -25,7 +25,7 @@ const TOKEN: &str = "admin";
 fn app() -> axum::Router {
     let auth = FakeAuthenticator::default();
     let ctx = RequestContext {
-        install_permissions: Default::default(),
+        install_permissions: std::collections::BTreeSet::new(),
         tenant: TenantId::from_uuid(uuid::Uuid::now_v7()),
         subject: SubjectId::new("alice"),
         roles: [Role::Admin].into(),

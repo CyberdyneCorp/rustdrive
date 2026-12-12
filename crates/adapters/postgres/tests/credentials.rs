@@ -142,7 +142,7 @@ async fn world() -> Option<World> {
         .await
         .unwrap();
     let alice = RequestContext {
-        install_permissions: Default::default(),
+        install_permissions: std::collections::BTreeSet::new(),
         tenant,
         subject: SubjectId::new("alice"),
         permissions: permissions_for(&roles),

@@ -273,7 +273,7 @@ mod tests {
 
     fn caller(scopes: &[Scope]) -> RequestContext {
         RequestContext {
-            install_permissions: Default::default(),
+            install_permissions: std::collections::BTreeSet::new(),
             tenant: rustdrive_domain::TenantId::from_uuid(Uuid::from_u128(1)),
             subject: rustdrive_domain::SubjectId::new("agent"),
             roles: std::collections::BTreeSet::new(),

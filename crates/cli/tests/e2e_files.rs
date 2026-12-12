@@ -521,6 +521,7 @@ fn node(id: Uuid, name: &str, kind: FileKind, size: u64) -> File {
 
 async fn me() -> Json<Me> {
     Json(Me {
+        install_permissions: Vec::new(),
         subject: "mock".into(),
         tenant_id: Uuid::nil(),
         roles: vec!["member".into()],

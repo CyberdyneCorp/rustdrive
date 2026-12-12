@@ -183,7 +183,7 @@ impl TwoShards {
         .await
         .unwrap();
         RequestContext {
-            install_permissions: Default::default(),
+            install_permissions: std::collections::BTreeSet::new(),
             tenant,
             subject: SubjectId::new("root"),
             permissions: permissions_for(&roles),

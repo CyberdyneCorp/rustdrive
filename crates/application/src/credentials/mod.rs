@@ -49,7 +49,7 @@ impl Principal {
         };
         Self {
             ctx: RequestContext {
-                install_permissions: Default::default(),
+                install_permissions: std::collections::BTreeSet::new(),
                 tenant: credential.tenant,
                 subject: credential.subject.clone(),
                 roles: grant.roles,

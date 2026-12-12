@@ -390,7 +390,7 @@ async fn place(catalog: &CatalogDb, shard: &ShardDb, subject: &str) -> RequestCo
     let mut permissions = permissions_for(&roles);
     permissions.insert(Permission::PublishSite);
     RequestContext {
-        install_permissions: Default::default(),
+        install_permissions: std::collections::BTreeSet::new(),
         tenant,
         subject: SubjectId::new(subject),
         permissions,
