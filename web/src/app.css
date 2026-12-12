@@ -1,6 +1,6 @@
 /*
  * Design tokens and base styles (visual-refresh V1). Components use these tokens, never literal
- * colors. The dark theme overrides every --color-* token; src/app.css.test.ts checks that and the
+ * colors. The dark theme overrides every --color-* token; src/tokens.test.ts checks that and the
  * AA contrast of text and accent on both themes. No web fonts: the CSP has font-src 'self'.
  */
 :root {

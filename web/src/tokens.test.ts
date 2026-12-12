@@ -1,4 +1,4 @@
-import { readFileSync } from 'node:fs';
+import { readdirSync, readFileSync } from 'node:fs';
 import { describe, expect, it } from 'vitest';
 
 /** The design tokens of app.css (visual-refresh V1): both themes, every color, AA contrast. */
@@ -26,6 +26,13 @@ function channel(hex: string, offset: number): number {
 function luminance(hex: string): number {
 	expect(hex, 'contrast-checked tokens are #rrggbb').toMatch(/^#[0-9a-f]{6}$/i);
 	return 0.2126 * channel(hex, 1) + 0.7152 * channel(hex, 3) + 0.0722 * channel(hex, 5);
+}
+
+/** `color-mix(in srgb, a share%, b)` of two #rrggbb colors, as #rrggbb. */
+function mix(a: string, b: string, share: number): string {
+	const at = (hex: string, offset: number) => parseInt(hex.slice(offset, offset + 2), 16);
+	const channels = [1, 3, 5].map((offset) => Math.round(at(a, offset) * share + at(b, offset) * (1 - share)));
+	return `#${channels.map((value) => value.toString(16).padStart(2, '0')).join('')}`;
 }
 
 /** The WCAG 2 contrast ratio of two #rrggbb colors. */
@@ -85,5 +92,56 @@ describe('design tokens', () => {
 	it('computes contrast as WCAG does', () => {
 		expect(contrast('#000000', '#ffffff')).toBeCloseTo(21, 5);
 		expect(contrast('#777777', '#ffffff')).toBeCloseTo(4.48, 2);
+	});
+
+	it('mixes colors as color-mix in srgb does', () => {
+		expect(mix('#ffffff', '#000000', 0.5)).toBe('#808080');
+		expect(mix('#ff0000', '#0000ff', 0.25)).toBe('#4000bf');
+	});
+});
+
+/** The tint LabelChips.svelte puts behind a chip's name: 14% of the label color over the surface. */
+const CHIP_TINT = 0.14;
+const chips = readFileSync(new URL('./lib/views/labels/LabelChips.svelte', import.meta.url), 'utf8');
+
+describe('label chips', () => {
+	it('draw the name in the text color and tint only the background with the label color', () => {
+		const chipRule = /\.chip \{([^}]*)\}/.exec(chips)?.[1] ?? '';
+		expect(chipRule).toMatch(/\bcolor: var\(--color-text\);/);
+		expect(chipRule).toContain(`color-mix(in srgb, var(--label-color) ${Math.round(CHIP_TINT * 100)}%, var(--color-surface))`);
+	});
+
+	for (const [theme, tokens] of [
+		['light', light],
+		['dark', dark]
+	] as const) {
+		it(`stay AA readable for black, white, yellow and green labels on the ${theme} theme`, () => {
+			for (const label of ['#000000', '#ffffff', '#ffff00', '#00ff00', '#0000ff']) {
+				const tint = mix(label, tokens.get('--color-surface')!, CHIP_TINT);
+				const ratio = contrast(tokens.get('--color-text')!, tint);
+				expect(ratio, `text on a ${label} chip: ${ratio.toFixed(2)}`).toBeGreaterThanOrEqual(4.5);
+			}
+		});
+	}
+});
+
+/** Every view and route source file: components take their colors from the tokens. */
+function sources(dir: URL): string[] {
+	return readdirSync(dir, { recursive: true, encoding: 'utf8' })
+		.filter((file) => /\.(svelte|ts)$/.test(file) && !/\.test\.ts$/.test(file))
+		.map((file) => new URL(file, dir).pathname);
+}
+
+describe('components', () => {
+	const files = [...sources(new URL('./lib/views/', import.meta.url)), ...sources(new URL('./routes/', import.meta.url))];
+
+	it('finds the component sources', () => {
+		expect(files.some((file) => file.endsWith('/ui/Menu.svelte'))).toBe(true);
+	});
+
+	it('use the tokens, not literal colors', () => {
+		const literal = /#[0-9a-f]{3}(?:[0-9a-f]{3})?(?:[0-9a-f]{2})?\b|\b(?:rgba?|hsla?)\(/i;
+		const offenders = files.filter((file) => literal.test(readFileSync(file, 'utf8')));
+		expect(offenders).toEqual([]);
 	});
 });

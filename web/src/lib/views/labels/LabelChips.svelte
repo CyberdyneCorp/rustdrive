@@ -48,11 +48,14 @@
 		font-weight: 600;
 		line-height: 1.375rem;
 		white-space: nowrap;
-		color: color-mix(in srgb, var(--label-color) 65%, var(--color-text));
+		/* The name keeps the text color: a user-chosen label color may be too light or dark to read. */
+		color: var(--color-text);
 		background: color-mix(in srgb, var(--label-color) 14%, var(--color-surface));
 		border: 1px solid color-mix(in srgb, var(--label-color) 26%, transparent);
 	}
 	.swatch {
+		flex: none;
+		box-shadow: 0 0 0 1px color-mix(in srgb, var(--color-text) 20%, transparent);
 		width: 0.5rem;
 		height: 0.5rem;
 		border-radius: 50%;
