@@ -41,8 +41,43 @@ pub(crate) fn expiry(lifetime: Option<Duration>) -> Result<Option<OffsetDateTime
         .transpose()
 }
 
+/// How long before its expiry a link or file request shows as `expiring`.
+const EXPIRING_SOON: time::Duration = time::Duration::days(7);
+
+/// The status word of something that expires at `expires_at`: `expired`, `expiring` (within
+/// [`EXPIRING_SOON`]) or `live`.
+pub(crate) fn expiry_status(
+    expires_at: Option<OffsetDateTime>,
+    now: OffsetDateTime,
+    live: &'static str,
+) -> &'static str {
+    match expires_at {
+        Some(at) if at <= now => "expired",
+        Some(at) if at - now <= EXPIRING_SOON => "expiring",
+        _ => live,
+    }
+}
+
 /// An instant as people and scripts read it (RFC 3339), or `never`.
 pub(crate) fn when(at: Option<OffsetDateTime>) -> String {
     at.and_then(|at| at.format(&Rfc3339).ok())
         .unwrap_or_else(|| "never".to_owned())
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn expiries_are_expired_expiring_or_live() {
+        let now = OffsetDateTime::UNIX_EPOCH;
+        let status = |days: Option<i64>| {
+            expiry_status(days.map(|d| now + time::Duration::days(d)), now, "active")
+        };
+        assert_eq!(status(None), "active");
+        assert_eq!(status(Some(30)), "active");
+        assert_eq!(status(Some(7)), "expiring");
+        assert_eq!(status(Some(0)), "expired");
+        assert_eq!(status(Some(-1)), "expired");
+    }
 }

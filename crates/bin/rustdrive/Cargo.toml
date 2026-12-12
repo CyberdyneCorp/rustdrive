@@ -12,7 +12,8 @@ workspace = true
 
 [features]
 # `rustdrive tui` (decision D-4c.3). Off by default so server images and CLI-only builds carry
-# none of Termite's dependencies; release CLI builds enable it.
+# no full-screen client; release CLI builds enable it. Termite itself is in every build since
+# visual-refresh (D10 reversed): the client commands style their output with it.
 tui = ["dep:rustdrive-tui"]
 
 [dependencies]

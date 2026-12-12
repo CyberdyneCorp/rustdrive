@@ -11,6 +11,7 @@ use uuid::Uuid;
 
 use crate::exit::{Exit, Failure};
 use crate::paths::RemotePath;
+use crate::pretty::{self, Span, Tone};
 use crate::session::Connection;
 
 /// Children fetched per listing request (the API's maximum).
@@ -169,6 +170,21 @@ impl NodeView {
         } else {
             self.name.clone()
         }
+    }
+
+    /// The display name, folders in bold blue and shortcuts like links.
+    pub fn name_span(&self) -> Span {
+        let tone = match self.kind {
+            FileKind::Folder => Tone::Folder,
+            FileKind::Shortcut => Tone::Link,
+            FileKind::File => Tone::Plain,
+        };
+        Span::new(self.display_name(), tone)
+    }
+
+    /// The display name, styled: what `mv` and `cp` print on a terminal.
+    pub fn styled_name(&self) -> Option<String> {
+        pretty::line(vec![self.name_span()])
     }
 }
 

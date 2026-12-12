@@ -6,13 +6,18 @@
 //!
 //! Commands write through [`Io`], never to the process's streams directly, so the end-to-end
 //! tests run them in process and read what they printed (decision C14).
+//!
+//! On a terminal, human output is styled with Termite ([`crate::pretty`], visual-refresh V4):
+//! a printer gives both its plain text and its styled rendering, and [`Output`] picks one.
 
 use std::io::{self, IsTerminal, Read, Write};
 
 use serde::Serialize;
 use serde_json::{Value, json};
 
+use crate::args::ClientGlobals;
 use crate::exit::{Exit, Failure};
+use crate::pretty::{self, Progress, Styling, Terminal};
 
 /// The streams of one command run.
 pub struct Io<'a> {
@@ -47,35 +52,71 @@ pub fn with_std_io<R>(f: impl FnOnce(&mut Io<'_>) -> R) -> R {
 }
 
 /// How results are printed.
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
 pub struct Output {
     pub json: bool,
+    /// Where human output is styled.
+    pub styling: Styling,
 }
 
 impl Output {
-    /// Prints `value`: as JSON with `--json`, else as `human` renders it.
+    /// The output `globals` ask for on `terminal`.
+    pub fn new(globals: &ClientGlobals, terminal: &Terminal) -> Self {
+        Self {
+            json: globals.json,
+            styling: Styling::decide(globals.color, globals.json, terminal),
+        }
+    }
+
+    /// Prints `value`: as JSON with `--json`, else as `human` renders it, never styled.
     pub fn print<T: Serialize>(
         self,
         io: &mut Io<'_>,
         value: &T,
         human: impl FnOnce(&T) -> String,
     ) -> Result<(), Failure> {
+        self.show(io, value, human, |_| None)
+    }
+
+    /// Prints `value`: as JSON with `--json`, styled by `styled` when stdout is styled, else
+    /// as `plain` renders it. `styled` returns `None` when Termite cannot lay the value out;
+    /// the plain text is printed then.
+    pub fn show<T: Serialize>(
+        self,
+        io: &mut Io<'_>,
+        value: &T,
+        plain: impl FnOnce(&T) -> String,
+        styled: impl FnOnce(&T) -> Option<String>,
+    ) -> Result<(), Failure> {
         let text = if self.json {
             serde_json::to_string_pretty(value)
                 .map_err(|e| Failure::new(Exit::Failure, format!("cannot encode JSON: {e}")))?
+        } else if self.styling.stdout {
+            styled(value).unwrap_or_else(|| plain(value))
         } else {
-            human(value)
+            plain(value)
         };
         writeln!(io.out, "{text}").map_err(|e| write_failed(&e))
+    }
+
+    /// The transfer progress bar on `io`'s stderr: drawn only when styling allows it, and
+    /// fitted to the terminal's width.
+    pub fn progress<'a>(self, io: &'a mut Io<'_>) -> Progress<'a> {
+        let shown = self.styling.progress;
+        let columns = shown.then(pretty::progress::terminal_columns).flatten();
+        Progress::new(shown, &mut *io.err).fit(columns)
     }
 
     /// Reports `failure` on stderr and returns its exit code.
     pub fn fail(self, io: &mut Io<'_>, failure: &Failure) -> Exit {
         let exit = failure.exit;
+        let styled = (!self.json && self.styling.stderr)
+            .then(|| pretty::error(&failure.message))
+            .flatten();
         let line = if self.json {
             problem_json(failure).to_string()
         } else {
-            format!("rustdrive: {}", failure.message)
+            styled.unwrap_or_else(|| format!("rustdrive: {}", failure.message))
         };
         // Nothing better to do when stderr itself is gone.
         let _ = writeln!(io.err, "{line}");
@@ -130,16 +171,19 @@ mod tests {
         let value = json!({ "subject": "alice" });
         let json = capture(|io| {
             assert!(
-                Output { json: true }
-                    .print(io, &value, |_| "unused".into())
-                    .is_ok()
+                Output {
+                    json: true,
+                    ..Output::default()
+                }
+                .print(io, &value, |_| "unused".into())
+                .is_ok()
             );
         });
         let printed: serde_json::Value = serde_json::from_slice(&json.out).unwrap_or_default();
         assert_eq!(printed, value);
         let human = capture(|io| {
             assert!(
-                Output { json: false }
+                Output::default()
                     .print(io, &value, |v| format!("user {}", v["subject"]))
                     .is_ok()
             );
@@ -151,12 +195,16 @@ mod tests {
     fn failures_go_to_stderr_with_their_exit_code() {
         let failure = Failure::new(Exit::Forbidden, "no share rights");
         let human = capture(|io| {
-            assert_eq!(Output { json: false }.fail(io, &failure), Exit::Forbidden);
+            assert_eq!(Output::default().fail(io, &failure), Exit::Forbidden);
         });
         assert_eq!(text(&human.out), "");
         assert_eq!(text(&human.err), "rustdrive: no share rights\n");
         let json = capture(|io| {
-            Output { json: true }.fail(io, &failure);
+            Output {
+                json: true,
+                ..Output::default()
+            }
+            .fail(io, &failure);
         });
         let printed: serde_json::Value = serde_json::from_slice(&json.err).unwrap_or_default();
         assert_eq!(
@@ -192,7 +240,11 @@ mod tests {
             ..Failure::new(Exit::Gone, "Gone: resync")
         };
         let json = capture(|io| {
-            Output { json: true }.fail(io, &failure);
+            Output {
+                json: true,
+                ..Output::default()
+            }
+            .fail(io, &failure);
         });
         let printed: serde_json::Value = serde_json::from_slice(&json.err).unwrap_or_default();
         assert_eq!(

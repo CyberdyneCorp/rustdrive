@@ -40,7 +40,9 @@ Icons are a small hand-picked set of SVG paths (folder, file, file types, share,
 The stack suite and unit tests find elements by role and accessible name ("Share", "Rename", "Create link", ...). Every action keeps its accessible name when it becomes an IconButton or a menu item. Row actions move into a "More actions for <name>" menu. Star, Share and Download stay as visible icon buttons with labels. Tests that clicked a row button open the menu first. Tests change only where the markup has to.
 
 ### V4 CLI styling through a headless Termite frame
-`crates/cli/src/pretty/` builds a Termite `Node` tree for a result (a table, a key-value panel or a status line). It renders it with `Session::headless` at the terminal's width and the needed height, then encodes the `Frame` as text with SGR escape sequences (16- and 256-color, bold, dim). The encoder is about 100 lines in `pretty/ansi.rs`, with unit tests on fixed frames. Progress bars use Termite's progress indicator, redrawn in place on stderr with `\r`, at most 10 times a second.
+`crates/cli/src/pretty/` builds a Termite `Node` tree for a result (a table, a key-value panel or a status line). It renders it with `Session::headless` at the result's natural width (the widest line, or the sum of the table's column widths) and the needed height, then encodes the `Frame` as text with SGR escape sequences (16- and 256-color, bold, dim). Nothing is clipped: on a narrower terminal a wide table wraps, as the plain output does. The encoder is about 100 lines in `pretty/ansi.rs`, with unit tests on fixed frames. Progress bars use Termite's progress indicator, redrawn in place on stderr with `\r`, at most 10 times a second. The bar is narrowed to the terminal's width less one column (its track first, then its byte counts are dropped), so the redraw never wraps; when the width is unknown it takes its widest form, a 40-cell track and percentage.
+
+Only the client commands are styled. The operator commands (`serve`, `migrate`, `admin ...`, including `admin keys` and the shard reports) live in the binary, load the server configuration and keep their plain output, documented in `docs/keys.md` and `docs/operations.md`.
 
 Styled output is used only when all of these hold:
 - stdout (or stderr, for progress) is a terminal;
@@ -50,7 +52,7 @@ Styled output is used only when all of these hold:
 
 `--color always|never|auto` overrides the check; `auto` is the default. Otherwise the CLI prints exactly what it prints today. The existing e2e tests, which run in process and are not terminals, keep passing unchanged. New tests render each printer with color forced on and compare snapshots.
 
-Alternative considered: `termite-render` only, without a session. Rejected: tables and panels would need their own layout, and the headless session gives Termite's layout and theme. Revisit if start-up cost shows: `ls` must stay under 50 ms of added time, measured in a test.
+Alternative considered: `termite-render` only, without a session. Rejected: tables and panels would need their own layout, and the headless session gives Termite's layout and theme. Revisit if start-up cost shows: `ls` must stay under 50 ms of added time, measured in a test. Termite does no work before a printer runs, so the added time is the rendering: a release-build test styles a 200-entry folder both ways under 50 ms (about 10 ms measured on 2026-12-12), run by the `styling-budget` job of `cli.yml`; debug runs only check it finishes within a second.
 
 ### V5 D10 reversed, CI check narrowed
 `rustdrive-cli` depends on `termite-tui`, at the same tag and commit as `crates/tui`, with the license already recorded in `docs/licenses.md` (or wherever D-4c.3 recorded it). The `termite-free` job checks that these crates have no Termite in their normal and build tree:

@@ -16,17 +16,40 @@ def graph_with_cli(deps: set[str]) -> dict[str, tuple[set[str], set[str]]]:
     }
 
 
-class CliStaysTermiteFree(unittest.TestCase):
-    def test_a_client_only_cli_passes(self) -> None:
-        self.assertEqual(violations(graph_with_cli({"rustdrive-client", "clap"}), {}), [])
+class TermiteStaysOutOfTheServerAndTheClient(unittest.TestCase):
+    def test_the_cli_may_use_termite(self) -> None:
+        self.assertEqual(violations(graph_with_cli({"rustdrive-client", "termite-tui"}), {}), [])
 
-    def test_a_direct_termite_dependency_fails(self) -> None:
-        found = violations(graph_with_cli({"rustdrive-client", "termite-tui"}), {})
-        self.assertEqual(found, ["rustdrive-cli must not depend on Termite"])
-
-    def test_termite_through_the_tui_crate_fails(self) -> None:
+    def test_the_cli_still_may_not_use_the_tui_crate(self) -> None:
         found = violations(graph_with_cli({"rustdrive-client", "rustdrive-tui"}), {})
-        self.assertIn("rustdrive-cli must not depend on Termite", found)
+        self.assertEqual(found, ["rustdrive-cli must not depend on ['rustdrive-tui']"])
+
+    def test_the_client_and_the_core_may_not_use_termite(self) -> None:
+        graph = {
+            "rustdrive-client": (set(), {"termite-tui"}),
+            "rustdrive-domain": (set(), {"termite-render"}),
+        }
+        self.assertEqual(
+            violations(graph, {}),
+            [
+                "rustdrive-client must not depend on Termite",
+                "rustdrive-domain must not depend on Termite",
+            ],
+        )
+
+    def test_adapters_and_interfaces_may_not_use_termite(self) -> None:
+        graph = {
+            "rustdrive-s3x": (set(), {"termite-tui"}),
+            "rustdrive-httpx": (set(), {"rustdrive-tui"}),
+        }
+        kinds = {"rustdrive-s3x": "adapter", "rustdrive-httpx": "interface"}
+        self.assertEqual(
+            violations(graph, kinds),
+            [
+                "rustdrive-httpx must not depend on Termite",
+                "rustdrive-s3x must not depend on Termite",
+            ],
+        )
 
     def test_the_cli_may_not_reach_the_server_crates(self) -> None:
         found = violations(graph_with_cli({"rustdrive-client"}) | {

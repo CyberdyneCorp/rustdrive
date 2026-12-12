@@ -11,6 +11,7 @@ use serde_json::Value;
 use crate::args::{MetaArgs, MetaCommand, MetaWriteArgs};
 use crate::exit::{Exit, Failure};
 use crate::output::Io;
+use crate::pretty::{self, Span, Tone};
 use crate::session::Context;
 
 /// What `meta rm` prints.
@@ -76,16 +77,29 @@ async fn remove(args: &MetaArgs, ctx: Context<'_>, io: &mut Io<'_>) -> Result<()
         path: args.path.to_string(),
         namespace: args.namespace.clone(),
     };
-    ctx.output.print(io, &done, |d| {
-        format!("removed {} from {}", d.namespace, d.path)
-    })
+    ctx.output.show(
+        io,
+        &done,
+        |d| format!("removed {} from {}", d.namespace, d.path),
+        |d| {
+            pretty::line(vec![
+                Span::status("removed"),
+                Span::plain(" "),
+                Span::new(d.namespace.clone(), Tone::Strong),
+                Span::plain(format!(" from {}", d.path)),
+            ])
+        },
+    )
 }
 
-/// `--json`: the namespace; otherwise its document, pretty-printed.
+/// `--json`: the namespace; otherwise its document, pretty-printed (in color on a terminal).
 fn print_doc(ctx: Context<'_>, io: &mut Io<'_>, doc: &MetadataDocument) -> Result<(), Failure> {
-    ctx.output.print(io, doc, |doc| {
-        serde_json::to_string_pretty(&doc.doc).unwrap_or_else(|_| doc.doc.to_string())
-    })
+    ctx.output.show(
+        io,
+        doc,
+        |doc| serde_json::to_string_pretty(&doc.doc).unwrap_or_else(|_| doc.doc.to_string()),
+        |doc| pretty::json(&doc.doc),
+    )
 }
 
 /// The JSON document to write: the argument, the `--file`, or stdin.
