@@ -8,10 +8,9 @@
 //! and are renamed into place once complete.
 
 use std::fs;
-use std::io::{IsTerminal, Read, Seek, SeekFrom, Write};
+use std::io::{Read, Seek, SeekFrom, Write};
 use std::path::{Component, Path, PathBuf};
 
-use indicatif::{ProgressBar, ProgressStyle};
 use rustdrive_client::resume::{ResumeError, ResumeKey};
 use rustdrive_client::types::files::{CopyFileRequest, File, FileKind};
 use rustdrive_client::{ByteStream, DownloadOptions, NewUpload, UploadTarget};
@@ -22,6 +21,7 @@ use crate::args::CpArgs;
 use crate::exit::{Exit, Failure};
 use crate::output::Io;
 use crate::paths::{Location, RemotePath};
+use crate::pretty::Progress;
 use crate::remote::{Lookup, NodeView};
 use crate::session::{Connection, Context, Environment};
 
@@ -45,9 +45,9 @@ pub async fn run(args: CpArgs, ctx: Context<'_>, io: &mut Io<'_>) -> Result<(), 
         (Location::Local(source), Location::Remote(destination)) => {
             let mut connection = ctx.connect().await?;
             let target = upload_target(&mut connection, &destination, &source).await?;
-            let bar = progress_bar(ctx, io);
-            let file = upload(&connection, ctx.env, &source, target, &bar).await?;
-            bar.finish_and_clear();
+            let mut progress = ctx.output.progress(io);
+            let file = upload(&connection, ctx.env, &source, target, &mut progress).await?;
+            drop(progress);
             print_node(ctx, io, &file)
         }
         (Location::Remote(source), Location::Local(destination)) => {
@@ -141,7 +141,7 @@ pub(crate) async fn upload(
     env: &Environment,
     local: &Path,
     target: UploadTarget,
-    bar: &ProgressBar,
+    progress: &mut Progress<'_>,
 ) -> Result<File, Failure> {
     let size = local_file_size(local)?;
     let mime_type = mime_type(local);
@@ -163,9 +163,9 @@ pub(crate) async fn upload(
         let bytes = fs::read(local).map_err(|e| local_failure(local, &e))?;
         return Ok(client.upload_file(&target, mime_type, bytes).await?);
     }
-    bar.set_length(size);
+    progress.set_length(size);
     let upload = Resumable::start(connection, env, local, target, size, mime_type).await?;
-    let file_id = send_chunks(connection, local, &upload, chunk, bar).await?;
+    let file_id = send_chunks(connection, local, &upload, chunk, progress).await?;
     upload.finish(env)?;
     Ok(client.get_file(file_id).await?)
 }
@@ -256,12 +256,12 @@ async fn send_chunks(
     local: &Path,
     upload: &Resumable,
     chunk: u64,
-    bar: &ProgressBar,
+    progress: &mut Progress<'_>,
 ) -> Result<Uuid, Failure> {
     let mut file = fs::File::open(local).map_err(|e| local_failure(local, &e))?;
     let mut offset = checked_offset(upload.offset, upload.size)?;
     loop {
-        bar.set_position(offset);
+        progress.set_position(offset);
         let bytes = read_chunk(&mut file, offset, chunk.min(upload.size - offset))
             .map_err(|e| local_failure(local, &e))?;
         let ack = connection
@@ -340,20 +340,6 @@ pub(crate) fn mime_type(path: &Path) -> &'static str {
     extension
         .and_then(|ext| TYPES.iter().find(|(e, _)| *e == ext).map(|(_, t)| *t))
         .unwrap_or("application/octet-stream")
-}
-
-/// A progress bar on stderr for people; hidden for scripts (`--json`, or not on a terminal).
-pub(crate) fn progress_bar(ctx: Context<'_>, io: &Io<'_>) -> ProgressBar {
-    if ctx.output.json || !io.interactive || !std::io::stderr().is_terminal() {
-        return ProgressBar::hidden();
-    }
-    let bar = ProgressBar::new(0);
-    if let Ok(style) =
-        ProgressStyle::with_template("{bar:30} {bytes}/{total_bytes} {bytes_per_sec} eta {eta}")
-    {
-        bar.set_style(style);
-    }
-    bar
 }
 
 /// Downloads the file at `source` to `destination` (a folder keeps the remote name).

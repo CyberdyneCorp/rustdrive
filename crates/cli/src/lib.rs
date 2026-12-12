@@ -1,5 +1,6 @@
 //! The `rustdrive` command-line client (phase 4b, decisions D-4b.4 and C11). It talks to the
-//! server only through `rustdrive-client` and never depends on Termite (D10, C15).
+//! server only through `rustdrive-client` (C15), and styles its human output on a terminal with
+//! Termite ([`pretty`]; decision D10, reversed in visual-refresh).
 //!
 //! The binary flattens [`ClientCommand`] into its commands and calls [`run`]; tests call
 //! [`execute_in`] in process with captured streams and a temporary [`Environment`] (C14).
@@ -10,6 +11,7 @@ mod commands;
 pub mod exit;
 pub mod output;
 pub mod paths;
+pub mod pretty;
 mod remote;
 pub mod session;
 
@@ -22,7 +24,7 @@ pub use session::Environment;
 
 /// Runs `command` on a current-thread runtime and returns the process exit code.
 pub fn run(command: ClientCommand, globals: &ClientGlobals, io: &mut Io<'_>) -> ExitCode {
-    let output = Output { json: globals.json };
+    let output = Output::new(globals, &pretty::Terminal::detect());
     let runtime = match tokio::runtime::Builder::new_current_thread()
         .enable_all()
         .build()
@@ -49,7 +51,7 @@ pub async fn execute_in(
     env: &Environment,
     io: &mut Io<'_>,
 ) -> Exit {
-    let output = Output { json: globals.json };
+    let output = Output::new(globals, &env.terminal);
     let ctx = session::Context {
         globals,
         env,

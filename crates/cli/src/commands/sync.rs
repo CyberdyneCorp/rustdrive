@@ -23,7 +23,7 @@ use serde_json::{Value, json};
 use sha2::{Digest, Sha256};
 use uuid::Uuid;
 
-use super::cp::{local_failure, progress_bar, upload};
+use super::cp::{local_failure, upload};
 use crate::args::SyncArgs;
 use crate::exit::{Exit, Failure};
 use crate::output::Io;
@@ -511,7 +511,7 @@ async fn mkdir(
 async fn send(
     connection: &Connection,
     ctx: Context<'_>,
-    io: &Io<'_>,
+    io: &mut Io<'_>,
     action: &Action,
     folders: &HashMap<String, Uuid>,
 ) -> Result<(), Failure> {
@@ -532,9 +532,9 @@ async fn send(
         Some(content) => content.clone(),
         None => hash_file(local).await?,
     };
-    let bar = progress_bar(ctx, io);
-    let file = upload(connection, ctx.env, local, target, &bar).await?;
-    bar.finish_and_clear();
+    let mut progress = ctx.output.progress(io);
+    let file = upload(connection, ctx.env, local, target, &mut progress).await?;
+    drop(progress);
     let after = hash_file(local).await?;
     let Some(record) = verified_record(&before, &after, &file) else {
         return Ok(());
