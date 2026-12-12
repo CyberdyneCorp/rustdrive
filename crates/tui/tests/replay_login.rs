@@ -7,6 +7,7 @@
 use std::sync::Arc;
 use std::time::{Duration, Instant};
 
+use rustdrive_tui::StartAt;
 use rustdrive_tui::app::{self, Start};
 use rustdrive_tui::remote::RemoteError;
 use rustdrive_tui::remote::fake::{Call, FAKE_TOKEN, FAKE_USER_CODE, FakeRemote};
@@ -70,9 +71,9 @@ fn screen(runtime: &mut Runtime) -> String {
 fn a_stored_session_starts_on_the_personal_drive() {
     let tokio = tokio();
     let fake = Arc::new(FakeRemote::demo());
-    let mut runtime = launch(&fake, &tokio, app::signed_in());
+    let mut runtime = launch(&fake, &tokio, app::signed_in(StartAt::Files));
     runtime.settle(SETTLE).unwrap();
-    assert_eq!(runtime.state().page, ScreenId::Browser);
+    assert_eq!(runtime.state().page(), ScreenId::Browser);
     let text = screen(&mut runtime);
     assert!(text.contains("Remote: My Drive\n"), "{text}");
     assert!(fake.calls().contains(&Call::Me));
@@ -85,22 +86,37 @@ fn without_a_session_the_login_screen_shows_the_url_and_code_then_the_drive() {
     let fake = Arc::new(FakeRemote::demo());
     fake.sign_out();
     fake.hold_login();
-    let mut runtime = launch(&fake, &tokio, app::signed_out());
+    let mut runtime = launch(&fake, &tokio, app::signed_out(StartAt::Files));
     step_until(&mut runtime, |r| {
         matches!(r.state().login.phase, Phase::Waiting(_))
     });
     let text = screen(&mut runtime);
-    assert!(text.starts_with("rustdrive | Sign in"), "{text}");
+    assert!(text.contains("Sign in to Rustdrive"), "{text}");
     assert!(
-        text.contains("  https://id.example.test/device\n"),
+        text.lines()
+            .any(|l| l.trim_matches([' ', '│']) == "https://id.example.test/device"),
         "{text}"
     );
     assert!(text.contains(&format!("  {FAKE_USER_CODE}")), "{text}");
+    // The verification URL is a link (OSC 8 where the terminal has them, task B.8).
+    let url = "https://id.example.test/device";
+    let (row, line) = text
+        .lines()
+        .enumerate()
+        .find(|(_, l)| l.trim_matches([' ', '│']) == url)
+        .unwrap();
+    let column = u16::try_from(line[..line.find(url).unwrap()].chars().count()).unwrap();
+    let frame = runtime.draw().unwrap();
+    let target = frame.text_target(column + 3, u16::try_from(row).unwrap());
+    assert!(
+        matches!(target, Some((_, termite::TextTarget::Link(href))) if href == url),
+        "{target:?}"
+    );
     snapshots().assert(&mut runtime.draw().unwrap(), "device_code");
 
     fake.approve_login();
     runtime.settle(SETTLE).unwrap();
-    assert_eq!(runtime.state().page, ScreenId::Browser);
+    assert_eq!(runtime.state().page(), ScreenId::Browser);
     let text = screen(&mut runtime);
     assert!(text.contains("Remote: My Drive\n"), "{text}");
     snapshots().assert(&mut runtime.draw().unwrap(), "approved");
@@ -117,9 +133,9 @@ fn a_denied_sign_in_stays_on_the_login_page_and_enter_tries_again() {
             message: "the sign-in request was denied".into(),
         },
     );
-    let mut runtime = launch(&fake, &tokio, app::signed_out());
+    let mut runtime = launch(&fake, &tokio, app::signed_out(StartAt::Files));
     runtime.settle(SETTLE).unwrap();
-    assert_eq!(runtime.state().page, ScreenId::Login);
+    assert_eq!(runtime.state().page(), ScreenId::Login);
     let text = screen(&mut runtime);
     assert!(text.contains("Sign-in failed: permission denied"), "{text}");
     snapshots().assert(&mut runtime.draw().unwrap(), "denied");
@@ -127,7 +143,7 @@ fn a_denied_sign_in_stays_on_the_login_page_and_enter_tries_again() {
     fake.recover(&Call::FinishLogin);
     runtime.press(rustdrive_tui::keys::Key::Enter).unwrap();
     runtime.settle(SETTLE).unwrap();
-    assert_eq!(runtime.state().page, ScreenId::Browser);
+    assert_eq!(runtime.state().page(), ScreenId::Browser);
 }
 
 #[test]
@@ -135,9 +151,9 @@ fn an_expired_stored_session_falls_back_to_the_login_page() {
     let tokio = tokio();
     let fake = Arc::new(FakeRemote::demo());
     fake.sign_out();
-    let mut runtime = launch(&fake, &tokio, app::signed_in());
+    let mut runtime = launch(&fake, &tokio, app::signed_in(StartAt::Files));
     runtime.settle(SETTLE).unwrap();
-    assert_eq!(runtime.state().page, ScreenId::Login);
+    assert_eq!(runtime.state().page(), ScreenId::Login);
     let text = screen(&mut runtime);
     assert!(
         text.contains("Your session has ended; sign in again."),

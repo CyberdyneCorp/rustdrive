@@ -619,7 +619,8 @@ fn section(lines: &mut Lines, rows: impl Iterator<Item = String>) {
 }
 
 fn created_rows(lines: &mut Lines, created: &Created) {
-    lines.label(format!("{} created: {}", created.what, created.url));
+    let row = format!("{} created: {}", created.what, created.url);
+    lines.node(|key| crate::ui::linkified(key, &row));
     lines.label("Enter copies the URL | Tab returns to the form");
     if created.copied {
         lines.label("Copied to the clipboard.");
@@ -751,6 +752,11 @@ impl Lines {
     fn label(&mut self, text: impl Into<String>) {
         let key = self.next_key();
         self.rows.push(Node::label(key, text));
+    }
+
+    fn node(&mut self, build: impl FnOnce(u64) -> Node) {
+        let key = self.next_key();
+        self.rows.push(build(key));
     }
 
     fn error(&mut self, text: impl Into<String>) {

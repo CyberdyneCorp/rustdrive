@@ -8,12 +8,12 @@
 use std::sync::Arc;
 use std::time::Duration;
 
-use rustdrive_tui::app;
 use rustdrive_tui::keys::{AUDIT_PERMISSION, Key};
 use rustdrive_tui::remote::Remote;
 use rustdrive_tui::remote::fake::FakeRemote;
 use rustdrive_tui::runtime::Runtime;
 use rustdrive_tui::screens::ScreenId;
+use rustdrive_tui::{StartAt, app};
 use termite::testing::Snapshots;
 use termite::{Session, Size, Theme};
 
@@ -30,7 +30,7 @@ fn tokio() -> tokio::runtime::Runtime {
 /// The TUI signed in on the demo drive, for a caller whose `GET /v1/me` grants `permissions`.
 fn start(tokio: &tokio::runtime::Runtime, permissions: &[&str]) -> Runtime {
     let session = Session::headless(Size::new(80, 16), Theme::default()).unwrap();
-    let (state, start) = app::signed_in();
+    let (state, start) = app::signed_in(StartAt::Files);
     let fake = FakeRemote::demo();
     for permission in permissions {
         fake.grant_permission(permission);

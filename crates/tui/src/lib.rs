@@ -8,17 +8,25 @@
 //! See `docs/tui.md` for the screens, the pinned Termite revision and its license.
 
 pub mod app;
+pub mod caps;
 pub mod cmd;
 pub mod keys;
+pub mod motion;
 pub mod msg;
+pub mod nav;
+pub mod refresh;
 pub mod remote;
 pub mod runtime;
 pub mod screens;
+pub mod settings;
 pub mod state;
+pub mod theme;
+pub mod toast;
+pub mod ui;
 pub mod update;
 pub mod view;
 
-pub use app::{TuiArgs, launch, run};
+pub use app::{StartAt, TuiArgs, launch, run};
 pub use cmd::Cmd;
 pub use msg::Msg;
 pub use state::State;

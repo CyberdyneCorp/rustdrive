@@ -3,7 +3,8 @@
 //! It behaves like the server where the screens can tell: listings leave out what the caller
 //! cannot read, unknown folders are `NotFound`, and any call can be made to fail with a chosen
 //! [`RemoteError`] (for example `Unavailable`, the answer when the authorization service is
-//! down). Each area extends it in `remote/fake/<area>.rs`.
+//! down). The drive and feed areas extend it in `remote/fake/<area>.rs`, the admin and operator
+//! areas in `remote/admin/fake.rs` and `remote/operator/fake.rs`.
 
 mod admin;
 mod auth;
@@ -26,11 +27,13 @@ pub use self::auth::{FAKE_TOKEN, FAKE_USER_CODE};
 pub use self::files::LOCAL_HOME;
 pub use self::sharing::FAKE_ORIGIN;
 pub use self::transfers::CHUNK;
+use super::admin::fake::{self as admin_area, AdminCall, FakeAdmin};
+use super::operator::fake::{self as operator_area, FakeOperator, OperatorCall};
 use super::{
     ActivityBatch, AnnotationRow, AuditReport, Caller, CreatedFileRequest, CreatedLink, DeviceCode,
-    EntryKind, FileDetails, FileRequestRow, Grant, LocalFolder, NewFileRequest, NewGrant, NewLink,
-    Remote, RemoteEntry, RemoteError, RemoteFolder, RemoteResult, SearchPage, ShareLink, Step,
-    Transfer, Upload,
+    DriveRemote, EntryKind, FeedRemote, FileDetails, FileRequestRow, Grant, LocalFolder,
+    NewFileRequest, NewGrant, NewLink, RemoteEntry, RemoteError, RemoteFolder, RemoteResult,
+    SearchHit, SearchPage, ShareLink, Step, Transfer, Upload,
 };
 
 /// 2026-01-01T00:00:00Z: entries are dated from here, one day apart, so frames are stable.
@@ -59,6 +62,7 @@ pub enum Call {
     // Content (`fake/content.rs`).
     FileDetails(Uuid),
     ReadText(Uuid),
+    ReadBytes(Uuid),
     Annotations(Uuid),
     // Sharing (`fake/sharing.rs`): by node, except removals, revocations and closings, which
     // name the grant, link or request.
@@ -73,9 +77,13 @@ pub enum Call {
     CloseFileRequest(Uuid),
     // Search, feed and admin (`fake/search.rs`, `fake/feed.rs`, `fake/admin.rs`).
     Search(String),
+    RecentFiles,
     NextActivity,
     CommitActivity,
     VerifyAudit,
+    // Tenant admin and operator (`remote/admin/fake.rs`, `remote/operator/fake.rs`).
+    Admin(AdminCall),
+    Operator(OperatorCall),
 }
 
 #[derive(Debug, Default)]
@@ -83,8 +91,10 @@ pub struct FakeRemote {
     inner: Mutex<Inner>,
 }
 
+/// The fake's data, behind one lock. The admin and operator areas, outside this module, reach
+/// their own fields only.
 #[derive(Debug, Default)]
-struct Inner {
+pub(crate) struct Inner {
     next_id: u128,
     root: Option<RemoteFolder>,
     /// Every folder's children, with whether the caller can read each.
@@ -99,6 +109,8 @@ struct Inner {
     feed: feed::FakeFeed,
     /// The report audit verification returns; `None` passes.
     audit: Option<AuditReport>,
+    pub(crate) admin: FakeAdmin,
+    pub(crate) operator: FakeOperator,
 }
 
 impl FakeRemote {
@@ -124,14 +136,18 @@ impl FakeRemote {
         let fake = Self::with_root("My Drive");
         let root = fake.root_id();
         let projects = fake.add_folder(root, "projects");
-        fake.add_folder(root, "photos");
+        let photos = fake.add_folder(root, "photos");
         let readme = fake.add_file(root, "README.md", 2_048);
         fake.add_demo_content(readme);
         fake.add_file(root, "budget.xlsx", 48_213);
         fake.add_file(projects, "plan.md", 5_120);
         fake.add_file(projects, "notes.txt", 312);
+        fake.add_file(photos, "offsite-2026.png", 1_843_200);
+        fake.add_file(photos, "whiteboard.jpg", 921_600);
         fake.add_demo_local_files();
         feed::demo(&fake);
+        admin_area::demo(&fake);
+        operator_area::demo(&fake);
         fake
     }
 
@@ -192,12 +208,12 @@ impl FakeRemote {
         self.lock().calls.clone()
     }
 
-    fn lock(&self) -> MutexGuard<'_, Inner> {
+    pub(crate) fn lock(&self) -> MutexGuard<'_, Inner> {
         self.inner.lock().unwrap_or_else(PoisonError::into_inner)
     }
 
     /// Records `call` and returns its injected failure, if any.
-    fn begin(&self, call: Call) -> Result<MutexGuard<'_, Inner>, RemoteError> {
+    pub(crate) fn begin(&self, call: Call) -> Result<MutexGuard<'_, Inner>, RemoteError> {
         let mut inner = self.lock();
         let failure = inner.failures.get(&call).cloned();
         inner.calls.push(call);
@@ -241,7 +257,7 @@ impl Inner {
 }
 
 #[async_trait]
-impl Remote for FakeRemote {
+impl DriveRemote for FakeRemote {
     async fn personal_root(&self) -> RemoteResult<RemoteFolder> {
         let inner = self.begin(Call::PersonalRoot)?;
         inner.root.clone().ok_or(RemoteError::NotFound)
@@ -261,8 +277,8 @@ impl Remote for FakeRemote {
         self.local_folder(dir)
     }
 
-    async fn start_login(&self) -> RemoteResult<DeviceCode> {
-        self.device_code()
+    async fn start_login(&self, admin: bool) -> RemoteResult<DeviceCode> {
+        self.device_code(admin)
     }
 
     async fn finish_login(&self) -> RemoteResult<()> {
@@ -311,6 +327,10 @@ impl Remote for FakeRemote {
 
     async fn read_text(&self, file: Uuid, limit: u64) -> RemoteResult<Option<String>> {
         self.text(file, limit)
+    }
+
+    async fn read_bytes(&self, file: Uuid, limit: u64) -> RemoteResult<Vec<u8>> {
+        self.bytes(file, limit)
     }
 
     async fn annotations(&self, file: Uuid) -> RemoteResult<Vec<AnnotationRow>> {
@@ -362,6 +382,23 @@ impl Remote for FakeRemote {
         Ok(search::search(&inner, query))
     }
 
+    async fn recent_files(
+        &self,
+        since: OffsetDateTime,
+        limit: usize,
+    ) -> RemoteResult<Vec<SearchHit>> {
+        let inner = self.begin(Call::RecentFiles)?;
+        Ok(search::recent(&inner, since, limit))
+    }
+
+    async fn verify_audit(&self) -> RemoteResult<AuditReport> {
+        let inner = self.begin(Call::VerifyAudit)?;
+        Ok(admin::report(&inner))
+    }
+}
+
+#[async_trait]
+impl FeedRemote for FakeRemote {
     async fn next_activity(&self) -> RemoteResult<ActivityBatch> {
         let batch = self.begin(Call::NextActivity)?.feed.next();
         if batch == ActivityBatch::default() {
@@ -373,11 +410,6 @@ impl Remote for FakeRemote {
     async fn commit_activity(&self) -> RemoteResult<()> {
         self.begin(Call::CommitActivity)?.feed.commit();
         Ok(())
-    }
-
-    async fn verify_audit(&self) -> RemoteResult<AuditReport> {
-        let inner = self.begin(Call::VerifyAudit)?;
-        Ok(admin::report(&inner))
     }
 }
 

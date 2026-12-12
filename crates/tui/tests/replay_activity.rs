@@ -11,7 +11,6 @@
 use std::sync::Arc;
 use std::time::{Duration, Instant};
 
-use rustdrive_tui::app;
 use rustdrive_tui::keys::Key;
 use rustdrive_tui::remote::fake::FakeRemote;
 use rustdrive_tui::remote::fake::feed::{change, upload_received};
@@ -19,6 +18,7 @@ use rustdrive_tui::remote::{Remote, RemoteError};
 use rustdrive_tui::runtime::Runtime;
 use rustdrive_tui::screens::ScreenId;
 use rustdrive_tui::state::State;
+use rustdrive_tui::{StartAt, app};
 use termite::testing::Snapshots;
 use termite::{Session, Size, Theme};
 
@@ -34,7 +34,7 @@ fn tokio() -> tokio::runtime::Runtime {
 
 fn start(fake: &Arc<FakeRemote>, tokio: &tokio::runtime::Runtime) -> Runtime {
     let session = Session::headless(Size::new(90, 10), Theme::default()).unwrap();
-    let (state, start) = app::signed_in();
+    let (state, start) = app::signed_in(StartAt::Files);
     let remote = Arc::clone(fake) as Arc<dyn Remote>;
     let mut runtime = Runtime::new(session, state, remote, tokio.handle().clone()).unwrap();
     for msg in start {
@@ -77,7 +77,7 @@ fn a_file_request_upload_shows_as_a_notification() {
     fake.push_unreadable_activity(change("file.created", "salaries.xlsx", 9 * 60 + 5));
     let mut runtime = start(&fake, &tokio);
     runtime.press(Key::Char('3')).unwrap();
-    assert_eq!(runtime.state().page, ScreenId::Activity);
+    assert_eq!(runtime.state().page(), ScreenId::Activity);
     wait_until(&mut runtime, |s| events(s) == 1);
 
     // Someone uploads through the caller's file request while the feed is open.
@@ -122,7 +122,7 @@ fn an_ended_session_stops_the_feed() {
     );
     let mut runtime = start(&fake, &tokio);
     runtime.press(Key::Char('3')).unwrap();
-    wait_until(&mut runtime, |s| s.page == ScreenId::Login);
+    wait_until(&mut runtime, |s| s.page() == ScreenId::Login);
     runtime.settle(SETTLE).unwrap();
     assert_eq!(runtime.state().activity.polling, None);
 }

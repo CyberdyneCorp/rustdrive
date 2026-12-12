@@ -1,13 +1,19 @@
-//! The key-binding table: every action with its keys, the screens it applies to and the
-//! permission it needs (decision D-4c.7 C6). Key input, the command palette and the bindings
-//! table in `docs/tui.md` all read [`BINDINGS`], so they cannot drift apart.
+//! The key-binding table: every action with its keys, the screens it applies to and what it
+//! needs (decisions D-4c.7 C6 and K8). Key input, the command palette and the bindings table in
+//! `docs/tui.md` all read [`bindings`], so they cannot drift apart.
+//!
+//! The table is the shell's [`SHELL`] followed by each section's own lists: the admin and
+//! operator screens export theirs from their modules ([`admin::BINDINGS`],
+//! [`operator::BINDINGS`]), so adding a screen never edits this file.
 //!
 //! [`Key`] is this crate's own key type: the runtime translates Termite's input into it, so the
 //! table and `update` stay free of Termite.
 
 use std::fmt;
 
-use crate::screens::ScreenId;
+use crate::caps::{Capabilities, Need};
+use crate::nav::Section;
+use crate::screens::{ScreenId, admin, operator};
 
 /// One key press, after modifiers are folded in.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
@@ -59,11 +65,14 @@ impl fmt::Display for Key {
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
 pub enum Action {
     Quit,
-    /// Close the open modal, or return to the browser.
+    /// Close the open modal, or return to Home.
     Back,
-    ShowBrowser,
-    ShowQueue,
-    ShowActivity,
+    /// Show a section's first sub-tab the caller can use.
+    Section(Section),
+    NextTab,
+    PreviousTab,
+    /// Show the sub-tab of this screen.
+    Show(ScreenId),
     Search,
     Palette,
     AuditVerify,
@@ -85,24 +94,45 @@ pub enum Action {
     PauseResume,
     Cancel,
     Submit,
+    /// The help overlay: every key of the screen, and why some are missing.
+    Help,
+    /// Show or hide the sidebar (wide terminals only).
+    ToggleSidebar,
+    /// The next theme, saved to `tui.toml`.
+    CycleTheme,
+    /// Refresh the page now, also after a denial stopped its polling (at most once a second).
+    RefreshNow,
+    /// On the sign-in page: sign in again asking for the `rustdrive:admin` scope.
+    AdminSignIn,
     NextField,
     PreviousField,
     Erase,
     /// A character typed into a prompt or form. Never in the table.
     Type(char),
+    /// An action only admin screens handle.
+    Admin(admin::Action),
+    /// An action only operator screens handle.
+    Operator(operator::Action),
 }
 
 /// Where a binding applies.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum Scope {
     Global,
+    /// Every screen with a list ([`ScreenId::is_list`]).
+    Lists,
+    /// Every screen with a form ([`ScreenId::is_form`]).
+    Forms,
     Screens(&'static [ScreenId]),
 }
 
 impl Scope {
-    fn applies(self, screen: ScreenId) -> bool {
+    /// Whether a binding of this scope works on `screen`.
+    pub fn applies(self, screen: ScreenId) -> bool {
         match self {
             Self::Global => true,
+            Self::Lists => screen.is_list(),
+            Self::Forms => screen.is_form(),
             Self::Screens(screens) => screens.contains(&screen),
         }
     }
@@ -116,9 +146,9 @@ pub struct Binding {
     pub label: &'static str,
     pub keys: &'static [&'static [Key]],
     pub scope: Scope,
-    /// The `GET /v1/me` permission the action needs to be offered at all (C8); the server
-    /// still enforces it.
-    pub permission: Option<&'static str>,
+    /// What the caller needs for the action to be offered at all (C8, K8); the server still
+    /// enforces it.
+    pub need: Option<Need>,
 }
 
 impl Binding {
@@ -160,23 +190,14 @@ fn typed_as_text(screen: ScreenId, sequence: &[Key]) -> bool {
 /// The permission that gates the audit-verify action.
 pub const AUDIT_PERMISSION: &str = "drive.admin.audit";
 
-const LISTS: &[ScreenId] = &[
-    ScreenId::Browser,
-    ScreenId::Queue,
-    ScreenId::Activity,
-    ScreenId::Search,
-    ScreenId::Palette,
-];
 const BROWSER: &[ScreenId] = &[ScreenId::Browser];
 const QUEUE: &[ScreenId] = &[ScreenId::Queue];
-const FORMS: &[ScreenId] = &[
-    ScreenId::Login,
-    ScreenId::Search,
-    ScreenId::Palette,
-    ScreenId::Share,
-];
+const LOGIN: &[ScreenId] = &[ScreenId::Login];
+/// Where `Enter` (and `l`) opens the selected row: a folder, or a Home alert's screen.
+const OPENS: &[ScreenId] = &[ScreenId::Browser, ScreenId::Home];
 
-const fn bind(
+/// A binding anyone signed in is offered.
+pub const fn bind(
     action: Action,
     label: &'static str,
     keys: &'static [&'static [Key]],
@@ -187,12 +208,36 @@ const fn bind(
         label,
         keys,
         scope,
-        permission: None,
+        need: None,
     }
 }
 
-/// Every action, in the order the palette and `docs/tui.md` list them.
-pub const BINDINGS: &[Binding] = &[
+/// A binding offered only to callers holding `need`.
+pub const fn bind_needing(
+    action: Action,
+    label: &'static str,
+    keys: &'static [&'static [Key]],
+    scope: Scope,
+    need: Need,
+) -> Binding {
+    Binding {
+        need: Some(need),
+        ..bind(action, label, keys, scope)
+    }
+}
+
+/// Every action, in the order the palette and `docs/tui.md` list them: the shell's, then each
+/// admin screen's, then each operator screen's.
+pub fn bindings() -> impl Iterator<Item = &'static Binding> {
+    let groups = std::iter::once(SHELL)
+        .chain(admin::BINDINGS.iter().copied())
+        .chain(operator::BINDINGS.iter().copied());
+    groups.flatten()
+}
+
+/// The shell's actions: quitting, sections and sub-tabs, modals, and the screens of Files,
+/// Activity and the palette.
+pub const SHELL: &[Binding] = &[
     bind(
         Action::Quit,
         "Quit",
@@ -206,22 +251,82 @@ pub const BINDINGS: &[Binding] = &[
         Scope::Global,
     ),
     bind(
-        Action::ShowBrowser,
-        "Show the browser",
+        Action::Section(Section::Home),
+        "Show Home",
         &[&[Key::Char('1')]],
         Scope::Global,
     ),
     bind(
-        Action::ShowQueue,
-        "Show the transfer queue",
+        Action::Section(Section::Files),
+        "Show Files",
         &[&[Key::Char('2')]],
         Scope::Global,
     ),
     bind(
-        Action::ShowActivity,
-        "Show the activity feed",
+        Action::Section(Section::Activity),
+        "Show Activity",
         &[&[Key::Char('3')]],
         Scope::Global,
+    ),
+    bind(
+        Action::Section(Section::Admin),
+        "Show Admin",
+        &[&[Key::Char('4')]],
+        Scope::Global,
+    ),
+    bind(
+        Action::Section(Section::Operator),
+        "Show Operator",
+        &[&[Key::Char('5')]],
+        Scope::Global,
+    ),
+    bind(
+        Action::NextTab,
+        "Next sub-tab",
+        &[&[Key::Char(']')]],
+        Scope::Global,
+    ),
+    bind(
+        Action::PreviousTab,
+        "Previous sub-tab",
+        &[&[Key::Char('[')]],
+        Scope::Global,
+    ),
+    bind(
+        Action::Show(ScreenId::Queue),
+        "Show transfers",
+        &[],
+        Scope::Global,
+    ),
+    bind(
+        Action::Help,
+        "Help: every key",
+        &[&[Key::Char('?')]],
+        Scope::Global,
+    ),
+    bind(
+        Action::ToggleSidebar,
+        "Toggle the sidebar",
+        &[&[Key::Ctrl('b')]],
+        Scope::Global,
+    ),
+    bind(
+        Action::CycleTheme,
+        "Next theme",
+        &[&[Key::Ctrl('t')]],
+        Scope::Global,
+    ),
+    bind(
+        Action::RefreshNow,
+        "Refresh now",
+        &[&[Key::Ctrl('r')]],
+        Scope::Global,
+    ),
+    bind(
+        Action::AdminSignIn,
+        "Sign in as an admin (rustdrive:admin)",
+        &[&[Key::Char('L')]],
+        Scope::Screens(LOGIN),
     ),
     bind(
         Action::Search,
@@ -235,42 +340,42 @@ pub const BINDINGS: &[Binding] = &[
         &[&[Key::Char(':')]],
         Scope::Global,
     ),
-    Binding {
-        action: Action::AuditVerify,
-        label: "Verify the audit log",
-        keys: &[],
-        scope: Scope::Global,
-        permission: Some(AUDIT_PERMISSION),
-    },
+    bind_needing(
+        Action::AuditVerify,
+        "Verify the audit log",
+        &[],
+        Scope::Global,
+        Need::Permission(AUDIT_PERMISSION),
+    ),
     bind(
         Action::Down,
         "Move down",
         &[&[Key::Char('j')], &[Key::Down]],
-        Scope::Screens(LISTS),
+        Scope::Lists,
     ),
     bind(
         Action::Up,
         "Move up",
         &[&[Key::Char('k')], &[Key::Up]],
-        Scope::Screens(LISTS),
+        Scope::Lists,
     ),
     bind(
         Action::Top,
         "Go to the first row",
         &[&[Key::Char('g'), Key::Char('g')], &[Key::Home]],
-        Scope::Screens(LISTS),
+        Scope::Lists,
     ),
     bind(
         Action::Bottom,
         "Go to the last row",
         &[&[Key::Char('G')], &[Key::End]],
-        Scope::Screens(LISTS),
+        Scope::Lists,
     ),
     bind(
         Action::Open,
-        "Open the selected folder",
+        "Open the selected row",
         &[&[Key::Char('l')], &[Key::Enter], &[Key::Right]],
-        Scope::Screens(BROWSER),
+        Scope::Screens(OPENS),
     ),
     bind(
         Action::Parent,
@@ -326,29 +431,24 @@ pub const BINDINGS: &[Binding] = &[
         &[&[Key::Char('x')]],
         Scope::Screens(QUEUE),
     ),
-    bind(
-        Action::Submit,
-        "Submit",
-        &[&[Key::Enter]],
-        Scope::Screens(FORMS),
-    ),
+    bind(Action::Submit, "Submit", &[&[Key::Enter]], Scope::Forms),
     bind(
         Action::NextField,
         "Next field",
         &[&[Key::Tab]],
-        Scope::Screens(FORMS),
+        Scope::Forms,
     ),
     bind(
         Action::PreviousField,
         "Previous field",
         &[&[Key::BackTab]],
-        Scope::Screens(FORMS),
+        Scope::Forms,
     ),
     bind(
         Action::Erase,
         "Delete a character",
         &[&[Key::Backspace]],
-        Scope::Screens(FORMS),
+        Scope::Forms,
     ),
 ];
 
@@ -361,15 +461,12 @@ pub enum Resolution {
     Unbound,
 }
 
-/// The bindings offered on `screen` to a caller with these permissions: the screen's own first,
-/// so they win over global ones on the same key.
-pub fn offered(screen: ScreenId, permits: impl Fn(&str) -> bool) -> Vec<&'static Binding> {
-    let allowed = |b: &&Binding| b.permission.is_none_or(&permits);
-    let own = BINDINGS
-        .iter()
-        .filter(|b| b.scope != Scope::Global && b.scope.applies(screen));
-    let global = BINDINGS.iter().filter(|b| b.scope == Scope::Global);
-    own.chain(global).filter(allowed).collect()
+/// The bindings offered on `screen` to a caller with these capabilities: the screen's own
+/// first, so they win over global ones on the same key.
+pub fn offered(screen: ScreenId, caps: &Capabilities) -> Vec<&'static Binding> {
+    let own = bindings().filter(|b| b.scope != Scope::Global && b.scope.applies(screen));
+    let global = bindings().filter(|b| b.scope == Scope::Global);
+    own.chain(global).filter(|b| caps.allows(b.need)).collect()
 }
 
 /// Resolves `key` typed after the chord prefix `pending` on `screen`.
@@ -377,13 +474,8 @@ pub fn offered(screen: ScreenId, permits: impl Fn(&str) -> bool) -> Vec<&'static
 /// On a screen that takes text (a prompt or form), sequences that start with a plain character
 /// are text, never actions, so `q` types a `q` there; a character no binding claims becomes
 /// [`Action::Type`] on such a screen.
-pub fn resolve(
-    screen: ScreenId,
-    permits: impl Fn(&str) -> bool,
-    pending: &[Key],
-    key: Key,
-) -> Resolution {
-    let offered = offered(screen, permits);
+pub fn resolve(screen: ScreenId, caps: &Capabilities, pending: &[Key], key: Key) -> Resolution {
+    let offered = offered(screen, caps);
     let mut sequence = pending.to_vec();
     sequence.push(key);
     match lookup(screen, &offered, &sequence) {
@@ -427,19 +519,15 @@ mod tests {
 
     use super::*;
 
-    const ALL: [ScreenId; 9] = ScreenId::ALL;
-
-    fn member(_: &str) -> bool {
-        false
+    fn member() -> Capabilities {
+        Capabilities::default()
     }
 
-    fn admin(permission: &str) -> bool {
-        permission == AUDIT_PERMISSION
-    }
+    use crate::nav::everything;
 
     #[test]
     fn vim_keys_move_and_open_in_the_browser() {
-        let on = |key| resolve(ScreenId::Browser, member, &[], key);
+        let on = |key| resolve(ScreenId::Browser, &member(), &[], key);
         assert_eq!(on(Key::Char('j')), Resolution::Action(Action::Down));
         assert_eq!(on(Key::Char('k')), Resolution::Action(Action::Up));
         assert_eq!(on(Key::Char('l')), Resolution::Action(Action::Open));
@@ -450,7 +538,7 @@ mod tests {
 
     #[test]
     fn gg_is_a_chord_and_a_broken_chord_falls_back_to_the_last_key() {
-        let browser = |pending: &[Key], key| resolve(ScreenId::Browser, member, pending, key);
+        let browser = |pending: &[Key], key| resolve(ScreenId::Browser, &member(), pending, key);
         assert_eq!(browser(&[], Key::Char('g')), Resolution::Pending);
         let g = [Key::Char('g')];
         assert_eq!(browser(&g, Key::Char('g')), Resolution::Action(Action::Top));
@@ -464,7 +552,7 @@ mod tests {
     #[test]
     fn text_screens_take_characters_as_text_and_keep_special_keys() {
         for screen in [ScreenId::Search, ScreenId::Palette, ScreenId::Share] {
-            let on = |key| resolve(screen, member, &[], key);
+            let on = |key| resolve(screen, &member(), &[], key);
             assert_eq!(on(Key::Char('q')), Resolution::Action(Action::Type('q')));
             assert_eq!(on(Key::Char('j')), Resolution::Action(Action::Type('j')));
             assert_eq!(on(Key::Char(':')), Resolution::Action(Action::Type(':')));
@@ -478,7 +566,7 @@ mod tests {
     #[test]
     fn text_screens_label_only_the_keys_that_fire_there() {
         let label_on = |screen, action| {
-            let binding = BINDINGS.iter().find(|b| b.action == action).expect("bound");
+            let binding = bindings().find(|b| b.action == action).expect("bound");
             binding.keys_label_on(screen)
         };
         assert_eq!(label_on(ScreenId::Browser, Action::Down), "j, Down");
@@ -489,33 +577,35 @@ mod tests {
 
     #[test]
     fn audit_verify_is_offered_only_with_the_permission() {
-        let has_audit = |permits: fn(&str) -> bool| {
-            offered(ScreenId::Palette, permits)
+        let has_audit = |caps: &Capabilities| {
+            offered(ScreenId::Palette, caps)
                 .iter()
                 .any(|b| b.action == Action::AuditVerify)
         };
-        assert!(!has_audit(member));
-        assert!(has_audit(admin));
+        assert!(!has_audit(&member()));
+        let mut admin = member();
+        admin.permissions.insert(AUDIT_PERMISSION.to_owned());
+        assert!(has_audit(&admin));
     }
 
     #[test]
     fn screen_bindings_win_over_global_ones() {
         // Enter opens a folder in the browser and submits a form.
         assert_eq!(
-            resolve(ScreenId::Browser, member, &[], Key::Enter),
+            resolve(ScreenId::Browser, &member(), &[], Key::Enter),
             Resolution::Action(Action::Open)
         );
         assert_eq!(
-            resolve(ScreenId::Share, member, &[], Key::Enter),
+            resolve(ScreenId::Share, &member(), &[], Key::Enter),
             Resolution::Action(Action::Submit)
         );
     }
 
     #[test]
     fn no_screen_binds_one_sequence_to_two_actions() {
-        for screen in ALL {
+        for screen in ScreenId::all() {
             let mut seen = HashSet::new();
-            for binding in offered(screen, admin) {
+            for binding in offered(screen, &everything()) {
                 if binding.scope == Scope::Global {
                     continue;
                 }
@@ -528,13 +618,48 @@ mod tests {
 
     #[test]
     fn every_action_but_typing_is_in_the_table() {
-        let labels: Vec<_> = BINDINGS.iter().map(Binding::keys_label).collect();
+        let labels: Vec<_> = bindings().map(Binding::keys_label).collect();
         assert!(labels.contains(&"g g, Home".to_owned()));
         assert!(labels.contains(&"q, Ctrl+c".to_owned()));
-        assert!(
-            BINDINGS
-                .iter()
-                .all(|b| !matches!(b.action, Action::Type(_)))
-        );
+        assert!(bindings().all(|b| !matches!(b.action, Action::Type(_))));
+    }
+
+    #[test]
+    fn no_two_global_bindings_share_a_sequence() {
+        let mut seen = HashSet::new();
+        for binding in bindings().filter(|b| b.scope == Scope::Global) {
+            for keys in binding.keys {
+                assert!(seen.insert(*keys), "{keys:?} is bound twice everywhere");
+            }
+        }
+    }
+
+    #[test]
+    fn number_keys_show_sections_and_brackets_step_sub_tabs() {
+        let on = |key| resolve(ScreenId::Browser, &member(), &[], key);
+        for (section, key) in Section::ALL.into_iter().zip('1'..='5') {
+            assert_eq!(
+                on(Key::Char(key)),
+                Resolution::Action(Action::Section(section))
+            );
+        }
+        assert_eq!(on(Key::Char(']')), Resolution::Action(Action::NextTab));
+        assert_eq!(on(Key::Char('[')), Resolution::Action(Action::PreviousTab));
+        // In a prompt they are text.
+        let typed = resolve(ScreenId::Search, &member(), &[], Key::Char('4'));
+        assert_eq!(typed, Resolution::Action(Action::Type('4')));
+    }
+
+    #[test]
+    fn list_and_form_keys_follow_the_screen_kind() {
+        for screen in ScreenId::all() {
+            let offers = |action| {
+                offered(screen, &everything())
+                    .iter()
+                    .any(|b| b.action == action)
+            };
+            assert_eq!(offers(Action::Down), screen.is_list(), "{screen:?}");
+            assert_eq!(offers(Action::Submit), screen.is_form(), "{screen:?}");
+        }
     }
 }

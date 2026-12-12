@@ -8,13 +8,13 @@ use std::sync::Arc;
 use std::sync::atomic::{AtomicUsize, Ordering};
 use std::time::Duration;
 
-use rustdrive_tui::app;
 use rustdrive_tui::keys::Key;
 use rustdrive_tui::msg::Msg;
 use rustdrive_tui::remote::RemoteError;
 use rustdrive_tui::remote::fake::FakeRemote;
 use rustdrive_tui::runtime::Runtime;
 use rustdrive_tui::screens::{ScreenId, activity};
+use rustdrive_tui::{StartAt, app};
 use termite::{Session, Size, Theme};
 
 static PANICS: AtomicUsize = AtomicUsize::new(0);
@@ -32,7 +32,7 @@ fn quitting_while_a_command_sleeps_on_a_tokio_timer_exits_cleanly() {
         .build()
         .unwrap();
     let session = Session::headless(Size::new(80, 14), Theme::default()).unwrap();
-    let (state, start) = app::signed_in();
+    let (state, start) = app::signed_in(StartAt::Files);
     let remote = Arc::new(FakeRemote::demo());
     let mut runtime = Runtime::new(session, state, remote, tokio.handle().clone()).unwrap();
     for msg in start {

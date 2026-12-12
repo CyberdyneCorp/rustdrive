@@ -24,6 +24,11 @@ pub(super) struct Auth {
     token: Option<String>,
     signed_out: bool,
     permissions: BTreeSet<String>,
+    roles: BTreeSet<String>,
+    scopes: BTreeSet<String>,
+    install: BTreeSet<String>,
+    /// Whether the last device flow asked for the admin scope (`Shift+L`).
+    admin_sign_in: Option<bool>,
     /// While set, approval waits until [`FakeRemote::approve_login`].
     gate: Option<Arc<Notify>>,
 }
@@ -59,8 +64,39 @@ impl FakeRemote {
         self.lock().auth.permissions.insert(permission.into());
     }
 
-    pub(super) fn device_code(&self) -> RemoteResult<DeviceCode> {
-        drop(self.begin(Call::StartLogin)?);
+    /// Grants the caller the tenant `role` in `GET /v1/me`.
+    pub fn grant_role(&self, role: &str) {
+        self.lock().auth.roles.insert(role.into());
+    }
+
+    /// Issues the session's token with `scope`, as `GET /v1/me` reports it.
+    pub fn grant_scope(&self, scope: &str) {
+        self.lock().auth.scopes.insert(scope.into());
+    }
+
+    /// Grants the caller the installation permission `permission` (`installPermissions`).
+    pub fn grant_install(&self, permission: &str) {
+        self.lock().auth.install.insert(permission.into());
+    }
+
+    /// Grants every permission, role, scope and installation permission the console can ask
+    /// for (`rustdrive tui --demo`, decision K6).
+    pub fn grant_everything(&self) {
+        let everything = crate::nav::everything();
+        let mut inner = self.lock();
+        inner.auth.permissions.extend(everything.permissions);
+        inner.auth.roles.extend(everything.roles);
+        inner.auth.scopes.extend(everything.scopes);
+        inner.auth.install.extend(everything.install);
+    }
+
+    /// Whether the last device flow asked for the admin scope; `None` before any.
+    pub fn admin_sign_in(&self) -> Option<bool> {
+        self.lock().auth.admin_sign_in
+    }
+
+    pub(super) fn device_code(&self, admin: bool) -> RemoteResult<DeviceCode> {
+        self.begin(Call::StartLogin)?.auth.admin_sign_in = Some(admin);
         Ok(DeviceCode {
             verification_uri: VERIFICATION_URI.into(),
             verification_uri_complete: Some(format!(
@@ -90,6 +126,9 @@ impl FakeRemote {
         Ok(Caller {
             subject: SUBJECT.into(),
             permissions: inner.auth.permissions.clone(),
+            roles: inner.auth.roles.clone(),
+            scopes: inner.auth.scopes.clone(),
+            install: inner.auth.install.clone(),
         })
     }
 }
@@ -121,7 +160,7 @@ mod tests {
         assert_eq!(fake.caller().unwrap().subject, SUBJECT);
         fake.sign_out();
         assert_eq!(fake.caller(), Err(RemoteError::Unauthenticated));
-        assert_eq!(fake.device_code().unwrap().user_code, FAKE_USER_CODE);
+        assert_eq!(fake.device_code(false).unwrap().user_code, FAKE_USER_CODE);
         fake.approve().await.unwrap();
         let caller = fake.caller().unwrap();
         assert!(caller.permissions.contains("drive.admin.audit"));

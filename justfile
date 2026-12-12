@@ -29,9 +29,9 @@ default:
 build:
     cargo build --locked --workspace
 
-# Build the `rustdrive` binary in release mode, with the TUI.
+# Build the `rustdrive` binary in release mode (the TUI is in every build).
 release:
-    cargo build --locked --release -p rustdrive --features tui
+    cargo build --locked --release -p rustdrive
 
 # Build the web app (static files in web/build).
 web-build: web-install
@@ -185,7 +185,7 @@ cli *args:
 
 # Run the terminal UI.
 tui *args:
-    cargo run --locked -q -p rustdrive --features tui -- tui "$@"
+    cargo run --locked -q -p rustdrive -- tui "$@"
 
 # Check readiness of a local node.
 ready port="8080":

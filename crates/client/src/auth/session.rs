@@ -33,6 +33,18 @@ pub struct LoginOptions {
     pub scope: Option<String>,
 }
 
+/// The scope of the tenant-admin and operator routes, asked for only by an admin sign-in.
+const ADMIN_SCOPE: &str = "rustdrive:admin";
+
+impl LoginOptions {
+    /// The scopes to ask for: [`DEFAULT_SCOPE`], plus `rustdrive:admin` when `admin` (`rustdrive
+    /// login --admin`, the TUI's admin sign-in). The issuer may grant less; callers read the
+    /// issued scopes from `GET /v1/me`, never from this.
+    pub fn login_scope(admin: bool) -> Option<String> {
+        admin.then(|| format!("{DEFAULT_SCOPE} {ADMIN_SCOPE}"))
+    }
+}
+
 /// A device authorization waiting for the user: show [`PendingLogin::authorization`], then
 /// call [`PendingLogin::finish`].
 #[derive(Debug)]
@@ -240,4 +252,21 @@ pub async fn logout(
         oidc.revoke_refresh_token(refresh_token).await?;
     }
     Ok(true)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn only_an_admin_sign_in_asks_for_the_admin_scope() {
+        assert_eq!(LoginOptions::login_scope(false), None);
+        assert!(!DEFAULT_SCOPE.contains(ADMIN_SCOPE));
+        let admin = LoginOptions::login_scope(true).expect("a scope");
+        assert!(admin.starts_with(DEFAULT_SCOPE), "{admin}");
+        assert!(
+            admin.split(' ').any(|scope| scope == ADMIN_SCOPE),
+            "{admin}"
+        );
+    }
 }

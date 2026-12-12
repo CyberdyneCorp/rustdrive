@@ -17,11 +17,11 @@ use rustdrive_client::auth::{FileTokenStore, Session, TokenSet, TokenStore};
 use rustdrive_client::resume::ResumeCache;
 use rustdrive_client::types::files::ListFilesQuery;
 use rustdrive_client::{Client, DownloadOptions};
-use rustdrive_tui::app;
 use rustdrive_tui::keys::Key;
 use rustdrive_tui::remote::http::{HttpConfig, HttpRemote};
 use rustdrive_tui::runtime::Runtime;
 use rustdrive_tui::screens::queue::Status;
+use rustdrive_tui::{StartAt, app};
 use sha2::{Digest, Sha256};
 use termite::{Session as Terminal, Size, Theme};
 
@@ -82,7 +82,7 @@ fn start(config: HttpConfig, tokio: &tokio::runtime::Runtime) -> Runtime {
     let remote = HttpRemote::new(config).unwrap();
     assert!(remote.signed_in());
     let terminal = Terminal::headless(Size::new(120, 30), Theme::default()).unwrap();
-    let (state, start) = app::signed_in();
+    let (state, start) = app::signed_in(StartAt::Files);
     let mut runtime =
         Runtime::new(terminal, state, Arc::new(remote), tokio.handle().clone()).unwrap();
     for msg in start {
@@ -142,7 +142,10 @@ fn upload_restart_and_resume_from_the_server_offset() {
         .expect("the personal drive");
     let text = first.screen_text().unwrap();
     assert!(text.contains(&format!("Remote: {}", root.name)), "{text}");
-    press(&mut first, &[Key::Tab, Key::Char('c'), Key::Char('2')]);
+    press(
+        &mut first,
+        &[Key::Tab, Key::Char('c'), Key::Char('2'), Key::Char(']')],
+    );
     let deadline = Instant::now() + SETTLE;
     while first
         .state()
@@ -169,7 +172,7 @@ fn upload_restart_and_resume_from_the_server_offset() {
     let offset = tokio.block_on(client.upload_offset(upload)).unwrap().offset;
     assert_eq!(offset, item.done);
     let mut second = start(config(dir.path(), &env, &store), &tokio);
-    press(&mut second, &[Key::Char('2')]);
+    press(&mut second, &[Key::Char('2'), Key::Char(']')]);
     let paused = &second.state().queue.items;
     assert_eq!((paused.len(), &paused[0].status), (1, &Status::Paused));
     assert!(second.screen_text().unwrap().contains("paused"));
@@ -180,7 +183,7 @@ fn upload_restart_and_resume_from_the_server_offset() {
     let done = &second.state().queue.items[0];
     assert_eq!(done.status, Status::Done, "{second:?}");
     assert_eq!(done.resumed_from, Some(offset));
-    press(&mut second, &[Key::Char('1')]);
+    press(&mut second, &[Key::Char('2')]);
     second.settle(SETTLE).unwrap();
     let entry = second
         .state()

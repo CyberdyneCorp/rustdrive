@@ -26,6 +26,16 @@ pub async fn read_text(client: &Client, file: Uuid, limit: u64) -> RemoteResult<
     if limit == 0 {
         return Ok(Some(String::new()));
     }
+    let body = read_bytes(client, file, limit).await?;
+    Ok(text(body, usize::try_from(limit).unwrap_or(usize::MAX)))
+}
+
+/// At most the first `limit` bytes of `file`, asked for as a range and cut here when the server
+/// ignores it.
+pub async fn read_bytes(client: &Client, file: Uuid, limit: u64) -> RemoteResult<Vec<u8>> {
+    if limit == 0 {
+        return Ok(Vec::new());
+    }
     let options = DownloadOptions {
         range: Some(ByteRange::Span {
             first: 0,
@@ -46,7 +56,7 @@ pub async fn read_text(client: &Client, file: Uuid, limit: u64) -> RemoteResult<
         let room = limit - body.len();
         body.extend_from_slice(&chunk[..chunk.len().min(room)]);
     }
-    Ok(text(body, limit))
+    Ok(body)
 }
 
 /// `body` as text when it is UTF-8. A body cut at `limit` may end inside a character; that

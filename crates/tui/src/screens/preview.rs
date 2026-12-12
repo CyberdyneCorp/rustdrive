@@ -1,9 +1,13 @@
 //! The preview modal (task 3.3): a file's text, or its Markdown rendered with Termite's
 //! Markdown widget, up to [`TEXT_LIMIT`] (decision D-4c.7 C9), then its metadata namespaces as
 //! indented JSON and its annotations. Binary and larger files, folders and shortcuts show
-//! metadata and annotations only.
+//! metadata and annotations only. PNG and JPEG images up to [`IMAGE_LIMIT`] show inline
+//! (task B.8): through the terminal's graphics protocol, else in half-block cells; `--images
+//! cells` forces the cells and `--images off` shows metadata only.
 
-use termite::{MarkdownDocument, MarkdownView, Node, Widget};
+use termite::{
+    Image, ImageCellMode, ImageProtocol, ImageView, MarkdownDocument, MarkdownView, Node, Widget,
+};
 use uuid::Uuid;
 
 use crate::cmd::Cmd as RootCmd;
@@ -11,9 +15,13 @@ use crate::keys::Action;
 use crate::msg::Msg as RootMsg;
 use crate::remote::{AnnotationRow, EntryKind, FileDetails, Remote, RemoteError, RemoteResult};
 use crate::screens::{ScreenId, Target};
+use crate::state::Images;
 
 /// The largest text or Markdown file shown, the MCP default (C9).
 pub const TEXT_LIMIT: u64 = 256 * 1024;
+
+/// The largest image shown inline.
+pub const IMAGE_LIMIT: u64 = 8 * 1024 * 1024;
 
 /// Rows the text or Markdown takes, so metadata and annotations stay in view below it.
 const TEXT_ROWS: u16 = 10;
@@ -44,6 +52,8 @@ pub struct State {
     pub preview: Option<Preview>,
     /// The last failure, shown inline until the next load.
     pub error: Option<RemoteError>,
+    /// How images show (`--images`), set by the root.
+    pub images: Images,
 }
 
 /// Numbers the preview's loads, so a late reply is recognised.
@@ -77,6 +87,8 @@ pub enum Body {
     Text(String),
     /// Text, but over [`TEXT_LIMIT`].
     TooLarge,
+    /// A PNG or JPEG within [`IMAGE_LIMIT`], decoded.
+    Image(Image),
     /// Not text: metadata only.
     Binary,
     /// A folder or shortcut has no content.
@@ -89,6 +101,7 @@ pub enum Kind {
     Markdown,
     Text,
     TooLarge,
+    Image,
     Binary,
     NoContent,
 }
@@ -114,7 +127,11 @@ pub enum Reply {
 
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub enum Cmd {
-    Load { request: Request, file: Uuid },
+    Load {
+        request: Request,
+        file: Uuid,
+        images: Images,
+    },
 }
 
 pub fn update(state: &mut State, msg: Msg) -> Vec<RootCmd> {
@@ -139,8 +156,14 @@ fn open(state: &mut State, target: Target) -> Vec<RootCmd> {
         loading: true,
         preview: None,
         error: None,
+        images: state.images,
     };
-    vec![RootCmd::Preview(Cmd::Load { request, file })]
+    let images = state.images;
+    vec![RootCmd::Preview(Cmd::Load {
+        request,
+        file,
+        images,
+    })]
 }
 
 fn on_reply(state: &mut State, reply: Reply) -> Vec<RootCmd> {
@@ -166,8 +189,30 @@ pub fn classify(details: &FileDetails) -> Kind {
     match text_kind(details.mime_type.as_deref(), &details.name) {
         Some(_) if details.size > TEXT_LIMIT => Kind::TooLarge,
         Some(kind) => kind,
+        None if is_image(details.mime_type.as_deref(), &details.name)
+            && details.size <= IMAGE_LIMIT =>
+        {
+            Kind::Image
+        }
         None => Kind::Binary,
     }
+}
+
+/// A PNG or JPEG. A MIME type, when the file has one, decides alone, so a ZIP named `x.png` is
+/// never downloaded; the extension decides only for a file without one.
+fn is_image(mime_type: Option<&str>, name: &str) -> bool {
+    let essence = mime_type
+        .and_then(|m| m.split(';').next())
+        .map(|m| m.trim().to_ascii_lowercase())
+        .filter(|m| !m.is_empty() && m != "application/octet-stream");
+    if let Some(essence) = essence {
+        return matches!(essence.as_str(), "image/png" | "image/jpeg");
+    }
+    let extension = name
+        .rsplit_once('.')
+        .map(|(_, ext)| ext.to_ascii_lowercase())
+        .unwrap_or_default();
+    matches!(extension.as_str(), "png" | "jpg" | "jpeg")
 }
 
 fn text_kind(mime_type: Option<&str>, name: &str) -> Option<Kind> {
@@ -192,21 +237,26 @@ fn text_kind(mime_type: Option<&str>, name: &str) -> Option<Kind> {
 }
 
 pub async fn run(cmd: Cmd, remote: &dyn Remote) -> RootMsg {
-    let Cmd::Load { request, file } = cmd;
-    let reply = match load(remote, file).await {
+    let Cmd::Load {
+        request,
+        file,
+        images,
+    } = cmd;
+    let reply = match load(remote, file, images).await {
         Ok(preview) => Reply::Loaded(Box::new(preview)),
         Err(error) => Reply::Failed(error),
     };
     RootMsg::Preview(Msg::Reply { request, reply })
 }
 
-async fn load(remote: &dyn Remote, file: Uuid) -> RemoteResult<Preview> {
+async fn load(remote: &dyn Remote, file: Uuid, images: Images) -> RemoteResult<Preview> {
     let details = remote.file_details(file).await?;
     let kind = classify(&details);
     let body = match kind {
         Kind::Markdown | Kind::Text => text_body(remote, &details, kind).await?,
         Kind::TooLarge => Body::TooLarge,
-        Kind::Binary => Body::Binary,
+        Kind::Image if images != Images::Off => image_body(remote, &details).await?,
+        Kind::Image | Kind::Binary => Body::Binary,
         Kind::NoContent => Body::NoContent,
     };
     let annotations = if details.kind == EntryKind::File {
@@ -230,6 +280,12 @@ async fn annotations(
         Err(RemoteError::Unauthenticated) => Err(RemoteError::Unauthenticated),
         listed => Ok(listed),
     }
+}
+
+/// The decoded image; bytes that do not decode are shown as binary.
+async fn image_body(remote: &dyn Remote, details: &FileDetails) -> RemoteResult<Body> {
+    let bytes = remote.read_bytes(details.id, IMAGE_LIMIT).await?;
+    Ok(Image::decode(&bytes).map_or(Body::Binary, Body::Image))
 }
 
 /// The text of a file classified as text. An empty file needs no download; bytes that turn
@@ -256,16 +312,16 @@ pub fn view(state: &State) -> Node {
     } else if state.loading {
         lines.label("Loading...");
     } else if let Some(preview) = &state.preview {
-        preview_rows(&mut lines, preview);
+        preview_rows(&mut lines, preview, state.images);
     }
     lines.into_column()
 }
 
-fn preview_rows(lines: &mut Lines, preview: &Preview) {
+fn preview_rows(lines: &mut Lines, preview: &Preview, images: Images) {
     let details = &preview.details;
     let mime = details.mime_type.as_deref().unwrap_or("unknown type");
     lines.label(format!("{mime}, {} bytes", details.size));
-    body_rows(lines, &preview.body);
+    body_rows(lines, &preview.body, images);
     lines.label("Metadata");
     if details.metadata.is_empty() {
         lines.label("  (none)");
@@ -288,7 +344,7 @@ fn preview_rows(lines: &mut Lines, preview: &Preview) {
     }
 }
 
-fn body_rows(lines: &mut Lines, body: &Body) {
+fn body_rows(lines: &mut Lines, body: &Body, images: Images) {
     match body {
         Body::Markdown(source) => {
             let view = MarkdownView::new(MarkdownDocument::parse(source), TEXT_ROWS);
@@ -299,6 +355,18 @@ fn body_rows(lines: &mut Lines, body: &Body) {
             "Too large to preview (over {} KiB): metadata only.",
             TEXT_LIMIT / 1024
         )),
+        Body::Image(image) => {
+            let protocol = match images {
+                Images::Cells => ImageProtocol::Cells,
+                Images::Auto | Images::Off => ImageProtocol::Auto,
+            };
+            let view = ImageView::new(image.clone())
+                .with_fallback(ImageCellMode::HalfBlock)
+                .with_protocol(protocol)
+                .with_alt(format!("{}×{} image", image.width(), image.height()))
+                .with_size(None, Some(TEXT_ROWS));
+            lines.node(|key| Node::image(key, view).identified("image"));
+        }
         Body::Binary => lines.label("Binary file: metadata only."),
         Body::NoContent => lines.label("No content to preview."),
     }
@@ -398,7 +466,8 @@ mod tests {
             cmds,
             vec![RootCmd::Preview(Cmd::Load {
                 request: 1,
-                file: Uuid::from_u128(7)
+                file: Uuid::from_u128(7),
+                images: Images::Auto,
             })]
         );
         assert!(state.loading);
@@ -462,8 +531,66 @@ mod tests {
             kind("main.rs", Some("application/octet-stream"), 10),
             Kind::Text
         );
-        assert_eq!(kind("photo.jpg", Some("image/jpeg"), 10), Kind::Binary);
+        assert_eq!(kind("photo.jpg", Some("image/jpeg"), 10), Kind::Image);
+        assert_eq!(kind("shot.PNG", None, IMAGE_LIMIT), Kind::Image);
+        assert_eq!(kind("huge.png", None, IMAGE_LIMIT + 1), Kind::Binary);
+        assert_eq!(kind("anim.gif", Some("image/gif"), 10), Kind::Binary);
+        assert_eq!(kind("x.png", Some("application/zip"), 10), Kind::Binary);
+        assert_eq!(
+            kind("x.png", Some("application/octet-stream"), 10),
+            Kind::Image
+        );
         assert_eq!(kind("blob", None, 10), Kind::Binary);
+    }
+
+    /// A 1×1 PNG.
+    const PNG: &[u8] = &[
+        137, 80, 78, 71, 13, 10, 26, 10, 0, 0, 0, 13, 73, 72, 68, 82, 0, 0, 0, 1, 0, 0, 0, 1, 8, 6,
+        0, 0, 0, 31, 21, 196, 137, 0, 0, 0, 13, 73, 68, 65, 84, 120, 218, 99, 252, 207, 192, 80,
+        15, 0, 4, 133, 1, 128, 132, 169, 140, 33, 0, 0, 0, 0, 73, 69, 78, 68, 174, 66, 96, 130,
+    ];
+
+    #[tokio::test]
+    async fn an_image_decodes_unless_images_are_off_and_garbage_is_binary() {
+        use crate::remote::fake::FakeRemote;
+        let fake = FakeRemote::with_root("root");
+        let photo = fake.add_file(fake.root_id(), "dot.png", 1);
+        fake.set_content(photo, "image/png", PNG);
+        let preview = load(&fake, photo, Images::Cells).await.unwrap();
+        let Body::Image(image) = &preview.body else {
+            panic!("{:?}", preview.body);
+        };
+        assert_eq!((image.width(), image.height()), (1, 1));
+        let off = load(&fake, photo, Images::Off).await.unwrap();
+        assert_eq!(off.body, Body::Binary);
+        let broken = fake.add_file(fake.root_id(), "broken.jpg", 1);
+        fake.set_content(broken, "image/jpeg", b"not a jpeg");
+        assert_eq!(
+            load(&fake, broken, Images::Auto).await.unwrap().body,
+            Body::Binary
+        );
+    }
+
+    #[tokio::test]
+    async fn a_large_image_and_a_zip_download_nothing() {
+        use crate::remote::fake::{Call, FakeRemote};
+        let fake = FakeRemote::with_root("root");
+        let huge = fake.add_file(fake.root_id(), "huge.png", 1);
+        let over = usize::try_from(IMAGE_LIMIT).unwrap() + 1;
+        fake.set_content(huge, "image/png", &vec![0; over]);
+        let zip = fake.add_file(fake.root_id(), "bundle.png", 1);
+        fake.set_content(zip, "application/zip", b"PK\x03\x04");
+        for file in [huge, zip] {
+            let preview = load(&fake, file, Images::Cells).await.unwrap();
+            assert_eq!(preview.body, Body::Binary);
+        }
+        let calls = fake.calls();
+        assert!(
+            !calls
+                .iter()
+                .any(|c| matches!(c, Call::ReadBytes(_) | Call::ReadText(_))),
+            "{calls:?}"
+        );
     }
 
     #[test]
@@ -485,10 +612,13 @@ mod tests {
         let fake = FakeRemote::with_root("root");
         let file = fake.add_file(fake.root_id(), "blob", 1);
         fake.fail(Call::Annotations(file), RemoteError::NotFound);
-        let preview = load(&fake, file).await.unwrap();
+        let preview = load(&fake, file, Images::Auto).await.unwrap();
         assert_eq!(preview.annotations, Err(RemoteError::NotFound));
         fake.fail(Call::Annotations(file), RemoteError::Unauthenticated);
-        assert_eq!(load(&fake, file).await, Err(RemoteError::Unauthenticated));
+        assert_eq!(
+            load(&fake, file, Images::Auto).await,
+            Err(RemoteError::Unauthenticated)
+        );
     }
 
     #[test]

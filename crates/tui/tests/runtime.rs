@@ -7,7 +7,6 @@
 use std::sync::Arc;
 use std::time::Duration;
 
-use rustdrive_tui::app;
 use rustdrive_tui::keys::Key;
 use rustdrive_tui::remote::fake::{Call, FakeRemote};
 use rustdrive_tui::remote::{
@@ -16,13 +15,14 @@ use rustdrive_tui::remote::{
 use rustdrive_tui::runtime::Runtime;
 use rustdrive_tui::screens::ScreenId;
 use rustdrive_tui::state::Level;
+use rustdrive_tui::{StartAt, app};
 use termite::{Session, Size, Theme};
 
 const SETTLE: Duration = Duration::from_secs(10);
 
 fn start(fake: &Arc<FakeRemote>, tokio: &tokio::runtime::Runtime) -> Runtime {
     let session = Session::headless(Size::new(80, 14), Theme::default()).unwrap();
-    let (state, start) = app::signed_in();
+    let (state, start) = app::signed_in(StartAt::Files);
     let remote = Arc::clone(fake) as Arc<dyn rustdrive_tui::remote::Remote>;
     let mut runtime = Runtime::new(session, state, remote, tokio.handle().clone()).unwrap();
     for msg in start {
@@ -53,11 +53,14 @@ fn the_browser_opens_on_the_personal_drive_through_a_worker() {
         .collect();
     assert_eq!(remote_pane, [Call::PersonalRoot, Call::ListFolder(root)]);
     let text = runtime.screen_text().unwrap();
-    assert!(text.starts_with("rustdrive | Browser\nLocal: "), "{text}");
+    assert!(
+        text.contains("2 Files") && text.contains("Local: "),
+        "{text}"
+    );
     assert!(text.contains("Remote: My Drive\n"), "{text}");
     assert!(text.contains(">  projects/"), "{text}");
     assert!(text.contains("   README.md"), "{text}");
-    assert!(text.contains("j, Down Move down"), "{text}");
+    assert!(text.contains("j down"), "{text}");
 }
 
 #[test]
@@ -120,9 +123,9 @@ fn an_ended_session_shows_the_login_page() {
     let fake = Arc::new(FakeRemote::demo());
     fake.fail(Call::PersonalRoot, RemoteError::Unauthenticated);
     let mut runtime = start(&fake, &tokio);
-    assert_eq!(runtime.state().page, ScreenId::Login);
+    assert_eq!(runtime.state().page(), ScreenId::Login);
     let text = runtime.screen_text().unwrap();
-    assert!(text.starts_with("rustdrive | Sign in"), "{text}");
+    assert!(text.contains("Sign in to Rustdrive"), "{text}");
     assert!(
         text.contains("Your session has ended; sign in again."),
         "{text}"
@@ -138,9 +141,9 @@ fn q_quits_and_the_loop_stops() {
     // The key hints are the last line; the palette above lists every binding in full.
     let text = runtime.screen_text().unwrap();
     let hints = text.lines().last().unwrap_or_default();
-    assert!(hints.contains("Down Move down"), "{hints}");
+    assert!(hints.contains("Down down"), "{hints}");
     assert!(
-        !hints.contains("j, Down"),
+        !hints.contains("j down"),
         "j is text in the palette: {hints}"
     );
     runtime.press(Key::Char('q')).unwrap();
@@ -158,7 +161,7 @@ use rustdrive_tui::remote;
 struct PanickingRemote(FakeRemote);
 
 #[async_trait::async_trait]
-impl rustdrive_tui::remote::Remote for PanickingRemote {
+impl remote::DriveRemote for PanickingRemote {
     async fn personal_root(&self) -> rustdrive_tui::remote::RemoteResult<RemoteFolder> {
         self.0.personal_root().await
     }
@@ -263,6 +266,13 @@ impl rustdrive_tui::remote::Remote for PanickingRemote {
         self.0.search(query).await
     }
 
+    async fn verify_audit(&self) -> rustdrive_tui::remote::RemoteResult<AuditReport> {
+        self.0.verify_audit().await
+    }
+}
+
+#[async_trait::async_trait]
+impl remote::FeedRemote for PanickingRemote {
     async fn next_activity(&self) -> rustdrive_tui::remote::RemoteResult<ActivityBatch> {
         self.0.next_activity().await
     }
@@ -270,17 +280,17 @@ impl rustdrive_tui::remote::Remote for PanickingRemote {
     async fn commit_activity(&self) -> rustdrive_tui::remote::RemoteResult<()> {
         self.0.commit_activity().await
     }
-
-    async fn verify_audit(&self) -> rustdrive_tui::remote::RemoteResult<AuditReport> {
-        self.0.verify_audit().await
-    }
 }
+
+impl remote::AdminRemote for PanickingRemote {}
+
+impl remote::OperatorRemote for PanickingRemote {}
 
 #[test]
 fn a_command_that_dies_still_settles_and_stops_the_spinner() {
     let tokio = tokio();
     let session = Session::headless(Size::new(80, 14), Theme::default()).unwrap();
-    let (state, start) = app::signed_in();
+    let (state, start) = app::signed_in(StartAt::Files);
     let remote = Arc::new(PanickingRemote(FakeRemote::demo()));
     let mut runtime = Runtime::new(session, state, remote, tokio.handle().clone()).unwrap();
     for msg in start {

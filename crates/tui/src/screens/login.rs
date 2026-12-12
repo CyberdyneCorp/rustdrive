@@ -6,6 +6,9 @@
 //! approves, `GET /v1/me` names the caller and the root opens the browser
 //! ([`RootMsg::SignedIn`]). The same `Identify` command runs at a start with a stored session,
 //! to learn the caller's permissions (C8).
+//!
+//! `Shift+L` (or `rustdrive tui --admin`) signs in asking for the `rustdrive:admin` scope as
+//! well, which the Admin and Operator sections need (K8, decision 9 of the design).
 
 use termite::Node;
 
@@ -22,6 +25,8 @@ pub struct State {
     pub attempt: Attempt,
     /// The last failure of one of this screen's commands.
     pub error: Option<RemoteError>,
+    /// Sign-ins ask for the `rustdrive:admin` scope too.
+    pub admin: bool,
 }
 
 /// Numbers sign-in attempts, so a late reply to an abandoned one is recognised.
@@ -72,8 +77,8 @@ pub enum Reply {
 
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub enum Cmd {
-    /// Ask for a device code.
-    Begin { attempt: Attempt },
+    /// Ask for a device code; `admin` asks for the admin scope too.
+    Begin { attempt: Attempt, admin: bool },
     /// Wait for the user to approve the code.
     Await { attempt: Attempt },
     /// `GET /v1/me`; answers [`RootMsg::SignedIn`].
@@ -83,6 +88,10 @@ pub enum Cmd {
 pub fn update(state: &mut State, msg: Msg) -> Vec<RootCmd> {
     match msg {
         Msg::Action(Action::Submit) if !state.busy() => start(state),
+        Msg::Action(Action::AdminSignIn) if !state.busy() => {
+            state.admin = true;
+            start(state)
+        }
         Msg::Failed(error) => {
             state.phase = Phase::Idle;
             state.error = Some(error);
@@ -110,6 +119,7 @@ fn start(state: &mut State) -> Vec<RootCmd> {
     state.error = None;
     vec![RootCmd::Login(Cmd::Begin {
         attempt: state.attempt,
+        admin: state.admin,
     })]
 }
 
@@ -134,7 +144,9 @@ fn on_reply(state: &mut State, reply: Reply) -> Vec<RootCmd> {
 
 pub async fn run(cmd: Cmd, remote: &dyn Remote) -> RootMsg {
     let (attempt, result) = match cmd {
-        Cmd::Begin { attempt } => (attempt, remote.start_login().await.map(Reply::Code)),
+        Cmd::Begin { attempt, admin } => {
+            (attempt, remote.start_login(admin).await.map(Reply::Code))
+        }
         Cmd::Await { attempt } => (
             attempt,
             remote.finish_login().await.map(|()| Reply::Approved),
@@ -159,22 +171,37 @@ pub fn view(state: &State) -> Node {
     let rows = lines
         .into_iter()
         .enumerate()
-        .map(|(index, line)| Node::label(base + 1 + index as u64, line))
+        .map(|(index, line)| crate::ui::linkified(base + 1 + index as u64, &line))
         .collect();
     Node::column(base, rows)
 }
 
 fn lines(state: &State) -> Vec<String> {
-    let mut lines = vec!["Sign in to Rustdrive".to_owned(), String::new()];
+    let title = if state.admin {
+        "Sign in to Rustdrive as an admin"
+    } else {
+        "Sign in to Rustdrive"
+    };
+    let mut lines = vec![title.to_owned(), String::new()];
     match &state.phase {
         Phase::Idle => {
             if let Some(error) = &state.error {
                 lines.push(format!("Sign-in failed: {error}"));
             }
             lines.push("Press Enter to sign in with your browser.".into());
+            if !state.admin {
+                lines.push("Shift+L signs in as an admin (the rustdrive:admin scope).".into());
+            }
         }
         Phase::Requesting => lines.push("Asking the server for a sign-in code...".into()),
-        Phase::Waiting(code) => lines.extend(code_lines(code)),
+        Phase::Waiting(code) => {
+            lines.extend(code_lines(code));
+            if state.admin {
+                lines.push("This sign-in asks for the rustdrive:admin scope.".into());
+            } else {
+                lines.push("Shift+L asks for an admin sign-in instead.".into());
+            }
+        }
         Phase::Identifying => lines.push("Signed in. Opening your drive...".into()),
     }
     lines
@@ -224,7 +251,10 @@ mod tests {
         let mut state = State::default();
         assert_eq!(
             update(&mut state, Msg::Start),
-            [RootCmd::Login(Cmd::Begin { attempt: 1 })]
+            [RootCmd::Login(Cmd::Begin {
+                attempt: 1,
+                admin: false
+            })]
         );
         assert_eq!(state.phase, Phase::Requesting);
         assert_eq!(
@@ -246,7 +276,10 @@ mod tests {
         update(&mut state, reply(1, Reply::Code(code())));
         assert_eq!(
             update(&mut state, Msg::Action(Action::Submit)),
-            [RootCmd::Login(Cmd::Begin { attempt: 2 })]
+            [RootCmd::Login(Cmd::Begin {
+                attempt: 2,
+                admin: false
+            })]
         );
         assert_eq!(update(&mut state, reply(1, Reply::Approved)), []);
         assert_eq!(state.phase, Phase::Requesting);
@@ -303,7 +336,14 @@ mod tests {
         let RootMsg::Login(Msg::Reply {
             reply: Reply::Code(code),
             ..
-        }) = run(Cmd::Begin { attempt: 1 }, &fake).await
+        }) = run(
+            Cmd::Begin {
+                attempt: 1,
+                admin: false,
+            },
+            &fake,
+        )
+        .await
         else {
             panic!("expected a code");
         };
@@ -319,6 +359,55 @@ mod tests {
             fake.calls(),
             [Call::StartLogin, Call::FinishLogin, Call::Me]
         );
+    }
+
+    #[test]
+    fn shift_l_starts_an_admin_sign_in() {
+        let mut state = State::default();
+        update(&mut state, Msg::Start);
+        update(&mut state, reply(1, Reply::Code(code())));
+        let text = lines(&state).join("\n");
+        assert!(text.contains("Shift+L asks for an admin sign-in"), "{text}");
+        assert_eq!(
+            update(&mut state, Msg::Action(Action::AdminSignIn)),
+            [RootCmd::Login(Cmd::Begin {
+                attempt: 2,
+                admin: true
+            })]
+        );
+        update(&mut state, reply(2, Reply::Code(code())));
+        let text = lines(&state).join("\n");
+        assert!(
+            text.starts_with("Sign in to Rustdrive as an admin"),
+            "{text}"
+        );
+        assert!(
+            text.contains("asks for the rustdrive:admin scope"),
+            "{text}"
+        );
+        // Enter asks again, still as an admin.
+        assert_eq!(
+            update(&mut state, Msg::Action(Action::Submit)),
+            [RootCmd::Login(Cmd::Begin {
+                attempt: 3,
+                admin: true
+            })]
+        );
+    }
+
+    #[tokio::test]
+    async fn an_admin_sign_in_reaches_the_remote() {
+        let fake = FakeRemote::demo();
+        fake.sign_out();
+        run(
+            Cmd::Begin {
+                attempt: 1,
+                admin: true,
+            },
+            &fake,
+        )
+        .await;
+        assert_eq!(fake.admin_sign_in(), Some(true));
     }
 
     #[tokio::test]
