@@ -52,7 +52,8 @@ impl OperatorConfig {
         Duration::from_secs(self.cache_seconds)
     }
 
-    /// Refuses an enabled API without its organization, and out-of-range limits.
+    /// Refuses an enabled API without its organization, an organization ID with surrounding
+    /// whitespace (it would match no token's organization, silently), and out-of-range limits.
     pub fn ensure_valid(&self) -> Result<(), ConfigError> {
         let org_missing = self.org_id.as_deref().is_none_or(|o| o.trim().is_empty());
         if self.enabled && org_missing {
@@ -60,6 +61,11 @@ impl OperatorConfig {
                 "operator.enabled needs operator.org_id: the organization whose members may \
                  hold drive.operator.read"
                     .into(),
+            ));
+        }
+        if self.org_id.as_deref().is_some_and(|o| o.trim() != o) {
+            return Err(ConfigError::Invalid(
+                "operator.org_id has leading or trailing whitespace".into(),
             ));
         }
         if self.cache_seconds > MAX_CACHE_SECONDS {
@@ -99,6 +105,20 @@ mod tests {
             };
             let err = config.ensure_valid().unwrap_err().to_string();
             assert!(err.contains("operator.org_id"), "{err}");
+        }
+    }
+
+    /// Regression: `" ops"` passed the emptiness check and then matched no organization.
+    #[test]
+    fn an_organization_with_surrounding_whitespace_is_refused() {
+        for org in [" ops", "ops ", "ops\n"] {
+            let config = OperatorConfig {
+                enabled: true,
+                org_id: Some(org.to_owned()),
+                ..OperatorConfig::default()
+            };
+            let err = config.ensure_valid().unwrap_err().to_string();
+            assert!(err.contains("whitespace"), "{org:?}: {err}");
         }
     }
 
