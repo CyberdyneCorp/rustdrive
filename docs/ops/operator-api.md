@@ -16,7 +16,9 @@ rate_per_minute = 120   # per subject, from 1 to 10000
 ```
 
 When `operator.enabled` is false the routes are not mounted and answer **404**. The OpenAPI
-document lists them either way. The keys are described in [operations.md](../operations.md#settings).
+document lists them either way. When it is true, an anonymous caller gets 401 and a tenant user
+gets 403, so any caller can tell whether the operator API is on. That is all it learns: no
+counts, no tenant existence, no data. The 403 keeps the `insufficient_scope` diagnostic. The keys are described in [operations.md](../operations.md#settings).
 
 ## Endpoints
 
@@ -59,7 +61,9 @@ themselves in their own organization gets 403. No product role implies it: the `
 caller holds the permission (the token carries no role claims, or the identity provider is
 unreachable), authorization is undecided: it answers **503** with `Retry-After` and never allows
 or denies. When an authorized caller's answer cannot be computed (the catalog is unreachable),
-it also answers **503** with `Retry-After`. Setting up the permission in
+it also answers **503** with `Retry-After`. So does a request whose rate-limit permit cannot be
+taken (the catalog that keeps the count is unreachable) and a denial whose `authz.denied` event
+cannot be written: the request is refused, never allowed, and the client may retry. Setting up the permission in
 Pyloros is described in [pyloros.md](../pyloros.md#the-operator-permission).
 
 ## What is never returned
@@ -89,7 +93,11 @@ string and checks that no operator answer contains it. It runs over the fakes
   keyed by the endpoint and its query. Concurrent callers of the same key share one computation,
   so ten consoles polling the overview cause one fan-out per period. A failure is not cached.
 - **Rate limit.** `operator.rate_per_minute` requests per subject per minute (120 by default),
-  counted in the catalog database so that every api node shares the count.
+  counted in the catalog database so that every api node shares the count. The limit is taken
+  after authorization, so it does not bound denials: each denied request writes one
+  `authz.denied` event in the caller's own tenant, as a denied product permission does. The
+  server sets no limit of its own on those: put a per-client limit on `/v1/operator/` at the
+  reverse proxy if tenant members could flood their own audit log.
 - **Node figures.** The overview's `node` block describes the node that answered. Behind a load
   balancer, two answers can come from different nodes. The node's version and start time tell
   them apart.
