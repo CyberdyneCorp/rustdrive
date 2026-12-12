@@ -286,6 +286,7 @@ mod tests {
         Ok(ActivityBatch {
             events,
             missed: false,
+            ..ActivityBatch::default()
         })
     }
 
@@ -566,6 +567,7 @@ mod tests {
         let missed = Ok(ActivityBatch {
             events: Vec::new(),
             missed: true,
+            ..ActivityBatch::default()
         });
         update(
             &mut state,

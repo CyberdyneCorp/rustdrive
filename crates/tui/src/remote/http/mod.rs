@@ -21,6 +21,7 @@ mod files;
 mod search;
 mod sharing;
 mod transfers;
+mod watch;
 
 use std::collections::HashMap;
 use std::path::{Path, PathBuf};
@@ -262,6 +263,10 @@ impl DriveRemote for HttpRemote {
 
     async fn read_text(&self, file: Uuid, limit: u64) -> RemoteResult<Option<String>> {
         content::read_text(&self.client().await?, file, limit).await
+    }
+
+    async fn read_bytes(&self, file: Uuid, limit: u64) -> RemoteResult<Vec<u8>> {
+        content::read_bytes(&self.client().await?, file, limit).await
     }
 
     async fn annotations(&self, file: Uuid) -> RemoteResult<Vec<AnnotationRow>> {

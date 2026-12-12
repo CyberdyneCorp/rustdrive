@@ -72,6 +72,8 @@ pub struct Runtime {
     /// off by default so tests see each change at once, on for the terminal
     /// ([`Runtime::with_animations`]).
     animations: bool,
+    /// Views submitted, so tests can tell that an idle console redraws nothing.
+    submits: u64,
 }
 
 impl std::fmt::Debug for Runtime {
@@ -119,6 +121,7 @@ impl Runtime {
             settings: None,
             animating_until: Duration::ZERO,
             animations: false,
+            submits: 0,
         };
         runtime.apply_display()?;
         runtime.submit()?;
@@ -164,7 +167,13 @@ impl Runtime {
         let before = tick.then(|| self.state.clone());
         let route = (self.state.signed_in(), self.state.route, self.state.modal);
         let cmds = update(&mut self.state, msg);
-        if before.as_ref() == Some(&self.state) && cmds.is_empty() {
+        let idle = before.is_some_and(|mut before| {
+            // The clock itself is not a change to show.
+            before.now = self.state.now;
+            before.home.now = self.state.home.now;
+            before == self.state
+        });
+        if idle && cmds.is_empty() {
             return Ok(());
         }
         for cmd in cmds {
@@ -184,7 +193,13 @@ impl Runtime {
         self.submit()
     }
 
+    /// How many views have been submitted.
+    pub fn submits(&self) -> u64 {
+        self.submits
+    }
+
     fn submit(&mut self) -> Result<()> {
+        self.submits += 1;
         self.session.submit(view(&self.state))?;
         if self.state.signed_in() {
             let pane = view::section_pane(self.state.route.section);

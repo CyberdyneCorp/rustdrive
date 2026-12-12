@@ -62,6 +62,7 @@ pub enum Call {
     // Content (`fake/content.rs`).
     FileDetails(Uuid),
     ReadText(Uuid),
+    ReadBytes(Uuid),
     Annotations(Uuid),
     // Sharing (`fake/sharing.rs`): by node, except removals, revocations and closings, which
     // name the grant, link or request.
@@ -326,6 +327,10 @@ impl DriveRemote for FakeRemote {
 
     async fn read_text(&self, file: Uuid, limit: u64) -> RemoteResult<Option<String>> {
         self.text(file, limit)
+    }
+
+    async fn read_bytes(&self, file: Uuid, limit: u64) -> RemoteResult<Vec<u8>> {
+        self.bytes(file, limit)
     }
 
     async fn annotations(&self, file: Uuid) -> RemoteResult<Vec<AnnotationRow>> {

@@ -42,6 +42,30 @@ pub fn link(text: impl Into<String>, url: &str, color: Rgb, links: bool) -> Text
     }
 }
 
+/// `text` as one line whose first `http(s)://` URL is a link (OSC 8 where the session has
+/// hyperlinks on, `--no-links` turns them off); a plain label without one.
+pub fn linkified(key: u64, text: &str) -> Node {
+    let Some(start) = text.find("https://").or_else(|| text.find("http://")) else {
+        return Node::label(key, text);
+    };
+    let end = text[start..]
+        .find(char::is_whitespace)
+        .map_or(text.len(), |offset| start + offset);
+    let url = &text[start..end];
+    let spans = vec![
+        TextSpan::plain(&text[..start]),
+        TextSpan::plain(url).targeted(TextTarget::Link(url.to_owned())),
+        TextSpan::plain(&text[end..]),
+    ];
+    Node::rich_text(
+        key,
+        RichText {
+            spans,
+            ..RichText::default()
+        },
+    )
+}
+
 /// One line of runs, cut with an ellipsis when too long.
 pub fn line(key: u64, spans: Vec<TextSpan>) -> Node {
     Node::rich_text(
@@ -111,6 +135,27 @@ pub fn age(seconds: u64) -> String {
     }
 }
 
+/// The most rows a table holds (task B.11): past it, a frame would cost more than its budget,
+/// and nobody scrolls 2,000 rows; search narrows instead.
+pub const TABLE_CAP: usize = 2_000;
+
+/// Keeps the first [`TABLE_CAP`] rows and answers how many were left out.
+pub fn cap<T>(rows: &mut Vec<T>) -> usize {
+    let hidden = rows.len().saturating_sub(TABLE_CAP);
+    rows.truncate(TABLE_CAP);
+    hidden
+}
+
+/// ` · first 2,000 of 2,345` when rows were left out, else nothing.
+pub fn capped_note(shown: usize, hidden: usize) -> String {
+    if hidden == 0 {
+        return String::new();
+    }
+    let total = u64::try_from(shown + hidden).unwrap_or(u64::MAX);
+    let shown = u64::try_from(shown).unwrap_or(u64::MAX);
+    format!(" · first {} of {}", count(shown), count(total))
+}
+
 /// `18,204`.
 pub fn count(value: u64) -> String {
     let digits = value.to_string();
@@ -127,6 +172,17 @@ pub fn count(value: u64) -> String {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn tables_keep_the_first_2000_rows_and_say_how_many_more() {
+        let mut rows: Vec<u32> = (0..2_345).collect();
+        assert_eq!(cap(&mut rows), 345);
+        assert_eq!(rows.len(), TABLE_CAP);
+        assert_eq!(capped_note(rows.len(), 345), " · first 2,000 of 2,345");
+        let mut few = vec![1, 2];
+        assert_eq!(cap(&mut few), 0);
+        assert_eq!(capped_note(2, 0), "");
+    }
 
     #[test]
     fn meters_fill_in_proportion_and_never_overflow() {

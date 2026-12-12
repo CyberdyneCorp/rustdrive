@@ -98,6 +98,20 @@ fn without_a_session_the_login_screen_shows_the_url_and_code_then_the_drive() {
         "{text}"
     );
     assert!(text.contains(&format!("  {FAKE_USER_CODE}")), "{text}");
+    // The verification URL is a link (OSC 8 where the terminal has them, task B.8).
+    let url = "https://id.example.test/device";
+    let (row, line) = text
+        .lines()
+        .enumerate()
+        .find(|(_, l)| l.trim_matches([' ', '│']) == url)
+        .unwrap();
+    let column = u16::try_from(line[..line.find(url).unwrap()].chars().count()).unwrap();
+    let frame = runtime.draw().unwrap();
+    let target = frame.text_target(column + 3, u16::try_from(row).unwrap());
+    assert!(
+        matches!(target, Some((_, termite::TextTarget::Link(href))) if href == url),
+        "{target:?}"
+    );
     snapshots().assert(&mut runtime.draw().unwrap(), "device_code");
 
     fake.approve_login();

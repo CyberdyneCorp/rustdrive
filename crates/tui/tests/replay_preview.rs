@@ -13,7 +13,7 @@ use rustdrive_tui::remote::{AnnotationRow, RemoteError};
 use rustdrive_tui::runtime::Runtime;
 use rustdrive_tui::screens::ScreenId;
 use rustdrive_tui::screens::preview::TEXT_LIMIT;
-use rustdrive_tui::state::Level;
+use rustdrive_tui::state::{Images, Level};
 use rustdrive_tui::{StartAt, app};
 use termite::testing::Snapshots;
 use termite::{Session, Size, Theme};
@@ -216,4 +216,44 @@ fn annotations_that_cannot_be_listed_leave_the_rest_of_the_preview() {
         "{text}"
     );
     assert!(!text.contains("crop the left edge"), "{text}");
+}
+
+/// A 1×1 PNG.
+const PNG: &[u8] = &[
+    137, 80, 78, 71, 13, 10, 26, 10, 0, 0, 0, 13, 73, 72, 68, 82, 0, 0, 0, 1, 0, 0, 0, 1, 8, 6, 0,
+    0, 0, 31, 21, 196, 137, 0, 0, 0, 13, 73, 68, 65, 84, 120, 218, 99, 252, 207, 192, 80, 15, 0, 4,
+    133, 1, 128, 132, 169, 140, 33, 0, 0, 0, 0, 73, 69, 78, 68, 174, 66, 96, 130,
+];
+
+/// The preview of a PNG with `--images <images>`.
+fn image_preview(images: Images) -> String {
+    let tokio = tokio();
+    let fake = FakeRemote::with_root("My Drive");
+    let dot = fake.add_file(fake.root_id(), "dot.png", 1);
+    fake.set_content(dot, "image/png", PNG);
+    let session = Session::headless(Size::new(80, 24), Theme::default()).unwrap();
+    let (mut state, start) = app::signed_in(StartAt::Files);
+    state.display.images = images;
+    let remote = Arc::new(fake) as Arc<dyn rustdrive_tui::remote::Remote>;
+    let mut runtime = Runtime::new(session, state, remote, tokio.handle().clone()).unwrap();
+    for msg in start {
+        runtime.dispatch(msg).unwrap();
+    }
+    runtime.settle(SETTLE).unwrap();
+    press(&mut runtime, &[Key::Char('p')]);
+    let text = runtime.screen_text().unwrap();
+    assert!(text.contains("Preview: dot.png"), "{text}");
+    if images == Images::Cells {
+        snapshots().assert(&mut runtime.draw().unwrap(), "image_cells");
+    }
+    text
+}
+
+#[test]
+fn an_image_shows_inline_in_cells_unless_images_are_off() {
+    let cells = image_preview(Images::Cells);
+    assert!(!cells.contains("Binary file"), "{cells}");
+    assert!(cells.contains("Metadata"), "{cells}");
+    let off = image_preview(Images::Off);
+    assert!(off.contains("Binary file: metadata only."), "{off}");
 }

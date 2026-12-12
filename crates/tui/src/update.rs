@@ -74,6 +74,10 @@ fn on_tick(state: &mut State, now: Duration) -> Vec<Cmd> {
         queue: &state.queue,
     };
     let mut cmds = home::tick(&mut state.home, now, context);
+    if state.relist_at.is_some_and(|at| now >= at) {
+        state.relist_at = None;
+        cmds.extend(browser::relist(&mut state.browser));
+    }
     let page = state.page();
     let admin_page = match page {
         ScreenId::Admin(screen) if state.visible(page) => Some(screen),
@@ -97,9 +101,18 @@ fn on_activity(state: &mut State, msg: activity::Msg) -> Vec<Cmd> {
         && state.activity.polling == Some(*generation)
     {
         state.home.record_events(batch.events.len());
+        if let Some(warning) = &batch.warning {
+            state.toasts.push(Level::Warning, warning, state.now);
+        }
+        if !batch.events.is_empty() || batch.missed {
+            state.relist_at.get_or_insert(state.now + RELIST_DEBOUNCE);
+        }
     }
     activity::update(&mut state.activity, msg)
 }
+
+/// How long the feed's changes gather before the open folder is listed again.
+pub const RELIST_DEBOUNCE: Duration = Duration::from_millis(500);
 
 /// Shows `text` as a toast: success and info messages, which need no reply.
 fn toast(state: &mut State, text: impl Into<String>) {
@@ -370,10 +383,11 @@ fn open_on_selection(state: &mut State, modal: ScreenId) -> Vec<Cmd> {
         return Vec::new();
     }
     state.modal = Some(modal);
-    match modal {
-        ScreenId::Share => share::update(&mut state.share, share::Msg::Open(target)),
-        _ => preview::update(&mut state.preview, preview::Msg::Open(target)),
+    if modal == ScreenId::Share {
+        return share::update(&mut state.share, share::Msg::Open(target));
     }
+    state.preview.images = state.display.images;
+    preview::update(&mut state.preview, preview::Msg::Open(target))
 }
 
 /// Shows a failed command, then lets its screen react (stop a spinner, keep a form open).
@@ -531,6 +545,52 @@ mod tests {
 
     fn last_toast(state: &State) -> Option<String> {
         state.toasts.visible().last().map(|t| t.text.clone())
+    }
+
+    fn relisted(cmds: &[Cmd]) -> bool {
+        cmds.iter()
+            .any(|c| matches!(c, Cmd::Browser(browser::Cmd::List { .. })))
+    }
+
+    #[test]
+    fn feed_changes_relist_the_open_folder_once_after_the_debounce() {
+        let mut state = with_listing();
+        state.activity.polling = Some(state.activity.generation);
+        let event = crate::remote::FeedEvent {
+            kind: "file.created".into(),
+            at: OffsetDateTime::UNIX_EPOCH,
+            actor: None,
+            file_id: None,
+            name: Some("new.txt".into()),
+            upload: None,
+        };
+        let batch = |warning: Option<&str>| {
+            Msg::Activity(activity::Msg::Reply {
+                generation: state.activity.generation,
+                result: Ok(crate::remote::ActivityBatch {
+                    events: vec![event.clone()],
+                    warning: warning.map(str::to_owned),
+                    ..Default::default()
+                }),
+            })
+        };
+        let (first, second) = (batch(Some("Live updates are unavailable")), batch(None));
+        update(&mut state, first);
+        assert_eq!(
+            last_toast(&state).as_deref(),
+            Some("Live updates are unavailable")
+        );
+        update(&mut state, Msg::Tick(Duration::from_millis(300)));
+        update(&mut state, second);
+        assert!(!relisted(&update(
+            &mut state,
+            Msg::Tick(Duration::from_millis(450))
+        )));
+        assert!(relisted(&update(&mut state, Msg::Tick(RELIST_DEBOUNCE))));
+        assert!(
+            !relisted(&update(&mut state, Msg::Tick(Duration::from_secs(2)))),
+            "once"
+        );
     }
 
     #[test]

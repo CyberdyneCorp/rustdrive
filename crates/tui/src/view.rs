@@ -470,15 +470,22 @@ fn help(state: &State, p: &Palette) -> Layer {
         vec![strong(format!("On {}", screen.title()), p.accent)],
     )];
     let mut key = HELP + 2;
-    for binding in keys::offered(screen, &state.caps) {
-        let keys = binding.keys_label_on(screen);
-        if keys.is_empty() {
-            continue;
-        }
+    let rows: Vec<_> = keys::offered(screen, &state.caps)
+        .into_iter()
+        .map(|binding| (binding.keys_label_on(screen), binding))
+        .filter(|(keys, _)| !keys.is_empty())
+        .collect();
+    // The keys column fits its longest entry, so a label never runs into its keys.
+    let column = rows
+        .iter()
+        .map(|(keys, _)| keys.chars().count() + 2)
+        .max()
+        .unwrap_or(0);
+    for (keys, binding) in rows {
         available.push(line(
             key,
             vec![
-                strong(format!("{keys:<14}"), p.accent),
+                strong(format!("{keys:<column$}"), p.accent),
                 span(binding.label, p.text),
             ],
         ));

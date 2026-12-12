@@ -39,6 +39,12 @@ pub trait DriveRemote: Send + Sync + fmt::Debug {
     /// UTF-8.
     async fn read_text(&self, file: Uuid, limit: u64) -> RemoteResult<Option<String>>;
 
+    /// At most the first `limit` bytes of a file's current version (the preview's images).
+    async fn read_bytes(&self, file: Uuid, limit: u64) -> RemoteResult<Vec<u8>> {
+        let _ = (file, limit);
+        unsupported("reading a file's bytes")
+    }
+
     /// A file's annotations, oldest first.
     async fn annotations(&self, file: Uuid) -> RemoteResult<Vec<AnnotationRow>>;
 

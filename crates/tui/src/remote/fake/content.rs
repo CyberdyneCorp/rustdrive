@@ -83,6 +83,14 @@ impl FakeRemote {
         Ok(String::from_utf8(bytes[..end].to_vec()).ok())
     }
 
+    pub(super) fn bytes(&self, file: Uuid, limit: u64) -> RemoteResult<Vec<u8>> {
+        let inner = self.begin(Call::ReadBytes(file))?;
+        inner.readable(file)?;
+        let bytes = inner.content.nodes.get(&file).map_or(&[][..], |s| &s.bytes);
+        let end = usize::try_from(limit).map_or(bytes.len(), |limit| limit.min(bytes.len()));
+        Ok(bytes[..end].to_vec())
+    }
+
     pub(super) fn annotation_rows(&self, file: Uuid) -> RemoteResult<Vec<AnnotationRow>> {
         let inner = self.begin(Call::Annotations(file))?;
         inner.readable(file)?;

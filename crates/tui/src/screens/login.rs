@@ -171,7 +171,7 @@ pub fn view(state: &State) -> Node {
     let rows = lines
         .into_iter()
         .enumerate()
-        .map(|(index, line)| Node::label(base + 1 + index as u64, line))
+        .map(|(index, line)| crate::ui::linkified(base + 1 + index as u64, &line))
         .collect();
     Node::column(base, rows)
 }

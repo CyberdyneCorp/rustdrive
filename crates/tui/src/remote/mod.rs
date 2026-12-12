@@ -199,6 +199,8 @@ pub struct ActivityBatch {
     /// The persisted cursor had expired, so the feed restarted at its end and the changes in
     /// between are not delivered.
     pub missed: bool,
+    /// Said once: live updates stopped, and the feed is polled instead.
+    pub warning: Option<String>,
 }
 
 /// One change-feed event on a node the caller can read.

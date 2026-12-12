@@ -96,6 +96,8 @@ pub struct State {
     pub toasts: Toasts,
     /// The last manual refresh (`Ctrl+r`), so it runs at most once a second.
     pub last_refresh: Option<Duration>,
+    /// When to list the open remote folder again after changes in the feed (debounced).
+    pub relist_at: Option<Duration>,
     pub login: login::State,
     pub home: home::State,
     pub browser: browser::State,
@@ -147,6 +149,7 @@ impl State {
             display: Display::default(),
             toasts: Toasts::default(),
             last_refresh: None,
+            relist_at: None,
             login: login::State::default(),
             home: home::State::default(),
             browser: browser::State::default(),

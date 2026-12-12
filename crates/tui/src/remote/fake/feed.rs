@@ -43,6 +43,7 @@ impl FakeFeed {
             return ActivityBatch {
                 events: Vec::new(),
                 missed: true,
+                ..ActivityBatch::default()
             };
         }
         let events: Vec<FeedEvent> = self.events[self.committed..]
@@ -59,6 +60,7 @@ impl FakeFeed {
         ActivityBatch {
             events,
             missed: false,
+            ..ActivityBatch::default()
         }
     }
 
