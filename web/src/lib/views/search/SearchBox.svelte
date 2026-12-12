@@ -52,60 +52,60 @@
 </script>
 
 <div class="search-box">
-<form class="search" role="search" onsubmit={submit}>
-	<div class="field">
-		<span class="field-icon"><Icon name="search" /></span>
-		<input
-			bind:this={input}
-			type="search"
-			role="combobox"
-			aria-label="Search files"
-			aria-autocomplete="list"
-			aria-expanded={open}
-			aria-controls={listId}
-			aria-activedescendant={vm.highlighted >= 0 ? `${listId}-${vm.highlighted}` : undefined}
-			aria-invalid={vm.queryError !== null}
-			aria-describedby={vm.queryError ? errorId : undefined}
-			{placeholder}
-			autocomplete="off"
-			spellcheck="false"
-			value={vm.query}
-			onfocus={() => void vm.load()}
-			oninput={(event) => vm.input(event.currentTarget.value, event.currentTarget.selectionStart ?? event.currentTarget.value.length)}
-			onkeydown={keydown}
-			onblur={() => vm.dismissSuggestions()}
-		/>
-		<ul id={listId} class="suggestions" role="listbox" aria-label="Suggestions" hidden={!open}>
-			{#each vm.suggestions?.items ?? [] as suggestion, index (suggestion.label)}
-				<!-- The keyboard stays in the combobox input (arrows and Enter), as the ARIA pattern has it. -->
-				<!-- svelte-ignore a11y_click_events_have_key_events -->
-				<li
-					id={`${listId}-${index}`}
-					role="option"
-					aria-selected={index === vm.highlighted}
-					onmousedown={(event) => event.preventDefault()}
-					onclick={() => choose(suggestion)}
-				>
-					<code>{suggestion.label}</code> <span class="hint">{suggestion.hint}</span>
-				</li>
-			{/each}
-		</ul>
-	</div>
-	<button type="submit" class="submit" disabled={vm.loading}>Search</button>
-	{#if vm.active}
-		<Button variant="ghost" icon="close" onclick={() => vm.clear()}>Back to folder</Button>
-	{/if}
-</form>
-<div class="feedback">
-	{#if vm.queryError}
-		<div class="query-error" id={errorId} role="alert">
-			<p>{vm.queryError.message}</p>
-			<pre data-testid="query-error-mark">{vm.queryError.before}<mark>{vm.queryError.at || ' '}</mark>{vm.queryError.after}</pre>
+	<form class="search" role="search" onsubmit={submit}>
+		<div class="field">
+			<span class="field-icon"><Icon name="search" /></span>
+			<input
+				bind:this={input}
+				type="search"
+				role="combobox"
+				aria-label="Search files"
+				aria-autocomplete="list"
+				aria-expanded={open}
+				aria-controls={listId}
+				aria-activedescendant={vm.highlighted >= 0 ? `${listId}-${vm.highlighted}` : undefined}
+				aria-invalid={vm.queryError !== null}
+				aria-describedby={vm.queryError ? errorId : undefined}
+				{placeholder}
+				autocomplete="off"
+				spellcheck="false"
+				value={vm.query}
+				onfocus={() => void vm.load()}
+				oninput={(event) => vm.input(event.currentTarget.value, event.currentTarget.selectionStart ?? event.currentTarget.value.length)}
+				onkeydown={keydown}
+				onblur={() => vm.dismissSuggestions()}
+			/>
+			<ul id={listId} class="suggestions" role="listbox" aria-label="Suggestions" hidden={!open}>
+				{#each vm.suggestions?.items ?? [] as suggestion, index (suggestion.label)}
+					<!-- The keyboard stays in the combobox input (arrows and Enter), as the ARIA pattern has it. -->
+					<!-- svelte-ignore a11y_click_events_have_key_events -->
+					<li
+						id={`${listId}-${index}`}
+						role="option"
+						aria-selected={index === vm.highlighted}
+						onmousedown={(event) => event.preventDefault()}
+						onclick={() => choose(suggestion)}
+					>
+						<code>{suggestion.label}</code> <span class="hint">{suggestion.hint}</span>
+					</li>
+				{/each}
+			</ul>
 		</div>
-	{/if}
-	<!-- Other failures of a search, shown whether or not results are up, with a retry when transient. -->
-	<ErrorPanel presenter={vm.errors} />
-</div>
+		<button type="submit" class="submit" disabled={vm.loading}>Search</button>
+		{#if vm.active}
+			<Button variant="ghost" icon="close" onclick={() => vm.clear()}>Back to folder</Button>
+		{/if}
+	</form>
+	<div class="feedback">
+		{#if vm.queryError}
+			<div class="query-error" id={errorId} role="alert">
+				<p>{vm.queryError.message}</p>
+				<pre data-testid="query-error-mark">{vm.queryError.before}<mark>{vm.queryError.at || ' '}</mark>{vm.queryError.after}</pre>
+			</div>
+		{/if}
+		<!-- Other failures of a search, shown whether or not results are up, with a retry when transient. -->
+		<ErrorPanel presenter={vm.errors} />
+	</div>
 </div>
 
 <style>

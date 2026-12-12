@@ -85,12 +85,16 @@
 		void show(event.key === 'ArrowDown' ? 0 : -1);
 	}
 
-	function onWindowPointerDown(event: PointerEvent) {
-		if (open && root && !root.contains(event.target as Node)) hide(false);
-	}
+	// A click outside closes the menu; the listener exists only while the menu is open.
+	$effect(() => {
+		if (!open) return;
+		const onPointerDown = (event: PointerEvent) => {
+			if (root && !root.contains(event.target as Node)) hide(false);
+		};
+		window.addEventListener('pointerdown', onPointerDown);
+		return () => window.removeEventListener('pointerdown', onPointerDown);
+	});
 </script>
-
-<svelte:window onpointerdown={onWindowPointerDown} />
 
 <div class="menu" bind:this={root}>
 	<button

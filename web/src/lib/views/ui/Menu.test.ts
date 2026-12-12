@@ -103,6 +103,23 @@ describe('Menu', () => {
 		expect(screen.queryByRole('menu')).toBeNull();
 	});
 
+	it('listens for outside clicks on the window only while open', async () => {
+		const add = vi.spyOn(window, 'addEventListener');
+		const remove = vi.spyOn(window, 'removeEventListener');
+		const pointerdown = (spy: typeof add) => spy.mock.calls.filter(([type]) => type === 'pointerdown');
+		try {
+			const { button } = setup();
+			expect(pointerdown(add)).toHaveLength(0);
+			await userEvent.click(button);
+			expect(pointerdown(add)).toHaveLength(1);
+			await userEvent.keyboard('{Escape}');
+			expect(pointerdown(remove)).toHaveLength(1);
+		} finally {
+			add.mockRestore();
+			remove.mockRestore();
+		}
+	});
+
 	it('keeps Escape from reaching a dialog around it', async () => {
 		const outer = vi.fn();
 		document.addEventListener('keydown', outer);
