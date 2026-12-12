@@ -91,9 +91,10 @@ fn without_a_session_the_login_screen_shows_the_url_and_code_then_the_drive() {
         matches!(r.state().login.phase, Phase::Waiting(_))
     });
     let text = screen(&mut runtime);
-    assert!(text.starts_with("rustdrive | Sign in"), "{text}");
+    assert!(text.contains("Sign in to Rustdrive"), "{text}");
     assert!(
-        text.contains("  https://id.example.test/device\n"),
+        text.lines()
+            .any(|l| l.trim_matches([' ', '│']) == "https://id.example.test/device"),
         "{text}"
     );
     assert!(text.contains(&format!("  {FAKE_USER_CODE}")), "{text}");

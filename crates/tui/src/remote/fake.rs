@@ -33,7 +33,7 @@ use super::{
     ActivityBatch, AnnotationRow, AuditReport, Caller, CreatedFileRequest, CreatedLink, DeviceCode,
     DriveRemote, EntryKind, FeedRemote, FileDetails, FileRequestRow, Grant, LocalFolder,
     NewFileRequest, NewGrant, NewLink, RemoteEntry, RemoteError, RemoteFolder, RemoteResult,
-    SearchPage, ShareLink, Step, Transfer, Upload,
+    SearchHit, SearchPage, ShareLink, Step, Transfer, Upload,
 };
 
 /// 2026-01-01T00:00:00Z: entries are dated from here, one day apart, so frames are stable.
@@ -76,6 +76,7 @@ pub enum Call {
     CloseFileRequest(Uuid),
     // Search, feed and admin (`fake/search.rs`, `fake/feed.rs`, `fake/admin.rs`).
     Search(String),
+    RecentFiles,
     NextActivity,
     CommitActivity,
     VerifyAudit,
@@ -107,9 +108,7 @@ pub(crate) struct Inner {
     feed: feed::FakeFeed,
     /// The report audit verification returns; `None` passes.
     audit: Option<AuditReport>,
-    #[expect(dead_code, reason = "read by the first admin call of the fake")]
     pub(crate) admin: FakeAdmin,
-    #[expect(dead_code, reason = "read by the first operator call of the fake")]
     pub(crate) operator: FakeOperator,
 }
 
@@ -136,12 +135,14 @@ impl FakeRemote {
         let fake = Self::with_root("My Drive");
         let root = fake.root_id();
         let projects = fake.add_folder(root, "projects");
-        fake.add_folder(root, "photos");
+        let photos = fake.add_folder(root, "photos");
         let readme = fake.add_file(root, "README.md", 2_048);
         fake.add_demo_content(readme);
         fake.add_file(root, "budget.xlsx", 48_213);
         fake.add_file(projects, "plan.md", 5_120);
         fake.add_file(projects, "notes.txt", 312);
+        fake.add_file(photos, "offsite-2026.png", 1_843_200);
+        fake.add_file(photos, "whiteboard.jpg", 921_600);
         fake.add_demo_local_files();
         feed::demo(&fake);
         admin_area::demo(&fake);
@@ -275,8 +276,8 @@ impl DriveRemote for FakeRemote {
         self.local_folder(dir)
     }
 
-    async fn start_login(&self) -> RemoteResult<DeviceCode> {
-        self.device_code()
+    async fn start_login(&self, admin: bool) -> RemoteResult<DeviceCode> {
+        self.device_code(admin)
     }
 
     async fn finish_login(&self) -> RemoteResult<()> {
@@ -374,6 +375,15 @@ impl DriveRemote for FakeRemote {
     async fn search(&self, query: &str) -> RemoteResult<SearchPage> {
         let inner = self.begin(Call::Search(query.to_owned()))?;
         Ok(search::search(&inner, query))
+    }
+
+    async fn recent_files(
+        &self,
+        since: OffsetDateTime,
+        limit: usize,
+    ) -> RemoteResult<Vec<SearchHit>> {
+        let inner = self.begin(Call::RecentFiles)?;
+        Ok(search::recent(&inner, since, limit))
     }
 
     async fn verify_audit(&self) -> RemoteResult<AuditReport> {

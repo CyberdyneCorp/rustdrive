@@ -104,14 +104,19 @@ Every action, its keys and where it applies, in the order of `src/keys.rs`. This
 | `]` | Next sub-tab | everywhere |  |
 | `[` | Previous sub-tab | everywhere |  |
 | `(palette)` | Show transfers | everywhere |  |
+| `?` | Help: every key | everywhere |  |
+| `Ctrl+b` | Toggle the sidebar | everywhere |  |
+| `Ctrl+t` | Next theme | everywhere |  |
+| `Ctrl+r` | Refresh now | everywhere |  |
+| `L` | Sign in as an admin (rustdrive:admin) | Sign in |  |
 | `/` | Search | everywhere |  |
 | `:` | Command palette | everywhere |  |
 | `(palette)` | Verify the audit log | everywhere | `drive.admin.audit` |
-| `j, Down` | Move down | Browser, Transfers, Activity, Search, Commands |  |
-| `k, Up` | Move up | Browser, Transfers, Activity, Search, Commands |  |
-| `g g, Home` | Go to the first row | Browser, Transfers, Activity, Search, Commands |  |
-| `G, End` | Go to the last row | Browser, Transfers, Activity, Search, Commands |  |
-| `l, Enter, Right` | Open the selected folder | Browser |  |
+| `j, Down` | Move down | Browser, Transfers, Activity, Search, Commands, Home |  |
+| `k, Up` | Move up | Browser, Transfers, Activity, Search, Commands, Home |  |
+| `g g, Home` | Go to the first row | Browser, Transfers, Activity, Search, Commands, Home |  |
+| `G, End` | Go to the last row | Browser, Transfers, Activity, Search, Commands, Home |  |
+| `l, Enter, Right` | Open the selected row | Browser, Home |  |
 | `h, Left, Backspace` | Go to the parent folder | Browser |  |
 | `Tab` | Switch pane | Browser |  |
 | `r` | Refresh | Browser |  |

@@ -94,6 +94,16 @@ pub enum Action {
     PauseResume,
     Cancel,
     Submit,
+    /// The help overlay: every key of the screen, and why some are missing.
+    Help,
+    /// Show or hide the sidebar (wide terminals only).
+    ToggleSidebar,
+    /// The next theme, saved to `tui.toml`.
+    CycleTheme,
+    /// Refresh the page now, also after a denial stopped its polling (at most once a second).
+    RefreshNow,
+    /// On the sign-in page: sign in again asking for the `rustdrive:admin` scope.
+    AdminSignIn,
     NextField,
     PreviousField,
     Erase,
@@ -181,6 +191,9 @@ pub const AUDIT_PERMISSION: &str = "drive.admin.audit";
 
 const BROWSER: &[ScreenId] = &[ScreenId::Browser];
 const QUEUE: &[ScreenId] = &[ScreenId::Queue];
+const LOGIN: &[ScreenId] = &[ScreenId::Login];
+/// Where `Enter` (and `l`) opens the selected row: a folder, or a Home alert's screen.
+const OPENS: &[ScreenId] = &[ScreenId::Browser, ScreenId::Home];
 
 /// A binding anyone signed in is offered.
 pub const fn bind(
@@ -285,6 +298,36 @@ pub const SHELL: &[Binding] = &[
         Scope::Global,
     ),
     bind(
+        Action::Help,
+        "Help: every key",
+        &[&[Key::Char('?')]],
+        Scope::Global,
+    ),
+    bind(
+        Action::ToggleSidebar,
+        "Toggle the sidebar",
+        &[&[Key::Ctrl('b')]],
+        Scope::Global,
+    ),
+    bind(
+        Action::CycleTheme,
+        "Next theme",
+        &[&[Key::Ctrl('t')]],
+        Scope::Global,
+    ),
+    bind(
+        Action::RefreshNow,
+        "Refresh now",
+        &[&[Key::Ctrl('r')]],
+        Scope::Global,
+    ),
+    bind(
+        Action::AdminSignIn,
+        "Sign in as an admin (rustdrive:admin)",
+        &[&[Key::Char('L')]],
+        Scope::Screens(LOGIN),
+    ),
+    bind(
         Action::Search,
         "Search",
         &[&[Key::Char('/')]],
@@ -329,9 +372,9 @@ pub const SHELL: &[Binding] = &[
     ),
     bind(
         Action::Open,
-        "Open the selected folder",
+        "Open the selected row",
         &[&[Key::Char('l')], &[Key::Enter], &[Key::Right]],
-        Scope::Screens(BROWSER),
+        Scope::Screens(OPENS),
     ),
     bind(
         Action::Parent,
@@ -479,20 +522,7 @@ mod tests {
         Capabilities::default()
     }
 
-    /// A caller holding every need of the table.
-    fn everything() -> Capabilities {
-        let mut caps = Capabilities::default();
-        for need in bindings().filter_map(|b| b.need) {
-            let (set, name) = match need {
-                Need::Permission(name) => (&mut caps.permissions, name),
-                Need::Role(name) => (&mut caps.roles, name),
-                Need::Scope(name) => (&mut caps.scopes, name),
-                Need::Install(name) => (&mut caps.install, name),
-            };
-            set.insert(name.to_owned());
-        }
-        caps
-    }
+    use crate::nav::everything;
 
     #[test]
     fn vim_keys_move_and_open_in_the_browser() {

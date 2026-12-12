@@ -1,29 +1,37 @@
 termite snapshot v1 80x10
 -- text
-|rustdrive | Browser > Audit verify                                              |
-|Verification FAILED at sequence 42.                                             |
-|Reason: entry hash does not match its contents                                  |
-|Checked 41 entries and 2 checkpoints, through sequence 41.                      |
+| ◆ rustdrive  console                                           ◐ dark   ? help |
+| 1 Home  2 Files  3 Activity                                                    |
+|━━━━━━━━╸━━━━━━━╺━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━|
+| Browser  Transfers    [ ] switch                                               |
+| Verification FAILED at sequence 42.                                            |
+| Reason: entry hash does not match its contents                                 |
+| Checked 41 entries and 2 checkpoints, through sequence 41.                     |
 |                                                                                |
 |                                                                                |
-|                                                                                |
-|                                                                                |
-|                                                                                |
-|q, Ctrl+c Quit | Esc Close or go back | 1 Show Home | 2 Show Files | 3 Show Acti|
+| q quit   Esc back   / search   : commands                                      |
 -- styles
-|AAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAABBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBB|
-|CCCCCCCCCCCCCCCCCCCCCCCCCCCCCCCCCCCBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBB|
-|DDDDDDDDDDDDDDDDDDDDDDDDDDDDDDDDDDDDDDDDDDDDDDBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBB|
-|DDDDDDDDDDDDDDDDDDDDDDDDDDDDDDDDDDDDDDDDDDDDDDDDDDDDDDDDDDBBBBBBBBBBBBBBBBBBBBBB|
-|BBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBB|
-|BBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBB|
-|BBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBB|
-|BBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBB|
-|BBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBB|
-|EEEEEEEEEEEEEEEEEEEEEEEEEEEEEEEEEEEEEEEEEEEEEEEEEEEEEEEEEEEEEEEEEEEEEEEEEEEEEEEE|
+|ABBBBBBBBBBBCCCCCCCCCAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAADDDDDDDDDDDDDDDA|
+|EEEEEEEEFFFFFFFFFEEEEEEEEEEEEGGGGGGGGGGGGGGGGGGGGGGGGGGGGGGGGGGGGGGGGGGGGGGGGGGG|
+|HHHHHHHHHIIIIIIIHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHH|
+|JKKKKKKKJGEEEEEEEEEGGEEEEEEEEEEEEGGGGGGGGGGGGGGGGGGGGGGGGGGGGGGGGGGGGGGGGGGGGGGG|
+|GLLLLLLLLLLLLLLLLLLLLLLLLLLLLLLLLLLLGGGGGGGGGGGGGGGGGGGGGGGGGGGGGGGGGGGGGGGGGGGG|
+|GMMMMMMMMMMMMMMMMMMMMMMMMMMMMMMMMMMMMMMMMMMMMMMGGGGGGGGGGGGGGGGGGGGGGGGGGGGGGGGG|
+|GMMMMMMMMMMMMMMMMMMMMMMMMMMMMMMMMMMMMMMMMMMMMMMMMMMMMMMMMMMGGGGGGGGGGGGGGGGGGGGG|
+|GGGGGGGGGGGGGGGGGGGGGGGGGGGGGGGGGGGGGGGGGGGGGGGGGGGGGGGGGGGGGGGGGGGGGGGGGGGGGGGG|
+|GGGGGGGGGGGGGGGGGGGGGGGGGGGGGGGGGGGGGGGGGGGGGGGGGGGGGGGGGGGGGGGGGGGGGGGGGGGGGGGG|
+|ABDDDDDDDDBBBDDDDDDDDBDDDDDDDDDDBDDDDDDDDDDDDAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAA|
 -- legend
-A fg=white bg=default bold
-B fg=default bg=default
-C fg=#ff0000 bg=default bold
-D fg=white bg=default
-E fg=white bg=default dim
+A fg=default bg=#12141c
+B fg=#8f97fb bg=#12141c bold
+C fg=#9ba2b4 bg=#12141c bold
+D fg=#9ba2b4 bg=#12141c
+E fg=#9ba2b4 bg=#0e1016
+F fg=cyan bg=idx(4) bold
+G fg=default bg=#0e1016
+H fg=idx(8) bg=#0e1016
+I fg=cyan bg=#0e1016
+J fg=default bg=#8f97fb
+K fg=#0e1016 bg=#8f97fb bold
+L fg=#f47b7b bg=#0e1016 bold
+M fg=#e6e8ef bg=#0e1016

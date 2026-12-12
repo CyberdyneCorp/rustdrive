@@ -53,11 +53,14 @@ fn the_browser_opens_on_the_personal_drive_through_a_worker() {
         .collect();
     assert_eq!(remote_pane, [Call::PersonalRoot, Call::ListFolder(root)]);
     let text = runtime.screen_text().unwrap();
-    assert!(text.starts_with("rustdrive | Browser\nLocal: "), "{text}");
+    assert!(
+        text.contains("2 Files") && text.contains("Local: "),
+        "{text}"
+    );
     assert!(text.contains("Remote: My Drive\n"), "{text}");
     assert!(text.contains(">  projects/"), "{text}");
     assert!(text.contains("   README.md"), "{text}");
-    assert!(text.contains("j, Down Move down"), "{text}");
+    assert!(text.contains("j down"), "{text}");
 }
 
 #[test]
@@ -122,7 +125,7 @@ fn an_ended_session_shows_the_login_page() {
     let mut runtime = start(&fake, &tokio);
     assert_eq!(runtime.state().page(), ScreenId::Login);
     let text = runtime.screen_text().unwrap();
-    assert!(text.starts_with("rustdrive | Sign in"), "{text}");
+    assert!(text.contains("Sign in to Rustdrive"), "{text}");
     assert!(
         text.contains("Your session has ended; sign in again."),
         "{text}"
@@ -138,9 +141,9 @@ fn q_quits_and_the_loop_stops() {
     // The key hints are the last line; the palette above lists every binding in full.
     let text = runtime.screen_text().unwrap();
     let hints = text.lines().last().unwrap_or_default();
-    assert!(hints.contains("Down Move down"), "{hints}");
+    assert!(hints.contains("Down down"), "{hints}");
     assert!(
-        !hints.contains("j, Down"),
+        !hints.contains("j down"),
         "j is text in the palette: {hints}"
     );
     runtime.press(Key::Char('q')).unwrap();

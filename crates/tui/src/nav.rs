@@ -85,13 +85,40 @@ impl Section {
         }
     }
 
-    /// The indexes into [`Section::tabs`] of the sub-tabs the caller can use.
+    /// The indexes into [`Section::tabs`] of the sub-tabs the caller is offered: those they
+    /// can use, and those shown disabled because only the admin scope is missing (K8).
     pub fn usable(self, caps: &Capabilities) -> Vec<usize> {
         let tabs = self.tabs().iter().enumerate();
-        tabs.filter(|(_, tab)| caps.allows(tab.need))
+        tabs.filter(|(_, tab)| caps.lists(tab.need))
             .map(|(index, _)| index)
             .collect()
     }
+
+    /// Why a caller with nothing to use here cannot enter, for the notice of its number key.
+    pub fn closed_reason(self) -> &'static str {
+        match self {
+            Self::Admin => "this account has no admin rights here",
+            Self::Operator => "this account has no operator permission (drive.operator.read)",
+            _ => "nothing here is available to you",
+        }
+    }
+}
+
+/// Every grant a need of the console names: each permission, role, scope and installation
+/// permission of every binding and sub-tab. `rustdrive tui --demo` grants them all (K6), and
+/// tests use them for a caller who may do everything.
+pub fn everything() -> Capabilities {
+    let tabs = Section::ALL.into_iter().flat_map(|s| s.tabs().iter());
+    let tiles = crate::screens::home::TileId::ALL.into_iter();
+    let needs = crate::keys::bindings()
+        .filter_map(|b| b.need)
+        .chain(tabs.filter_map(|t| t.need))
+        .chain(tiles.filter_map(crate::screens::home::TileId::need));
+    let mut caps = Capabilities::default();
+    for need in needs {
+        caps.grant(need);
+    }
+    caps
 }
 
 /// The section and sub-tab shown.

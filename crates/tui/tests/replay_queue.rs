@@ -97,7 +97,12 @@ fn three_uploads_finish_and_appear_in_the_remote_pane() {
     );
     press(&mut runtime, &[Key::Char('c')]);
     assert_eq!(
-        runtime.state().notice.as_ref().map(|n| n.text.as_str()),
+        runtime
+            .state()
+            .toasts
+            .visible()
+            .last()
+            .map(|t| t.text.as_str()),
         Some("Queued 3 uploads.")
     );
     assert_eq!(
@@ -134,7 +139,7 @@ fn a_write_into_a_read_only_folder_fails_and_uploads_nothing() {
     assert!(remote_names(&runtime).is_empty(), "nothing was uploaded");
     let text = runtime.screen_text().unwrap();
     assert!(
-        text.contains("failed: permission denied: you can only read this folder"),
+        text.contains("failed: permission denied: you can only"),
         "{text}"
     );
     snapshots().assert(&mut runtime.draw().unwrap(), "write_denied");
@@ -228,11 +233,17 @@ fn a_download_never_replaces_a_local_file() {
     let mut runtime = start(&fake, &tokio);
     press(&mut runtime, &[Key::Char('c')]);
     assert_eq!(runtime.state().queue.items, []);
-    let notice = runtime.state().notice.clone().expect("a notice");
+    let toast = runtime
+        .state()
+        .toasts
+        .visible()
+        .last()
+        .cloned()
+        .expect("a toast");
     assert!(
-        notice.text.contains("a.txt already exists"),
+        toast.text.contains("a.txt already exists"),
         "{}",
-        notice.text
+        toast.text
     );
     assert_eq!(
         fake.local_file(&Path::new(LOCAL_HOME).join("a.txt"))

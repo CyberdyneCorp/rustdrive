@@ -2,15 +2,17 @@
 //! and modals), shows failures, and hands everything else to the active screen's `update`
 //! (decisions D-4c.1, D-4c.7 C6 and K1). Plain Rust: no I/O, no clock, no Termite.
 
-use crate::caps::{Capabilities, Need};
+use std::time::Duration;
+
+use crate::caps::{Capabilities, Need, Offer};
 use crate::cmd::Cmd;
 use crate::keys::{self, Action, Key, Resolution};
 use crate::msg::Msg;
 use crate::nav::{Route, Section};
 use crate::remote::{Caller, Direction, RemoteError, Transfer};
 use crate::screens::{
-    Delivery, ScreenId, activity, admin, audit, browser, login, operator, palette, preview, queue,
-    search, share,
+    Delivery, ScreenId, activity, admin, audit, browser, home, login, operator, palette, preview,
+    queue, search, share,
 };
 use crate::state::{Level, Notice, State};
 
@@ -31,13 +33,23 @@ pub fn update(state: &mut State, msg: Msg) -> Vec<Cmd> {
 fn step(state: &mut State, msg: Msg) -> Vec<Cmd> {
     match msg {
         Msg::Key(key) => on_key(state, key),
+        Msg::Tick(now) => on_tick(state, now),
+        Msg::Focus(focused) => {
+            state.focused = focused;
+            Vec::new()
+        }
+        Msg::Resized { columns, rows } => {
+            state.size = crate::state::Size { columns, rows };
+            Vec::new()
+        }
+        Msg::Home(msg) => home::update(&mut state.home, msg),
         Msg::Action(action) => on_action(state, action),
         Msg::Failed { screen, error } => on_failure(state, screen, error),
         Msg::SignedIn(caller) => signed_in(state, &caller),
         Msg::Login(msg) => login::update(&mut state.login, msg),
         Msg::Browser(msg) => browser::update(&mut state.browser, msg),
         Msg::Queue(msg) => on_queue(state, msg),
-        Msg::Activity(msg) => activity::update(&mut state.activity, msg),
+        Msg::Activity(msg) => on_activity(state, msg),
         Msg::Preview(msg) => preview::update(&mut state.preview, msg),
         Msg::Share(msg) => share::update(&mut state.share, msg),
         Msg::Search(msg) => search::update(&mut state.search, msg),
@@ -48,8 +60,59 @@ fn step(state: &mut State, msg: Msg) -> Vec<Cmd> {
     }
 }
 
+/// The clock moved: toasts expire, and the visible screens start the refreshes that are due.
+/// An idle console asks for nothing here.
+fn on_tick(state: &mut State, now: Duration) -> Vec<Cmd> {
+    state.now = now;
+    state.toasts.expire(now);
+    if !state.signed_in() {
+        return Vec::new();
+    }
+    let context = home::Context {
+        visible: state.visible(ScreenId::Home),
+        caps: &state.caps,
+        queue: &state.queue,
+    };
+    let mut cmds = home::tick(&mut state.home, now, context);
+    let page = state.page();
+    let admin_page = match page {
+        ScreenId::Admin(screen) if state.visible(page) => Some(screen),
+        _ => None,
+    };
+    cmds.extend(admin::tick(&mut state.admin, admin_page, now));
+    let operator_page = match page {
+        ScreenId::Operator(screen) if state.visible(page) => Some(screen),
+        _ => None,
+    };
+    cmds.extend(operator::tick(&mut state.operator, operator_page, now));
+    cmds
+}
+
+/// Feed batches also count in Home's activity sparkline.
+fn on_activity(state: &mut State, msg: activity::Msg) -> Vec<Cmd> {
+    if let activity::Msg::Reply {
+        generation,
+        result: Ok(batch),
+    } = &msg
+        && state.activity.polling == Some(*generation)
+    {
+        state.home.record_events(batch.events.len());
+    }
+    activity::update(&mut state.activity, msg)
+}
+
+/// Shows `text` as a toast: success and info messages, which need no reply.
+fn toast(state: &mut State, text: impl Into<String>) {
+    state.toasts.push(Level::Info, text, state.now);
+}
+
 fn on_key(state: &mut State, key: Key) -> Vec<Cmd> {
     state.notice = None;
+    if state.help && key != Key::Ctrl('c') && key != Key::Char('?') {
+        // Any key closes the help overlay and does nothing else.
+        state.help = false;
+        return Vec::new();
+    }
     let pending = std::mem::take(&mut state.pending);
     match keys::resolve(state.active(), &state.caps, &pending, key) {
         Resolution::Action(action) => on_action(state, action),
@@ -66,6 +129,11 @@ fn on_action(state: &mut State, action: Action) -> Vec<Cmd> {
     match action {
         Action::Quit => state.quit = true,
         Action::Back => back(state),
+        Action::Help => state.help = !state.help,
+        Action::ToggleSidebar => state.sidebar = !state.sidebar,
+        Action::CycleTheme => return cycle_theme(state),
+        Action::RefreshNow => return refresh_now(state),
+        Action::Open if state.active() == ScreenId::Home => return open_alert(state),
         Action::Section(section) => return show_section(state, section),
         Action::NextTab => return step_tab(state, true),
         Action::PreviousTab => return step_tab(state, false),
@@ -89,6 +157,51 @@ fn on_action(state: &mut State, action: Action) -> Vec<Cmd> {
     Vec::new()
 }
 
+/// `Ctrl+t`: the next theme, saved for the next start.
+fn cycle_theme(state: &mut State) -> Vec<Cmd> {
+    let theme = state.display.theme.next();
+    state.display.theme = theme;
+    toast(state, format!("Theme: {theme}."));
+    vec![Cmd::SaveTheme(theme)]
+}
+
+/// `Ctrl+r`: refresh the page now, also a screen whose polling a denial stopped, and read the
+/// caller's grants again (K8). At most once a second.
+fn refresh_now(state: &mut State) -> Vec<Cmd> {
+    let too_soon = state
+        .last_refresh
+        .is_some_and(|last| state.now.saturating_sub(last) < crate::refresh::MANUAL_GAP);
+    if !state.signed_in() || too_soon {
+        return Vec::new();
+    }
+    state.last_refresh = Some(state.now);
+    let mut cmds = vec![Cmd::Login(login::Cmd::Identify)];
+    match state.active() {
+        ScreenId::Home => {
+            home::retry(&mut state.home);
+            // The tiles load at once, not at the next tick.
+            cmds.extend(on_tick(state, state.now));
+        }
+        ScreenId::Browser => cmds.extend(deliver(
+            state,
+            ScreenId::Browser,
+            Delivery::Action(Action::Refresh),
+        )),
+        screen => cmds.extend(deliver(state, screen, Delivery::Action(Action::RefreshNow))),
+    }
+    cmds
+}
+
+/// `Enter` on Home: open the selected alert's screen.
+fn open_alert(state: &mut State) -> Vec<Cmd> {
+    let alerts = home::alerts(state);
+    let index = state.home.cursor.min(alerts.len().saturating_sub(1));
+    match alerts.get(index) {
+        Some(alert) => on_action(state, alert.opens),
+        None => Vec::new(),
+    }
+}
+
 /// `GET /v1/me` answered: keep the caller's capabilities (C8, K8). On the login page that is
 /// the end of a sign-in, so the start route opens and the drive and the saved queue load; a
 /// late answer for a session that has since ended changes nothing.
@@ -106,6 +219,7 @@ fn signed_in(state: &mut State, caller: &Caller) -> Vec<Cmd> {
     let mut cmds = browser::update(&mut state.browser, browser::Msg::Start);
     cmds.extend(queue::update(&mut state.queue, queue::Msg::Start));
     cmds.extend(shown(state, state.page()));
+    cmds.extend(on_tick(state, state.now));
     cmds
 }
 
@@ -123,10 +237,7 @@ fn copy(state: &mut State) -> Vec<Cmd> {
     let transfers = match state.browser.copy_request() {
         Ok(transfers) => transfers,
         Err(reason) => {
-            state.notice = Some(Notice {
-                level: Level::Info,
-                text: reason,
-            });
+            toast(state, reason);
             return Vec::new();
         }
     };
@@ -136,10 +247,7 @@ fn copy(state: &mut State) -> Vec<Cmd> {
     for transfer in transfers {
         cmds.extend(on_queue(state, queue::Msg::Add(transfer)));
     }
-    state.notice = Some(Notice {
-        level: Level::Info,
-        text,
-    });
+    toast(state, text);
     cmds
 }
 
@@ -171,8 +279,11 @@ fn on_queue(state: &mut State, msg: queue::Msg) -> Vec<Cmd> {
     cmds
 }
 
-/// Esc: close the modal, else return to Home.
+/// Esc: close the help overlay or the modal, else return to Home.
 fn back(state: &mut State) {
+    if std::mem::take(&mut state.help) {
+        return;
+    }
     if state.modal.take().is_none() && state.signed_in() {
         state.route = Route::new(Section::Home);
     }
@@ -187,7 +298,7 @@ fn show_section(state: &mut State, section: Section) -> Vec<Cmd> {
     let Some(route) = Route::enter(section, &state.caps) else {
         state.notice = Some(Notice {
             level: Level::Info,
-            text: format!("{}: nothing here is available to you.", section.title()),
+            text: format!("{}: {}.", section.title(), section.closed_reason()),
         });
         return Vec::new();
     };
@@ -230,7 +341,8 @@ fn open_modal(state: &mut State, modal: ScreenId) {
 /// capabilities, the audit modal starts verifying, the activity feed starts polling (once),
 /// and admin and operator screens start loading.
 fn shown(state: &mut State, screen: ScreenId) -> Vec<Cmd> {
-    if state.active() != screen {
+    // A page shown locked (only the admin scope is missing) loads nothing.
+    if state.active() != screen || state.page_offer() != Offer::Shown {
         return Vec::new();
     }
     match screen {
@@ -239,7 +351,10 @@ fn shown(state: &mut State, screen: ScreenId) -> Vec<Cmd> {
             palette::update(&mut state.palette, palette::Msg::Open { caps })
         }
         ScreenId::Audit => audit::update(&mut state.audit, audit::Msg::Open),
-        ScreenId::Activity => activity::update(&mut state.activity, activity::Msg::Start),
+        // Home counts the feed's events from the first time it shows.
+        ScreenId::Home | ScreenId::Activity => {
+            activity::update(&mut state.activity, activity::Msg::Start)
+        }
         ScreenId::Admin(screen) => admin::shown(&mut state.admin, screen),
         ScreenId::Operator(screen) => operator::shown(&mut state.operator, screen),
         _ => Vec::new(),
@@ -283,14 +398,27 @@ fn on_failure(state: &mut State, screen: ScreenId, error: RemoteError) -> Vec<Cm
         _ => (Level::Error, format!("{}: {error}", screen.title())),
     };
     state.notice = Some(Notice { level, text });
-    deliver(state, screen, Delivery::Failed(error))
+    // A denial of something the caller seemed to hold: read the grants again (K8).
+    let reread = matches!(error, RemoteError::Forbidden { .. })
+        && matches!(screen, ScreenId::Admin(_) | ScreenId::Operator(_));
+    let mut cmds = deliver(state, screen, Delivery::Failed(error));
+    if reread {
+        cmds.push(Cmd::Login(login::Cmd::Identify));
+    }
+    cmds
 }
 
 /// Drops everything of the ended session (capabilities, listings, open forms) so the next
 /// sign-in, perhaps as someone else, starts clean, and no reply still in flight lands in it:
 /// every screen that matches replies to requests keeps its counter moving.
 fn sign_out(state: &mut State) {
-    let fresh = State::signing_in(state.start);
+    let mut fresh = State::signing_in(state.start);
+    fresh.now = state.now;
+    fresh.focused = state.focused;
+    fresh.size = state.size;
+    fresh.sidebar = state.sidebar;
+    fresh.display = state.display;
+    fresh.login.admin = state.login.admin;
     let mut old = std::mem::replace(state, fresh);
     old.browser.forget();
     old.queue.forget();
@@ -301,6 +429,8 @@ fn sign_out(state: &mut State) {
     old.audit.forget();
     old.admin.forget();
     old.operator.forget();
+    old.home.forget();
+    state.home = old.home;
     state.browser = old.browser;
     state.queue = old.queue;
     state.preview = old.preview;
@@ -326,7 +456,12 @@ fn deliver(state: &mut State, screen: ScreenId, delivery: Delivery) -> Vec<Cmd> 
         };
     }
     match screen {
-        ScreenId::Home => Vec::new(),
+        ScreenId::Home => {
+            let cmds = to!(home, home);
+            let alerts = home::alerts(state).len();
+            state.home.cursor = state.home.cursor.min(alerts.saturating_sub(1));
+            cmds
+        }
         ScreenId::Login => to!(login, login),
         ScreenId::Browser => to!(browser, browser),
         ScreenId::Queue => to!(queue, queue),
@@ -394,18 +529,26 @@ mod tests {
         Route::new(Section::Files)
     }
 
+    fn last_toast(state: &State) -> Option<String> {
+        state.toasts.visible().last().map(|t| t.text.clone())
+    }
+
     #[test]
     fn number_keys_switch_sections_and_esc_returns_home() {
         let mut state = with_listing();
-        press(&mut state, "1");
-        assert_eq!(state.page(), ScreenId::Home);
-        press(&mut state, "2");
-        assert_eq!(state.page(), ScreenId::Browser);
         let cmds = press(&mut state, "3");
         assert_eq!(state.page(), ScreenId::Activity);
         assert!(
             cmds.iter().any(|c| matches!(c, Cmd::Activity(_))),
             "the feed starts when shown: {cmds:?}"
+        );
+        press(&mut state, "2");
+        assert_eq!(state.page(), ScreenId::Browser);
+        let cmds = press(&mut state, "1");
+        assert_eq!(state.page(), ScreenId::Home);
+        assert!(
+            !cmds.iter().any(|c| matches!(c, Cmd::Activity(_))),
+            "one feed: {cmds:?}"
         );
         update(&mut state, Msg::Key(Key::Esc));
         assert_eq!(state.page(), ScreenId::Home);
@@ -449,9 +592,10 @@ mod tests {
             assert_eq!(state.page(), ScreenId::Browser);
             let notice = state.notice.clone().expect("a notice");
             assert_eq!(notice.level, Level::Info);
-            assert_eq!(
-                notice.text,
-                format!("{title}: nothing here is available to you.")
+            assert!(
+                notice
+                    .text
+                    .starts_with(&format!("{title}: this account has no"))
             );
         }
     }
@@ -649,6 +793,7 @@ mod tests {
         fresh.share.request = 1;
         fresh.search.request = 1;
         fresh.audit.request = 1;
+        fresh.home.generation = 1;
         assert_eq!(state, fresh, "nothing of the old session is kept");
         assert!(notice.is_some());
         // The listing asked for before the session ended is stale for the next one.
@@ -783,6 +928,7 @@ mod tests {
         Caller {
             subject: "u".into(),
             permissions: permissions.iter().map(|p| (*p).to_owned()).collect(),
+            ..Caller::default()
         }
     }
 
@@ -821,8 +967,10 @@ mod tests {
     fn copy_queues_the_selected_file_or_says_why_not() {
         let mut state = with_listing();
         press(&mut state, "c");
-        let notice = state.notice.clone().expect("a notice");
-        assert_eq!(notice.text, "Wait for both panes to load before copying.");
+        assert_eq!(
+            last_toast(&state).as_deref(),
+            Some("Wait for both panes to load before copying.")
+        );
         update(
             &mut state,
             Msg::Browser(browser::Msg::LocalReply {
@@ -835,8 +983,8 @@ mod tests {
         );
         let cmds = press(&mut state, "jc");
         assert_eq!(
-            state.notice.map(|n| n.text),
-            Some("Queued the download of a.md.".to_owned())
+            last_toast(&state).as_deref(),
+            Some("Queued the download of a.md.")
         );
         assert_eq!(state.queue.items.len(), 1);
         assert!(
@@ -886,10 +1034,7 @@ mod tests {
         );
         // Space on docs/ (skipped: a folder), a.md and b.md.
         press(&mut state, "   c");
-        assert_eq!(
-            state.notice.map(|n| n.text),
-            Some("Queued 2 downloads.".to_owned())
-        );
+        assert_eq!(last_toast(&state).as_deref(), Some("Queued 2 downloads."));
         assert_eq!(state.queue.items.len(), 2);
         assert_eq!(state.browser.marked, std::collections::BTreeSet::new());
     }

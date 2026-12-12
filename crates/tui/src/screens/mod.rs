@@ -102,7 +102,12 @@ impl ScreenId {
             Self::Operator(screen) => screen.is_list(),
             _ => matches!(
                 self,
-                Self::Browser | Self::Queue | Self::Activity | Self::Search | Self::Palette
+                Self::Home
+                    | Self::Browser
+                    | Self::Queue
+                    | Self::Activity
+                    | Self::Search
+                    | Self::Palette
             ),
         }
     }

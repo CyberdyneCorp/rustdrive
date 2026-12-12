@@ -196,8 +196,8 @@ impl DriveRemote for HttpRemote {
 
     // Auth (`auth.rs`).
 
-    async fn start_login(&self) -> RemoteResult<DeviceCode> {
-        self.begin_login().await
+    async fn start_login(&self, admin: bool) -> RemoteResult<DeviceCode> {
+        self.begin_login(admin).await
     }
 
     async fn finish_login(&self) -> RemoteResult<()> {
@@ -205,7 +205,14 @@ impl DriveRemote for HttpRemote {
     }
 
     async fn me(&self) -> RemoteResult<Caller> {
-        auth::me(&self.client().await?).await
+        let (_, token) = self.session_client().await?;
+        auth::me(
+            &self.http,
+            &self.config.server,
+            &token,
+            self.config.org.as_deref(),
+        )
+        .await
     }
 
     // Transfers (`transfers.rs`).
@@ -369,6 +376,41 @@ pub(crate) mod test_server {
 
     pub fn client(base: &str, token: &str) -> Client {
         Client::new(base).unwrap().with_token(token)
+    }
+
+    /// An [`HttpRemote`] signed in with `token` to a fresh [`serve`]d world; the directory
+    /// holds its local state and must outlive it.
+    pub async fn serve_as(token: &str) -> (super::HttpRemote, tempfile::TempDir) {
+        use rustdrive_client::auth::{FileTokenStore, Session, TokenSet, TokenStore};
+        use rustdrive_client::resume::ResumeCache;
+
+        use super::{HttpConfig, HttpRemote, QUEUE_FILE};
+        let (_world, base) = serve().await;
+        let dir = tempfile::tempdir().unwrap();
+        let store = FileTokenStore::new(dir.path().join("tokens.json"));
+        store
+            .save(&Session {
+                server: base.clone(),
+                issuer: base.clone(),
+                client_id: "rustdrive-cli".into(),
+                tokens: TokenSet {
+                    access_token: token.into(),
+                    refresh_token: None,
+                    expires_at: None,
+                    scope: None,
+                },
+            })
+            .unwrap();
+        let config = HttpConfig {
+            server: base,
+            org: None,
+            store: Arc::new(store),
+            resume: ResumeCache::new(dir.path().join("uploads.json")),
+            queue_file: dir.path().join(QUEUE_FILE),
+            start_dir: dir.path().to_owned(),
+            state_dir: Some(dir.path().join("state")),
+        };
+        (HttpRemote::new(config).unwrap(), dir)
     }
 }
 

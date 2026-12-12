@@ -14,7 +14,21 @@ pub mod types;
 
 use async_trait::async_trait;
 
+use self::types::{JobsHealth, KeysHealth};
+use super::{RemoteResult, unsupported};
+
 /// The tenant-admin calls. The server enforces every permission, role and scope; a refusal is
 /// a [`crate::remote::RemoteError::Forbidden`].
 #[async_trait]
-pub trait AdminRemote: Send + Sync {}
+pub trait AdminRemote: Send + Sync {
+    /// Home's Jobs tile: the dead count (`?state=dead`) and the queued backlog
+    /// (`?state=queued`). Needs `drive.admin.jobs`.
+    async fn jobs_health(&self) -> RemoteResult<JobsHealth> {
+        unsupported("jobs_health")
+    }
+
+    /// `GET /v1/admin/keys`: the active KEK and the latest rotation. Needs `drive.admin.keys`.
+    async fn keys_health(&self) -> RemoteResult<KeysHealth> {
+        unsupported("keys_health")
+    }
+}

@@ -116,12 +116,21 @@ pub struct DeviceCode {
     pub expires_in: Duration,
 }
 
-/// The signed-in caller, from `GET /v1/me`.
-#[derive(Debug, Clone, PartialEq, Eq)]
+/// The signed-in caller, from `GET /v1/me`. The grants only decide which actions are offered
+/// (decision K8); the server enforces them.
+#[derive(Debug, Clone, Default, PartialEq, Eq)]
 pub struct Caller {
     pub subject: String,
-    /// They only decide which actions are offered; the server enforces them.
+    /// Product permissions in the selected organization.
     pub permissions: BTreeSet<String>,
+    /// Product roles there: `admin`, `member`, `guest`.
+    pub roles: BTreeSet<String>,
+    /// The token's Rustdrive scopes, such as `rustdrive:admin`: what was issued, not what the
+    /// sign-in asked for (K22).
+    pub scopes: BTreeSet<String>,
+    /// Installation permissions (`installPermissions`), such as `drive.operator.read`; empty
+    /// when the server does not report them.
+    pub install: BTreeSet<String>,
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]

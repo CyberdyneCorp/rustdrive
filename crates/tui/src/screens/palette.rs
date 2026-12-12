@@ -297,7 +297,7 @@ mod tests {
         assert_eq!(keys_of(find(Action::AuditVerify)), "(palette)");
         assert_eq!(
             scope_of(find(Action::Down)),
-            "Browser, Transfers, Activity, Search, Commands"
+            "Browser, Transfers, Activity, Search, Commands, Home"
         );
         assert_eq!(
             scope_of(find(Action::Submit)),

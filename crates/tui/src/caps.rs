@@ -2,13 +2,23 @@
 //! sub-tab declares, and the [`Capabilities`] `GET /v1/me` grants. They only decide what is
 //! offered; the server still decides every request.
 //!
-//! A need that is not held hides its binding or sub-tab. Nothing here ever grants on its own:
-//! an empty [`Capabilities`] (before `GET /v1/me` answers, or after it failed) holds nothing.
+//! A need that is not held hides its binding or sub-tab ([`Offer::Hidden`]), except when the
+//! only thing missing is the `rustdrive:admin` scope: that one the user can fix by signing in
+//! again, so the action is shown disabled with the way to do it ([`Offer::Disabled`]). Nothing
+//! here ever grants on its own: an empty [`Capabilities`] (before `GET /v1/me` answers) holds
+//! nothing, and a failed lookup keeps what was known, so a 503 never hides anything.
 
 use std::collections::BTreeSet;
 use std::fmt;
 
 use crate::remote::Caller;
+
+/// The token scope every `/v1/admin/*` and `/v1/operator/*` route requires.
+pub const ADMIN_SCOPE: &str = "rustdrive:admin";
+
+/// How a caller missing only [`ADMIN_SCOPE`] gets it.
+pub const ADMIN_SIGN_IN_HINT: &str =
+    "sign in with `rustdrive login --admin`, or Shift+L on the sign-in page";
 
 /// One thing an action or screen needs from the caller.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
@@ -21,6 +31,18 @@ pub enum Need {
     Scope(&'static str),
     /// An installation permission, such as `drive.operator.read` (`installPermissions`).
     Install(&'static str),
+    /// Every one of these, such as a permission and the admin scope.
+    All(&'static [Need]),
+}
+
+impl Need {
+    /// The single needs this one is made of.
+    fn leaves(self) -> Vec<Self> {
+        match self {
+            Self::All(needs) => needs.iter().flat_map(|need| need.leaves()).collect(),
+            leaf => vec![leaf],
+        }
+    }
 }
 
 impl fmt::Display for Need {
@@ -30,8 +52,24 @@ impl fmt::Display for Need {
             Self::Role(name) => write!(f, "role {name}"),
             Self::Scope(name) => write!(f, "scope {name}"),
             Self::Install(name) => write!(f, "install {name}"),
+            Self::All(needs) => {
+                let names: Vec<String> = needs.iter().map(ToString::to_string).collect();
+                f.write_str(&names.join(" and "))
+            }
         }
     }
+}
+
+/// Whether an action or screen is offered to the caller.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum Offer {
+    /// Everything needed is held.
+    Shown,
+    /// Only the [`ADMIN_SCOPE`] is missing: shown, but it does nothing, with
+    /// [`ADMIN_SIGN_IN_HINT`] as the way out.
+    Disabled,
+    /// A permission, role or install permission is missing: not offered at all.
+    Hidden,
 }
 
 /// The caller's grants from `GET /v1/me`.
@@ -48,24 +86,72 @@ impl Capabilities {
     pub fn of(caller: &Caller) -> Self {
         Self {
             permissions: caller.permissions.clone(),
-            ..Self::default()
+            roles: caller.roles.clone(),
+            scopes: caller.scopes.clone(),
+            install: caller.install.clone(),
         }
     }
 
-    /// Whether the caller holds `need`.
+    /// Adds `need` (every part of an [`Need::All`]) to what is held: for the demo caller and
+    /// tests, never from anything but `GET /v1/me` otherwise.
+    pub fn grant(&mut self, need: Need) {
+        for leaf in need.leaves() {
+            let (set, name) = match leaf {
+                Need::Permission(name) => (&mut self.permissions, name),
+                Need::Role(name) => (&mut self.roles, name),
+                Need::Scope(name) => (&mut self.scopes, name),
+                Need::Install(name) => (&mut self.install, name),
+                Need::All(_) => continue,
+            };
+            set.insert(name.to_owned());
+        }
+    }
+
+    /// Whether the caller holds `need` (every part of an [`Need::All`]).
     pub fn holds(&self, need: Need) -> bool {
+        need.leaves().into_iter().all(|leaf| self.holds_leaf(leaf))
+    }
+
+    fn holds_leaf(&self, need: Need) -> bool {
         let (granted, name) = match need {
             Need::Permission(name) => (&self.permissions, name),
             Need::Role(name) => (&self.roles, name),
             Need::Scope(name) => (&self.scopes, name),
             Need::Install(name) => (&self.install, name),
+            Need::All(_) => return self.holds(need),
         };
         granted.contains(name)
     }
 
-    /// Whether the caller holds `need`, or nothing is needed.
+    /// The parts of `need` the caller does not hold.
+    pub fn missing(&self, need: Need) -> Vec<Need> {
+        let leaves = need.leaves().into_iter();
+        leaves.filter(|leaf| !self.holds_leaf(*leaf)).collect()
+    }
+
+    /// Whether `need` is offered, offered disabled, or hidden.
+    pub fn offer(&self, need: Option<Need>) -> Offer {
+        let Some(need) = need else {
+            return Offer::Shown;
+        };
+        let missing = self.missing(need);
+        if missing.is_empty() {
+            Offer::Shown
+        } else if missing.iter().all(|m| *m == Need::Scope(ADMIN_SCOPE)) {
+            Offer::Disabled
+        } else {
+            Offer::Hidden
+        }
+    }
+
+    /// Whether the caller holds `need`, or nothing is needed: the action fires.
     pub fn allows(&self, need: Option<Need>) -> bool {
-        need.is_none_or(|need| self.holds(need))
+        self.offer(need) == Offer::Shown
+    }
+
+    /// Whether the action or screen is listed at all, possibly disabled.
+    pub fn lists(&self, need: Option<Need>) -> bool {
+        self.offer(need) != Offer::Hidden
     }
 }
 
@@ -73,14 +159,28 @@ impl Capabilities {
 mod tests {
     use super::*;
 
+    const JOBS: Need = Need::All(&[
+        Need::Permission("drive.admin.jobs"),
+        Need::Scope(ADMIN_SCOPE),
+    ]);
+
+    fn caps(permissions: &[&str], scopes: &[&str]) -> Capabilities {
+        Capabilities {
+            permissions: permissions.iter().map(|p| (*p).to_owned()).collect(),
+            scopes: scopes.iter().map(|s| (*s).to_owned()).collect(),
+            ..Capabilities::default()
+        }
+    }
+
     #[test]
     fn nothing_is_held_until_granted() {
         let none = Capabilities::default();
         for need in [
             Need::Permission("drive.admin.jobs"),
             Need::Role("admin"),
-            Need::Scope("rustdrive:admin"),
+            Need::Scope(ADMIN_SCOPE),
             Need::Install("drive.operator.read"),
+            JOBS,
         ] {
             assert!(!none.holds(need), "{need}");
             assert!(!none.allows(Some(need)), "{need}");
@@ -103,13 +203,34 @@ mod tests {
     }
 
     #[test]
-    fn the_caller_brings_its_permissions() {
+    fn the_caller_brings_every_grant() {
         let caller = Caller {
             subject: "u".into(),
             permissions: BTreeSet::from(["drive.admin.audit".to_owned()]),
+            roles: BTreeSet::from(["admin".to_owned()]),
+            scopes: BTreeSet::from([ADMIN_SCOPE.to_owned()]),
+            install: BTreeSet::from(["drive.operator.read".to_owned()]),
         };
         let caps = Capabilities::of(&caller);
         assert!(caps.holds(Need::Permission("drive.admin.audit")));
+        assert!(caps.holds(Need::Role("admin")));
+        assert!(caps.holds(Need::Scope(ADMIN_SCOPE)));
+        assert!(caps.holds(Need::Install("drive.operator.read")));
+    }
+
+    #[test]
+    fn a_missing_permission_hides_and_a_missing_admin_scope_disables() {
+        assert_eq!(caps(&[], &[]).offer(Some(JOBS)), Offer::Hidden);
+        assert_eq!(caps(&[], &[ADMIN_SCOPE]).offer(Some(JOBS)), Offer::Hidden);
+        let admin = caps(&["drive.admin.jobs"], &[]);
+        assert_eq!(admin.offer(Some(JOBS)), Offer::Disabled);
+        assert!(admin.lists(Some(JOBS)) && !admin.allows(Some(JOBS)));
+        assert_eq!(admin.missing(JOBS), [Need::Scope(ADMIN_SCOPE)]);
+        let scoped = caps(&["drive.admin.jobs"], &[ADMIN_SCOPE]);
+        assert_eq!(scoped.offer(Some(JOBS)), Offer::Shown);
+        // Another missing scope is not something a sign-in with --admin fixes.
+        let other = Need::All(&[Need::Scope("rustdrive:write")]);
+        assert_eq!(caps(&[], &[]).offer(Some(other)), Offer::Hidden);
     }
 
     #[test]
@@ -119,8 +240,12 @@ mod tests {
             "drive.admin.jobs"
         );
         assert_eq!(
-            Need::Scope("rustdrive:admin").to_string(),
+            Need::Scope(ADMIN_SCOPE).to_string(),
             "scope rustdrive:admin"
+        );
+        assert_eq!(
+            JOBS.to_string(),
+            "drive.admin.jobs and scope rustdrive:admin"
         );
     }
 }

@@ -15,8 +15,17 @@ pub mod types;
 
 use async_trait::async_trait;
 
+use self::types::Overview;
+use super::{RemoteResult, unsupported};
+
 /// The operator calls. The server answers them only to holders of `drive.operator.read` in the
 /// operator organization with the `rustdrive:admin` scope; with the operator API off it answers
 /// 404 ([`crate::remote::RemoteError::NotFound`]).
 #[async_trait]
-pub trait OperatorRemote: Send + Sync {}
+pub trait OperatorRemote: Send + Sync {
+    /// `GET /v1/operator/overview`: shards, tenants, moves, jobs and usage across the install
+    /// (Home's Install tile, the Operator → Overview screen).
+    async fn overview(&self) -> RemoteResult<Overview> {
+        unsupported("overview")
+    }
+}

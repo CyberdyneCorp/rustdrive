@@ -6,8 +6,9 @@ use std::time::Duration;
 
 use anyhow::{Context, Result, anyhow};
 use clap::{Args, ValueEnum};
-use termite::{Session, Theme};
+use termite::{InputModes, Session};
 
+use crate::keys::Action;
 use crate::msg::Msg;
 use crate::nav::{Route, Section};
 use crate::remote::Remote;
@@ -15,7 +16,9 @@ use crate::remote::fake::FakeRemote;
 use crate::remote::http::{HttpConfig, HttpRemote};
 use crate::runtime::Runtime;
 use crate::screens::{browser, login, queue};
-use crate::state::State;
+use crate::settings::{self, Settings};
+use crate::state::{Display, Images, State};
+use crate::theme::Theme;
 
 /// How long the loop waits for input before it applies finished commands anyway.
 const POLL: Duration = Duration::from_millis(50);
@@ -27,6 +30,7 @@ const IO_THREADS: usize = 2;
 /// options without touching the shared `main.rs`. The server and organization come from the
 /// client options every client command shares (`--server`, `--org`).
 #[derive(Debug, Clone, Default, Args)]
+#[expect(clippy::struct_excessive_bools, reason = "independent command-line switches")]
 pub struct TuiArgs {
     /// Browse a built-in sample drive instead of a server.
     #[arg(long)]
@@ -34,6 +38,72 @@ pub struct TuiArgs {
     /// Where the console opens after sign-in.
     #[arg(long, value_enum, default_value_t)]
     pub start: StartAt,
+    /// The color theme; `auto` follows `tui.toml`, then the terminal's background
+    /// (`COLORFGBG`). `Ctrl+t` cycles and saves it.
+    #[arg(long, value_enum, default_value_t)]
+    pub theme: ThemeChoice,
+    /// No animations: every change appears in the next frame. Also `reduced_motion = true` in
+    /// `tui.toml`, or `RUSTDRIVE_REDUCED_MOTION=1`.
+    #[arg(long)]
+    pub reduced_motion: bool,
+    /// Ignore the mouse (keys only).
+    #[arg(long)]
+    pub no_mouse: bool,
+    /// Print links as plain text instead of OSC 8 hyperlinks.
+    #[arg(long)]
+    pub no_links: bool,
+    /// Inline images in the preview: `off`, `cells` (half blocks, any terminal) or `auto`.
+    #[arg(long, value_enum, default_value_t)]
+    pub images: ImagesChoice,
+    /// Sign in again asking for the `rustdrive:admin` scope (the Admin and Operator sections
+    /// need it); the same as `Shift+L` on the sign-in page.
+    #[arg(long)]
+    pub admin: bool,
+}
+
+/// `--theme`.
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq, ValueEnum)]
+pub enum ThemeChoice {
+    #[default]
+    Auto,
+    Dark,
+    Light,
+    HighContrast,
+}
+
+/// `--images`.
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq, ValueEnum)]
+pub enum ImagesChoice {
+    Off,
+    Cells,
+    #[default]
+    Auto,
+}
+
+impl TuiArgs {
+    /// How the console draws, from these flags, the saved settings and the environment `env`.
+    pub fn display(&self, saved: Settings, env: impl Fn(&str) -> Option<String>) -> Display {
+        let theme = match self.theme {
+            ThemeChoice::Dark => Theme::Dark,
+            ThemeChoice::Light => Theme::Light,
+            ThemeChoice::HighContrast => Theme::HighContrast,
+            ThemeChoice::Auto => saved
+                .theme
+                .or_else(|| Theme::from_colorfgbg(env("COLORFGBG").as_deref()))
+                .unwrap_or_default(),
+        };
+        Display {
+            theme,
+            reduced_motion: crate::motion::reduced(self.reduced_motion, saved.reduced_motion, env),
+            mouse: !self.no_mouse,
+            links: !self.no_links,
+            images: match self.images {
+                ImagesChoice::Off => Images::Off,
+                ImagesChoice::Cells => Images::Cells,
+                ImagesChoice::Auto => Images::Auto,
+            },
+        }
+    }
 }
 
 /// Where the console opens (`--start`).
@@ -62,8 +132,20 @@ pub type Start = (State, Vec<Msg>);
 /// page with an in-UI device flow. Fails before touching the terminal when there is no server
 /// to talk to.
 pub fn launch(args: &TuiArgs, server: Option<&str>, org: Option<&str>) -> Result<()> {
+    let env = |name: &str| std::env::var(name).ok();
+    let settings_path = settings::path(env);
+    let saved = settings_path
+        .as_deref()
+        .map(Settings::load)
+        .unwrap_or_default();
+    let display = args.display(saved, env);
     if args.demo {
-        return run(Arc::new(FakeRemote::demo()), signed_in(args.start));
+        // The demo grants every permission and installation permission (K6).
+        let fake = FakeRemote::demo();
+        fake.grant_everything();
+        let (mut state, start) = signed_in(args.start);
+        state.display = display;
+        return run(Arc::new(fake), (state, start), None);
     }
     let server = server.ok_or_else(|| {
         anyhow!(
@@ -72,12 +154,14 @@ pub fn launch(args: &TuiArgs, server: Option<&str>, org: Option<&str>) -> Result
     })?;
     let config = HttpConfig::standard(server, org.map(str::to_owned))?;
     let remote = HttpRemote::new(config).with_context(|| format!("cannot use {server}"))?;
-    let start = if remote.signed_in() {
+    let (mut state, start) = if remote.signed_in() && !args.admin {
         signed_in(args.start)
     } else {
         signed_out(args.start)
     };
-    run(Arc::new(remote), start)
+    state.display = display;
+    state.login.admin = args.admin;
+    run(Arc::new(remote), (state, start), settings_path)
 }
 
 /// A start with a stored session: the console at `start`, the personal drive, the caller's
@@ -89,6 +173,8 @@ pub fn signed_in(start: StartAt) -> Start {
             Msg::Browser(browser::Msg::Start),
             Msg::Login(login::Msg::Identify),
             Msg::Queue(queue::Msg::Start),
+            // The start page is shown: Home starts counting the feed.
+            Msg::Action(Action::Section(start.route().section)),
         ],
     )
 }
@@ -102,14 +188,27 @@ pub fn signed_out(start: StartAt) -> Start {
     )
 }
 
-/// Runs the TUI in the terminal against `remote` until the user quits.
-pub fn run(remote: Arc<dyn Remote>, (state, start): Start) -> Result<()> {
+/// Runs the TUI in the terminal against `remote` until the user quits; `Ctrl+t` saves the
+/// theme to `settings`.
+pub fn run(
+    remote: Arc<dyn Remote>,
+    (state, start): Start,
+    settings: Option<std::path::PathBuf>,
+) -> Result<()> {
     let tokio = tokio::runtime::Builder::new_multi_thread()
         .worker_threads(IO_THREADS)
         .enable_all()
         .build()?;
-    let session = Session::live(Theme::default())?;
-    let mut runtime = Runtime::new(session, state, remote, tokio.handle().clone())?;
+    let modes = InputModes {
+        mouse: state.display.mouse,
+        paste: true,
+        focus: true,
+        key_phases: false,
+    };
+    let session = Session::live_with_input(termite::Theme::default(), modes)?;
+    let mut runtime = Runtime::new(session, state, remote, tokio.handle().clone())?
+        .with_settings(settings)
+        .with_animations(true)?;
     for msg in start {
         runtime.dispatch(msg)?;
     }
@@ -164,8 +263,52 @@ mod tests {
                 Msg::Browser(browser::Msg::Start),
                 Msg::Login(login::Msg::Identify),
                 Msg::Queue(queue::Msg::Start),
+                Msg::Action(Action::Section(Section::Files)),
             ]
         );
+    }
+
+    #[test]
+    fn the_console_options_parse() {
+        let args = parse(&[
+            "--theme",
+            "high-contrast",
+            "--reduced-motion",
+            "--no-mouse",
+            "--no-links",
+            "--images",
+            "cells",
+            "--admin",
+        ]);
+        let display = args.display(Settings::default(), |_| None);
+        assert_eq!(display.theme, Theme::HighContrast);
+        assert!(display.reduced_motion && !display.mouse && !display.links);
+        assert_eq!(display.images, Images::Cells);
+        assert!(args.admin);
+        assert!(Command::try_parse_from(["tui", "--images", "sixel"]).is_err());
+    }
+
+    #[test]
+    fn auto_follows_the_saved_theme_then_the_terminal_background() {
+        let args = parse(&[]);
+        let light_terminal = |name: &str| (name == "COLORFGBG").then(|| "0;15".to_owned());
+        assert_eq!(
+            args.display(Settings::default(), light_terminal).theme,
+            Theme::Light
+        );
+        let saved = Settings {
+            theme: Some(Theme::HighContrast),
+            reduced_motion: Some(true),
+        };
+        let display = args.display(saved, light_terminal);
+        assert_eq!(display.theme, Theme::HighContrast);
+        assert!(display.reduced_motion);
+        assert_eq!(
+            args.display(Settings::default(), |_| None).theme,
+            Theme::Dark
+        );
+        let dark = parse(&["--theme", "dark"]).display(saved, light_terminal);
+        assert_eq!(dark.theme, Theme::Dark, "the flag wins");
     }
 
     #[test]

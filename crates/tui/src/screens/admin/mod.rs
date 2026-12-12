@@ -107,6 +107,20 @@ pub fn deliver(_state: &mut State, screen: Screen, _delivery: Delivery) -> Vec<R
     match screen {}
 }
 
+/// The console's clock moved to `now` (time since the session started). `visible` is the
+/// screen of this section on screen with nothing over it and the terminal focused, if any:
+/// only it may poll, through its [`crate::refresh::Poller`] (K7). An idle tick returns nothing.
+pub fn tick(
+    _state: &mut State,
+    visible: Option<Screen>,
+    _now: std::time::Duration,
+) -> Vec<RootCmd> {
+    match visible {
+        None => Vec::new(),
+        Some(screen) => match screen {},
+    }
+}
+
 /// `screen` became visible: start loading or polling it.
 pub fn shown(_state: &mut State, screen: Screen) -> Vec<RootCmd> {
     match screen {}

@@ -77,6 +77,25 @@ pub trait DriveRemote: Send + Sync + fmt::Debug {
     /// and share the caller reads (`GET /v1/files?q=`).
     async fn search(&self, query: &str) -> RemoteResult<SearchPage>;
 
+    /// Home's Recent files tile (K5): the newest of the files changed since `since`, newest
+    /// first, at most `limit` (`GET /v1/files?q=modified > "<since>"`).
+    async fn recent_files(
+        &self,
+        since: time::OffsetDateTime,
+        limit: usize,
+    ) -> RemoteResult<Vec<crate::remote::SearchHit>> {
+        let since = since
+            .format(&time::format_description::well_known::Rfc3339)
+            .map_err(|e| crate::remote::RemoteError::Protocol {
+                message: e.to_string(),
+            })?;
+        let mut hits = self.search(&format!("modified > \"{since}\"")).await?.hits;
+        hits.retain(|hit| hit.kind == crate::remote::EntryKind::File);
+        hits.sort_by(|a, b| b.modified.cmp(&a.modified).then(a.name.cmp(&b.name)));
+        hits.truncate(limit);
+        Ok(hits)
+    }
+
     /// Runs server-side audit-log verification (`POST /v1/admin/audit/verify`); needs
     /// `drive.admin.audit`, which the server enforces.
     async fn verify_audit(&self) -> RemoteResult<AuditReport>;
@@ -97,8 +116,10 @@ pub trait DriveRemote: Send + Sync + fmt::Debug {
     // Auth (login): the device flow and the caller. Tokens stay inside the implementation;
     // nothing here returns one.
 
-    /// Starts a device authorization: the URL and code to show.
-    async fn start_login(&self) -> RemoteResult<DeviceCode> {
+    /// Starts a device authorization: the URL and code to show. With `admin` it asks for the
+    /// `rustdrive:admin` scope as well as the default scopes (decision K22).
+    async fn start_login(&self, admin: bool) -> RemoteResult<DeviceCode> {
+        let _ = admin;
         unsupported("start_login")
     }
 
