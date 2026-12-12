@@ -183,7 +183,11 @@ async fn the_overview_and_shards_name_the_failed_shard() {
     let overview = remote.overview().await.unwrap();
     assert_eq!(overview.tenants.active, 4);
     assert_eq!(overview.shards.active, 2);
-    let failed: Vec<&str> = overview.shards_failed.iter().map(|f| f.shard.as_str()).collect();
+    let failed: Vec<&str> = overview
+        .shards_failed
+        .iter()
+        .map(|f| f.shard.as_str())
+        .collect();
     assert_eq!(failed, ["s1"]);
     assert_eq!(overview.node.version, "test");
 
@@ -209,7 +213,10 @@ async fn tenants_page_filter_and_show_unknown_sizes_as_unknown() {
     let first = remote.tenants(&query).await.unwrap();
     assert_eq!(first.tenants.len(), 3);
     query.page_token = first.next_page_token.clone();
-    assert!(query.page_token.is_some(), "a fourth tenant is on the next page");
+    assert!(
+        query.page_token.is_some(),
+        "a fourth tenant is on the next page"
+    );
     let second = remote.tenants(&query).await.unwrap();
     let on_s1 = &second.tenants[0];
     assert_eq!((on_s1.org_id.as_str(), on_s1.bytes), ("org4", None));
@@ -227,7 +234,10 @@ async fn tenants_page_filter_and_show_unknown_sizes_as_unknown() {
 
     let detail = remote.tenant("org2").await.unwrap();
     assert_eq!(detail.short_id, "000000000002");
-    assert_eq!(remote.tenant("no such org").await, Err(RemoteError::NotFound));
+    assert_eq!(
+        remote.tenant("no such org").await,
+        Err(RemoteError::NotFound)
+    );
 }
 
 #[tokio::test]
@@ -247,13 +257,22 @@ async fn a_move_carries_the_servers_steps_and_only_counts() {
         .map(|s| s.as_str())
         .collect();
     assert_eq!(listed.steps, steps);
-    assert_eq!(listed.step_index, steps.iter().position(|s| *s == "catching_up"));
+    assert_eq!(
+        listed.step_index,
+        steps.iter().position(|s| *s == "catching_up")
+    );
     assert_eq!((listed.from.as_str(), listed.to.as_str()), ("s0", "s1"));
 
     let detail = remote.move_detail(listed.id).await.unwrap();
     let verification = detail.verification.unwrap();
-    assert_eq!((verification.tables_checked, verification.tables_differing), (2, 1));
-    assert_eq!((detail.sync_restarts, detail.pass1_chunks), (Some(2), Some(17)));
+    assert_eq!(
+        (verification.tables_checked, verification.tables_differing),
+        (2, 1)
+    );
+    assert_eq!(
+        (detail.sync_restarts, detail.pass1_chunks),
+        (Some(2), Some(17))
+    );
     assert_eq!(detail.started_by, "cli:ops");
     let missing = remote.move_detail(Uuid::from_u128(99)).await;
     assert_eq!(missing, Err(RemoteError::NotFound));
@@ -275,7 +294,11 @@ async fn usage_and_jobs_leave_the_failed_shard_out_and_say_so() {
     assert!(s0.bytes > 0);
     assert!(usage.shards.iter().all(|s| s.shard != "s1"));
     assert_eq!(usage.shards_failed[0].shard, "s1");
-    assert!(usage.top.iter().any(|t| t.org_id == "org3"), "{:?}", usage.top);
+    assert!(
+        usage.top.iter().any(|t| t.org_id == "org3"),
+        "{:?}",
+        usage.top
+    );
 
     let jobs = remote.job_backlog().await.unwrap();
     let row = &jobs.rows[0];

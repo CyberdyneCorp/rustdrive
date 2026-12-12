@@ -356,7 +356,9 @@ mod tests {
             200,
         )
         .await;
-        let client = rustdrive_client::Client::new(&base).unwrap().with_token("t");
+        let client = rustdrive_client::Client::new(&base)
+            .unwrap()
+            .with_token("t");
         let caller = me(&client.with_tenant("org".to_owned())).await.unwrap();
         assert_eq!(caller.subject, "op");
         assert!(caller.roles.contains("admin"));
@@ -384,7 +386,9 @@ mod tests {
             "code": "role_claims_missing",
         });
         let base = serve_me(problem, 503).await;
-        let client = rustdrive_client::Client::new(&base).unwrap().with_token("t");
+        let client = rustdrive_client::Client::new(&base)
+            .unwrap()
+            .with_token("t");
         let error = me(&client).await.unwrap_err();
         assert_eq!(
             error,
