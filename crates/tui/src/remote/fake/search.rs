@@ -37,7 +37,7 @@ fn needle(query: &str) -> &str {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::remote::Remote;
+    use crate::remote::DriveRemote;
     use crate::remote::fake::FakeRemote;
 
     #[test]

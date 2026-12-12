@@ -18,13 +18,13 @@ Like every client command, the TUI takes the server from `--server` (or `RUSTDRI
 
 ## Signing in
 
-The TUI uses the session `rustdrive login` stores (the OS keychain, or `~/.config/rustdrive/tokens.json`), refreshing and rotating its tokens there, so the CLI and the TUI share one sign-in. With a stored session it opens the browser on the personal drive and asks `GET /v1/me` for the caller's permissions, which decide the actions offered (C8). Without one it opens the sign-in page and starts the OAuth device flow at once: the page shows the verification URL and user code (and the URL with the code filled in, when the issuer offers it) until the code is approved in a browser, then saves the session where `rustdrive login` would and opens the browser. `Enter` asks for a fresh code, or tries again after a failure. A session that ends while the TUI runs (a 401) returns to the sign-in page. No screen ever shows a token or the device code.
+The TUI uses the session `rustdrive login` stores (the OS keychain, or `~/.config/rustdrive/tokens.json`), refreshing and rotating its tokens there, so the CLI and the TUI share one sign-in. With a stored session it opens the Home section (the browser on the personal drive with `rustdrive tui --start files`) and asks `GET /v1/me` for the caller's permissions, which decide the actions offered (C8). Without one it opens the sign-in page and starts the OAuth device flow at once: the page shows the verification URL and user code (and the URL with the code filled in, when the issuer offers it) until the code is approved in a browser, then saves the session where `rustdrive login` would and opens the same section. `Enter` asks for a fresh code, or tries again after a failure. A session that ends while the TUI runs (a 401) returns to the sign-in page. No screen ever shows a token or the device code.
 
 ## Browser and transfers
 
 The browser has two panes: a local directory (the current directory at start) on the left and a folder of the personal drive on the right, each with name, size and modification date; `*` marks a shared node (the listing does not report sharing yet, so the marker stays off for server listings; design D-4c.7 C13). The remote pane shows what the server lists, which is only what the caller can read. `j`/`k`, `g g`/`G`, `l`/`Enter` and `h`/`Backspace` act on the focused pane, whose cursor is `>` (the other pane's is `-`); `Tab` switches panes; `r` lists the pane again (and asks `GET /v1/me` again, so permissions a failed first lookup missed arrive without a restart).
 
-`Space` (or `v`) marks or unmarks the row under the cursor (`+`) and moves down. `c` copies the marked files of the focused pane, or the file under the cursor when none is marked, to the other pane's open folder: uploads from the local pane, downloads from the remote pane; folders are skipped and the marks clear. A download onto a name the local folder already has is refused. Transfers go to the queue page (`2`), which runs them one at a time, one chunk per request, and shows each item's direction, progress bar, percentage, size and state (queued, running, paused, failed with the server's error, done, cancelled) above the total progress. `Space` pauses or resumes the selected item and `x` cancels it, discarding the server's upload (found through the resume cache when the item came from a restart or failed) or the partial download. Cancelling while a chunk runs waits for that chunk before discarding; if that chunk finished the transfer, the item is done instead. A finished transfer refreshes the pane showing its destination.
+`Space` (or `v`) marks or unmarks the row under the cursor (`+`) and moves down. `c` copies the marked files of the focused pane, or the file under the cursor when none is marked, to the other pane's open folder: uploads from the local pane, downloads from the remote pane; folders are skipped and the marks clear. A download onto a name the local folder already has is refused. Transfers go to the queue, the Files section's Transfers sub-tab (`2` then `]`, or `:transfers` in the palette), which runs them one at a time, one chunk per request, and shows each item's direction, progress bar, percentage, size and state (queued, running, paused, failed with the server's error, done, cancelled) above the total progress. `Space` pauses or resumes the selected item and `x` cancels it, discarding the server's upload (found through the resume cache when the item came from a restart or failed) or the partial download. Cancelling while a chunk runs waits for that chunk before discarding; if that chunk finished the transfer, the item is done instead. A finished transfer refreshes the pane showing its destination.
 
 - **Uploads** are tus uploads in the server's chunk multiple. They resume through the resume cache `rustdrive cp` uses (`~/.cache/rustdrive/uploads.json`, keyed by the file's path, size, modification time, SHA-256 and destination): starting or resuming an upload asks the server's offset and continues from there. When the CLI and the TUI race on one upload, the loser's chunk fails with 409 `offset_mismatch`, and resuming the failed item asks the offset again.
 - **Downloads** read the version the listing showed (pinned by its version ID, so a new version written meanwhile, even across a restart, never mixes in) with ranged requests into `<name>.<version>.rdpart` beside the destination, and move it into place once complete; resuming continues from the partial file's length. Only a partial file named after that version is resumed, so no other file is ever taken for one. A download never replaces a local file: an existing destination fails the item, and the partial file is kept.
@@ -36,15 +36,17 @@ Elm-style (decision D-4c.1), so screens are plain Rust that tests can drive with
 
 | Part | File | Role |
 | --- | --- | --- |
-| State | `src/state.rs` | The route (a page: login, browser, queue, activity; and an optional modal: preview, share, search, palette, audit), an unfinished key chord, the notice line, the caller's permissions, and one sub-state per screen |
+| State | `src/state.rs` | The sign-in page or the route (a section and sub-tab, and an optional modal: preview, share, search, palette, audit), the route a sign-in lands on, an unfinished key chord, the notice line, the caller's capabilities, and one sub-state per screen |
+| Navigation | `src/nav.rs` | The sections (Home, Files, Activity, Admin, Operator), their sub-tabs with what each needs, and the route |
+| Capabilities | `src/caps.rs` | The `Need` of a binding or sub-tab (a permission, role, scope or installation permission) and the caller's `Capabilities` from `GET /v1/me` |
 | Messages | `src/msg.rs` | Key presses, root actions, command failures, and one variant per screen wrapping its own messages |
-| Update | `src/update.rs` | Resolves keys against the binding table, routes between pages and modals, shows failures, and hands everything else to the active screen. No I/O, no clock |
+| Update | `src/update.rs` | Resolves keys against the binding table, routes between sections, sub-tabs and modals, shows failures, and hands everything else to the active screen. No I/O, no clock |
 | View | `src/view.rs` | A pure function of the state: header, the active screen, the notice line and key hints |
 | Commands | `src/cmd.rs` | The remote work `update` asks for, one variant per screen |
 | Runtime | `src/runtime.rs` | The Termite adapter: terminal input to messages, commands on Termite workers, re-rendering |
-| Keys | `src/keys.rs` | The key-binding table: action, keys, screens, required permission |
-| Remote | `src/remote/` | The `Remote` trait the commands call, its view-model types and error classification, the in-memory fake (`fake.rs`, `fake/<area>.rs`) and the REST implementation (`http/<area>.rs`) |
-| Screens | `src/screens/<name>.rs` | Each screen's `State`, `Msg`, `Cmd`, `update`, `run` and `view` |
+| Keys | `src/keys.rs` | The key-binding table: action, keys, screens, need. The shell's bindings, then those the admin and operator screen modules export |
+| Remote | `src/remote/` | The `Remote` trait the commands call: the union of `DriveRemote` (`drive/`), `FeedRemote` (`feed/`), `AdminRemote` (`admin/`) and `OperatorRemote` (`operator/`). Each area has its view-model types, an in-memory fake and a REST implementation: `fake.rs`, `fake/<area>.rs` and `http/<area>.rs` for the drive and feed, `admin/` and `operator/` for the others. Plus the error classification |
+| Screens | `src/screens/<name>.rs`, `src/screens/admin/`, `src/screens/operator/` | Each screen's `State`, `Msg`, `Cmd`, `update`, `run` and `view`. The admin and operator modules route to their screens and list their sub-tabs and bindings |
 
 Termite types appear only in `runtime.rs` and the `view` functions, so a Termite upgrade stays in those files.
 
@@ -73,6 +75,8 @@ The server decides authorization; the TUI never filters or grants anything itsel
 
 ### Keys
 
+The console has five sections on the number keys: `1` Home, `2` Files (Browser and Transfers), `3` Activity, `4` Admin and `5` Operator. A section key opens the section's first sub-tab; `]` and `[` step through its sub-tabs, wrapping around, and the palette opens a sub-tab by name (`:transfers`). A sub-tab is offered only when the caller holds what it needs; a section without such a sub-tab stays closed and its key says so. `Esc` closes the modal, else returns to Home.
+
 Keys resolve against the active screen's bindings first, then the global ones. Two-key chords such as `g g` wait for their second key; a broken chord falls back to the last key. On screens with a prompt or form (search, palette, share), plain characters are text, so `q` types a `q` there; `Esc` closes the modal and `Ctrl+c` quits from anywhere. Their key hints leave out the keys that type text there (the palette shows `Down Move down`, not `j, Down`).
 
 ## Preview and sharing
@@ -92,9 +96,14 @@ Every action, its keys and where it applies, in the order of `src/keys.rs`. This
 | --- | --- | --- | --- |
 | `q, Ctrl+c` | Quit | everywhere |  |
 | `Esc` | Close or go back | everywhere |  |
-| `1` | Show the browser | everywhere |  |
-| `2` | Show the transfer queue | everywhere |  |
-| `3` | Show the activity feed | everywhere |  |
+| `1` | Show Home | everywhere |  |
+| `2` | Show Files | everywhere |  |
+| `3` | Show Activity | everywhere |  |
+| `4` | Show Admin | everywhere |  |
+| `5` | Show Operator | everywhere |  |
+| `]` | Next sub-tab | everywhere |  |
+| `[` | Previous sub-tab | everywhere |  |
+| `(palette)` | Show transfers | everywhere |  |
 | `/` | Search | everywhere |  |
 | `:` | Command palette | everywhere |  |
 | `(palette)` | Verify the audit log | everywhere | `drive.admin.audit` |

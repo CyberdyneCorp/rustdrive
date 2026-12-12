@@ -129,7 +129,7 @@ rustdrive tui --demo
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::remote::Remote;
+    use crate::remote::DriveRemote;
 
     #[tokio::test]
     async fn details_text_and_annotations_of_a_readable_file() {

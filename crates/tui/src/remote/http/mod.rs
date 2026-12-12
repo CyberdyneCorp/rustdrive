@@ -1,16 +1,17 @@
-//! [`Remote`] over the REST API with `rustdrive_client::Client` (decision D-4c.7 C3), one file
-//! per area: `auth.rs` (stored session, device flow, `GET /v1/me`), `files.rs` (the remote and
-//! local panes), `transfers.rs` (resumable uploads, ranged downloads, the saved queue),
-//! `content.rs` (preview), `sharing.rs` (share modal), `search.rs`, `feed.rs` (the activity
-//! feed) and `admin.rs` (audit verify). The functions of the last five take a client that already
-//! carries the session's token and organization.
+//! [`crate::remote::Remote`] over the REST API with `rustdrive_client::Client` (decisions
+//! D-4c.7 C3 and K6), one file per part of the drive area: `auth.rs` (stored session, device
+//! flow, `GET /v1/me`), `files.rs` (the remote and local panes), `transfers.rs` (resumable
+//! uploads, ranged downloads, the saved queue), `content.rs` (preview), `sharing.rs` (share
+//! modal), `search.rs` and `admin.rs` (audit verify); and `feed.rs`, the feed area. The functions
+//! of `content.rs` to `admin.rs` take a client that already carries the session's token and
+//! organization ([`HttpRemote::client`]). The admin and operator areas implement their traits
+//! in `remote/admin/http.rs` and `remote/operator/http.rs`.
 //!
 //! The session is the one `rustdrive login` stores (4b's token store); access tokens are
 //! refreshed and rotated there and never leave this module.
 //!
-//! Rust allows one `impl Remote for HttpRemote`, so it lives here and only forwards: each area
-//! implements its calls in its own file and adds one-line forwards in its own section of the
-//! impl below (the sections are kept apart so streams adding areas never touch the same lines).
+//! The `DriveRemote` and `FeedRemote` impls live here and only forward: each part implements its
+//! calls in its own file and adds one-line forwards in its own section of the impl below.
 
 mod admin;
 mod auth;
@@ -34,9 +35,9 @@ use uuid::Uuid;
 use self::feed::Feed;
 use super::{
     ActivityBatch, AnnotationRow, AuditReport, Caller, CreatedFileRequest, CreatedLink, DeviceCode,
-    FileDetails, FileRequestRow, Grant, LocalFolder, NewFileRequest, NewGrant, NewLink, Remote,
-    RemoteEntry, RemoteError, RemoteFolder, RemoteResult, SearchPage, ShareLink, Step, Transfer,
-    Upload,
+    DriveRemote, FeedRemote, FileDetails, FileRequestRow, Grant, LocalFolder, NewFileRequest,
+    NewGrant, NewLink, RemoteEntry, RemoteError, RemoteFolder, RemoteResult, SearchPage, ShareLink,
+    Step, Transfer, Upload,
 };
 
 /// The saved transfer queue's file name, beside the resume cache.
@@ -125,7 +126,7 @@ impl HttpRemote {
     }
 
     /// An API client with a fresh access token and the selected organization.
-    async fn client(&self) -> RemoteResult<Client> {
+    pub(crate) async fn client(&self) -> RemoteResult<Client> {
         Ok(self.session_client().await?.0)
     }
 
@@ -178,7 +179,7 @@ fn lock<T>(mutex: &Mutex<T>) -> MutexGuard<'_, T> {
 }
 
 #[async_trait]
-impl Remote for HttpRemote {
+impl DriveRemote for HttpRemote {
     // Files (`files.rs`).
 
     async fn personal_root(&self) -> RemoteResult<RemoteFolder> {
@@ -302,22 +303,26 @@ impl Remote for HttpRemote {
         sharing::close_file_request(&self.client().await?, request).await
     }
 
-    // Search, feed and admin (`search.rs`, `feed.rs`, `admin.rs`).
+    // Search and audit verify (`search.rs`, `admin.rs`).
 
     async fn search(&self, query: &str) -> RemoteResult<SearchPage> {
         search::search(&self.client().await?, query).await
     }
 
+    async fn verify_audit(&self) -> RemoteResult<AuditReport> {
+        admin::verify_audit(&self.client().await?).await
+    }
+}
+
+/// The change feed (`feed.rs`).
+#[async_trait]
+impl FeedRemote for HttpRemote {
     async fn next_activity(&self) -> RemoteResult<ActivityBatch> {
         self.next_activity_batch().await
     }
 
     async fn commit_activity(&self) -> RemoteResult<()> {
         self.commit_activity_batch().await
-    }
-
-    async fn verify_audit(&self) -> RemoteResult<AuditReport> {
-        admin::verify_audit(&self.client().await?).await
     }
 }
 
@@ -374,6 +379,7 @@ mod tests {
     use rustdrive_client::auth::{FileTokenStore, Session, TokenSet};
 
     use super::*;
+    use crate::remote::Remote;
 
     /// What the server saw of each request: the path's ID, the bearer token and the tenant.
     type Seen = Arc<Mutex<Vec<(Uuid, Option<String>, Option<String>)>>>;

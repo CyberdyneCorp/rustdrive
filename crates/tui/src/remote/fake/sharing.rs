@@ -230,7 +230,7 @@ fn rejected(message: &str) -> RemoteError {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::remote::{Remote, Secret};
+    use crate::remote::{DriveRemote, Secret};
 
     fn alice(role: GrantRole) -> NewGrant {
         NewGrant {

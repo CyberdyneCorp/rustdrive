@@ -5,15 +5,16 @@ use std::sync::Arc;
 use std::time::Duration;
 
 use anyhow::{Context, Result, anyhow};
-use clap::Args;
+use clap::{Args, ValueEnum};
 use termite::{Session, Theme};
 
 use crate::msg::Msg;
+use crate::nav::{Route, Section};
 use crate::remote::Remote;
 use crate::remote::fake::FakeRemote;
 use crate::remote::http::{HttpConfig, HttpRemote};
 use crate::runtime::Runtime;
-use crate::screens::{ScreenId, browser, login, queue};
+use crate::screens::{browser, login, queue};
 use crate::state::State;
 
 /// How long the loop waits for input before it applies finished commands anyway.
@@ -30,6 +31,28 @@ pub struct TuiArgs {
     /// Browse a built-in sample drive instead of a server.
     #[arg(long)]
     pub demo: bool,
+    /// Where the console opens after sign-in.
+    #[arg(long, value_enum, default_value_t)]
+    pub start: StartAt,
+}
+
+/// Where the console opens (`--start`).
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq, ValueEnum)]
+pub enum StartAt {
+    /// The Home dashboard.
+    #[default]
+    Home,
+    /// The browser, on the personal drive.
+    Files,
+}
+
+impl StartAt {
+    pub fn route(self) -> Route {
+        Route::new(match self {
+            Self::Home => Section::Home,
+            Self::Files => Section::Files,
+        })
+    }
 }
 
 /// The state a run starts in and the messages that get it going.
@@ -40,7 +63,7 @@ pub type Start = (State, Vec<Msg>);
 /// to talk to.
 pub fn launch(args: &TuiArgs, server: Option<&str>, org: Option<&str>) -> Result<()> {
     if args.demo {
-        return run(Arc::new(FakeRemote::demo()), signed_in());
+        return run(Arc::new(FakeRemote::demo()), signed_in(args.start));
     }
     let server = server.ok_or_else(|| {
         anyhow!(
@@ -50,18 +73,18 @@ pub fn launch(args: &TuiArgs, server: Option<&str>, org: Option<&str>) -> Result
     let config = HttpConfig::standard(server, org.map(str::to_owned))?;
     let remote = HttpRemote::new(config).with_context(|| format!("cannot use {server}"))?;
     let start = if remote.signed_in() {
-        signed_in()
+        signed_in(args.start)
     } else {
-        signed_out()
+        signed_out(args.start)
     };
     run(Arc::new(remote), start)
 }
 
-/// A start with a stored session: the browser on the personal drive, the caller's permissions
-/// (`GET /v1/me`) and the transfers a previous run left unfinished.
-pub fn signed_in() -> Start {
+/// A start with a stored session: the console at `start`, the personal drive, the caller's
+/// capabilities (`GET /v1/me`) and the transfers a previous run left unfinished.
+pub fn signed_in(start: StartAt) -> Start {
     (
-        State::new(ScreenId::Browser),
+        State::at(start.route()),
         vec![
             Msg::Browser(browser::Msg::Start),
             Msg::Login(login::Msg::Identify),
@@ -70,10 +93,11 @@ pub fn signed_in() -> Start {
     )
 }
 
-/// A start without a session: the login page, already asking for a device code.
-pub fn signed_out() -> Start {
+/// A start without a session: the login page, already asking for a device code; a sign-in
+/// then opens `start`.
+pub fn signed_out(start: StartAt) -> Start {
     (
-        State::new(ScreenId::Login),
+        State::signing_in(start.route()),
         vec![Msg::Login(login::Msg::Start)],
     )
 }
@@ -94,7 +118,21 @@ pub fn run(remote: Arc<dyn Remote>, (state, start): Start) -> Result<()> {
 
 #[cfg(test)]
 mod tests {
+    use clap::Parser;
+
     use super::*;
+    use crate::screens::ScreenId;
+
+    #[derive(Debug, Parser)]
+    struct Command {
+        #[command(flatten)]
+        tui: TuiArgs,
+    }
+
+    fn parse(args: &[&str]) -> TuiArgs {
+        let line = std::iter::once("tui").chain(args.iter().copied());
+        Command::try_parse_from(line).expect("valid arguments").tui
+    }
 
     #[test]
     fn without_a_server_it_explains_instead_of_opening_the_terminal() {
@@ -108,9 +146,18 @@ mod tests {
     }
 
     #[test]
+    fn the_console_opens_on_home_unless_started_in_files() {
+        assert_eq!(parse(&[]).start, StartAt::Home);
+        assert_eq!(parse(&["--start", "files"]).start, StartAt::Files);
+        assert!(Command::try_parse_from(["tui", "--start", "admin"]).is_err());
+        assert_eq!(signed_in(StartAt::Home).0.page(), ScreenId::Home);
+        assert_eq!(signed_in(StartAt::Files).0.page(), ScreenId::Browser);
+    }
+
+    #[test]
     fn a_signed_in_start_loads_the_drive_the_caller_and_the_saved_queue() {
-        let (state, start) = signed_in();
-        assert_eq!(state.page, ScreenId::Browser);
+        let (state, start) = signed_in(StartAt::Files);
+        assert_eq!(state.page(), ScreenId::Browser);
         assert_eq!(
             start,
             [
@@ -123,8 +170,9 @@ mod tests {
 
     #[test]
     fn a_signed_out_start_asks_for_a_device_code() {
-        let (state, start) = signed_out();
-        assert_eq!(state.page, ScreenId::Login);
+        let (state, start) = signed_out(StartAt::Files);
+        assert_eq!(state.page(), ScreenId::Login);
+        assert_eq!(state.start.screen(), Some(ScreenId::Browser));
         assert_eq!(start, [Msg::Login(login::Msg::Start)]);
     }
 }

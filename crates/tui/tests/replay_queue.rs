@@ -9,14 +9,15 @@ use std::path::{Path, PathBuf};
 use std::sync::Arc;
 use std::time::Duration;
 
-use rustdrive_tui::app;
 use rustdrive_tui::keys::Key;
+use rustdrive_tui::nav::Route;
 use rustdrive_tui::remote::fake::{CHUNK, Call, FakeRemote, LOCAL_HOME};
 use rustdrive_tui::remote::{Direction, RemoteError, Step, Transfer};
 use rustdrive_tui::runtime::Runtime;
 use rustdrive_tui::screens::ScreenId;
 use rustdrive_tui::screens::queue::{self, Reply, Status};
 use rustdrive_tui::{Msg, State};
+use rustdrive_tui::{StartAt, app};
 use termite::testing::Snapshots;
 use termite::{Session, Size, Theme};
 use uuid::Uuid;
@@ -45,7 +46,7 @@ fn runtime(fake: &Arc<FakeRemote>, tokio: &tokio::runtime::Runtime, state: State
 }
 
 fn start(fake: &Arc<FakeRemote>, tokio: &tokio::runtime::Runtime) -> Runtime {
-    let (state, start) = app::signed_in();
+    let (state, start) = app::signed_in(StartAt::Files);
     let mut runtime = runtime(fake, tokio, state);
     for msg in start {
         runtime.dispatch(msg).unwrap();
@@ -108,7 +109,7 @@ fn three_uploads_finish_and_appear_in_the_remote_pane() {
     let text = runtime.screen_text().unwrap();
     assert!(text.contains("Remote: My Drive\n"), "{text}");
     snapshots().assert(&mut runtime.draw().unwrap(), "uploads_landed");
-    press(&mut runtime, &[Key::Char('2')]);
+    press(&mut runtime, &[Key::Char('2'), Key::Char(']')]);
     let text = runtime.screen_text().unwrap();
     assert!(text.contains("Transfers: 3 (0 running) | 100%"), "{text}");
     snapshots().assert(&mut runtime.draw().unwrap(), "uploads_done");
@@ -120,7 +121,10 @@ fn a_write_into_a_read_only_folder_fails_and_uploads_nothing() {
     let (fake, _) = drive();
     fake.make_read_only(fake.root_id());
     let mut runtime = start(&fake, &tokio);
-    press(&mut runtime, &[Key::Tab, Key::Char('c'), Key::Char('2')]);
+    press(
+        &mut runtime,
+        &[Key::Tab, Key::Char('c'), Key::Char('2'), Key::Char(']')],
+    );
     let statuses = statuses(&runtime);
     let [Status::Failed(RemoteError::Forbidden { message })] = statuses.as_slice() else {
         panic!("expected a denied write: {statuses:?}");
@@ -160,7 +164,7 @@ fn an_upload_cut_off_mid_way_is_paused_after_a_restart_and_resumes_from_the_serv
     fake.recover(&cut);
     let calls_before = fake.calls().len();
     let mut second = start(&fake, &tokio);
-    press(&mut second, &[Key::Char('2')]);
+    press(&mut second, &[Key::Char('2'), Key::Char(']')]);
     assert_eq!(statuses(&second), [Status::Paused]);
     snapshots().assert(&mut second.draw().unwrap(), "paused_after_restart");
     press(&mut second, &[Key::Char(' ')]);
@@ -202,7 +206,10 @@ fn cancelling_an_upload_paused_by_a_restart_discards_it_on_the_server() {
 
     // The restarted TUI knows no upload ID; `x` still discards the server's upload.
     let mut second = start(&fake, &tokio);
-    press(&mut second, &[Key::Char('2'), Key::Char('x')]);
+    press(
+        &mut second,
+        &[Key::Char('2'), Key::Char(']'), Key::Char('x')],
+    );
     assert_eq!(statuses(&second), [Status::Cancelled]);
     assert_eq!(
         fake.upload_offset(&big),
@@ -252,7 +259,7 @@ fn a_download_lands_in_the_local_pane() {
 fn every_state_has_its_row() {
     let tokio = tokio();
     let (fake, _) = drive();
-    let mut state = State::new(ScreenId::Queue);
+    let mut state = State::at(Route::to(ScreenId::Queue).unwrap());
     let transfer = |name: &str, direction| Transfer {
         direction,
         name: name.into(),

@@ -5,7 +5,8 @@ use termite::Node;
 
 use crate::keys;
 use crate::screens::{
-    ScreenId, activity, audit, browser, login, palette, preview, queue, search, share,
+    ScreenId, activity, admin, audit, browser, home, login, operator, palette, preview, queue,
+    search, share,
 };
 use crate::state::{Level, State};
 
@@ -42,9 +43,10 @@ pub fn view(state: &State) -> Node {
 }
 
 fn header(state: &State) -> Node {
+    let page = state.page().title();
     let title = match state.modal {
-        Some(modal) => format!("rustdrive | {} > {}", state.page.title(), modal.title()),
-        None => format!("rustdrive | {}", state.page.title()),
+        Some(modal) => format!("rustdrive | {page} > {}", modal.title()),
+        None => format!("rustdrive | {page}"),
     };
     Node::label(HEADER, title).identified("header")
 }
@@ -62,9 +64,8 @@ fn notice(state: &State) -> Node {
 }
 
 fn hints(state: &State) -> Node {
-    let permits = |p: &str| state.permits(p);
     let screen = state.active();
-    let text = keys::offered(screen, permits)
+    let text = keys::offered(screen, &state.caps)
         .iter()
         .filter(|b| !b.live_keys(screen).is_empty())
         .take(MAX_HINTS)
@@ -77,6 +78,7 @@ fn hints(state: &State) -> Node {
 fn screen(state: &State, screen: ScreenId) -> Node {
     match screen {
         ScreenId::Login => login::view(&state.login),
+        ScreenId::Home => home::view(),
         ScreenId::Browser => browser::view(&state.browser),
         ScreenId::Queue => queue::view(&state.queue),
         ScreenId::Activity => activity::view(&state.activity),
@@ -85,5 +87,7 @@ fn screen(state: &State, screen: ScreenId) -> Node {
         ScreenId::Search => search::view(&state.search),
         ScreenId::Palette => palette::view(&state.palette),
         ScreenId::Audit => audit::view(&state.audit),
+        ScreenId::Admin(screen) => admin::view(&state.admin, screen),
+        ScreenId::Operator(screen) => operator::view(&state.operator, screen),
     }
 }

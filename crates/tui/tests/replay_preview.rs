@@ -7,7 +7,6 @@
 use std::sync::Arc;
 use std::time::Duration;
 
-use rustdrive_tui::app;
 use rustdrive_tui::keys::Key;
 use rustdrive_tui::remote::fake::{Call, FakeRemote};
 use rustdrive_tui::remote::{AnnotationRow, RemoteError};
@@ -15,6 +14,7 @@ use rustdrive_tui::runtime::Runtime;
 use rustdrive_tui::screens::ScreenId;
 use rustdrive_tui::screens::preview::TEXT_LIMIT;
 use rustdrive_tui::state::Level;
+use rustdrive_tui::{StartAt, app};
 use termite::testing::Snapshots;
 use termite::{Session, Size, Theme};
 
@@ -51,7 +51,7 @@ fn tokio() -> tokio::runtime::Runtime {
 
 fn start(fake: &Arc<FakeRemote>, tokio: &tokio::runtime::Runtime) -> Runtime {
     let session = Session::headless(Size::new(80, 24), Theme::default()).unwrap();
-    let (state, start) = app::signed_in();
+    let (state, start) = app::signed_in(StartAt::Files);
     let remote = Arc::clone(fake) as Arc<dyn rustdrive_tui::remote::Remote>;
     let mut runtime = Runtime::new(session, state, remote, tokio.handle().clone()).unwrap();
     for msg in start {

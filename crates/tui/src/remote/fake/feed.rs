@@ -133,7 +133,7 @@ pub(super) fn demo(fake: &FakeRemote) {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::remote::Remote;
+    use crate::remote::FeedRemote;
 
     fn names(batch: &ActivityBatch) -> Vec<String> {
         batch.events.iter().filter_map(|e| e.name.clone()).collect()

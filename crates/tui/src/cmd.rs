@@ -5,7 +5,8 @@ use crate::keys::Action;
 use crate::msg::Msg;
 use crate::remote::{Remote, RemoteError};
 use crate::screens::{
-    ScreenId, activity, audit, browser, login, palette, preview, queue, search, share,
+    ScreenId, activity, admin, audit, browser, login, operator, palette, preview, queue, search,
+    share,
 };
 
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -31,6 +32,8 @@ pub enum Cmd {
     Search(search::Cmd),
     Palette(palette::Cmd),
     Audit(audit::Cmd),
+    Admin(admin::Cmd),
+    Operator(operator::Cmd),
 }
 
 impl Cmd {
@@ -49,6 +52,8 @@ impl Cmd {
             Self::Search(_) => ScreenId::Search,
             Self::Palette(_) => ScreenId::Palette,
             Self::Audit(_) => ScreenId::Audit,
+            Self::Admin(cmd) => cmd.screen(),
+            Self::Operator(cmd) => cmd.screen(),
         })
     }
 }
@@ -66,6 +71,8 @@ pub async fn run(cmd: Cmd, remote: &dyn Remote) -> Option<Msg> {
         Cmd::Search(cmd) => search::run(cmd, remote).await,
         Cmd::Palette(cmd) => palette::run(cmd, remote).await,
         Cmd::Audit(cmd) => audit::run(cmd, remote).await,
+        Cmd::Admin(cmd) => admin::run(cmd, remote).await,
+        Cmd::Operator(cmd) => operator::run(cmd, remote).await,
     };
     Some(msg)
 }
