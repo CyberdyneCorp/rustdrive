@@ -390,6 +390,7 @@ async fn place(catalog: &CatalogDb, shard: &ShardDb, subject: &str) -> RequestCo
     let mut permissions = permissions_for(&roles);
     permissions.insert(Permission::PublishSite);
     RequestContext {
+        install_permissions: Default::default(),
         tenant,
         subject: SubjectId::new(subject),
         permissions,

@@ -167,6 +167,7 @@ async fn sign_in(services: &Services, subject: &str) -> RequestContext {
         .await
         .unwrap();
     RequestContext {
+        install_permissions: Default::default(),
         tenant,
         subject: SubjectId::new(subject),
         permissions: permissions_for(&roles),

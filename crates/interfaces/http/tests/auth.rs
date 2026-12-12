@@ -34,6 +34,7 @@ const ORG_B: &str = "org-b";
 
 fn grants(roles: &[Role], permissions: &[Permission]) -> Grants {
     Grants {
+        install: Default::default(),
         roles: roles.iter().copied().collect(),
         permissions: permissions.iter().copied().collect(),
     }

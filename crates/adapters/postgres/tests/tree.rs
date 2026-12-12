@@ -96,6 +96,7 @@ impl World {
         };
         let tenant = self.provisioner.resolve(&caller).await.unwrap();
         RequestContext {
+            install_permissions: Default::default(),
             tenant,
             subject: SubjectId::new(subject),
             permissions: permissions_for(&roles),

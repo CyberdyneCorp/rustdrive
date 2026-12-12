@@ -142,6 +142,7 @@ async fn world() -> Option<World> {
         .await
         .unwrap();
     let alice = RequestContext {
+        install_permissions: Default::default(),
         tenant,
         subject: SubjectId::new("alice"),
         permissions: permissions_for(&roles),

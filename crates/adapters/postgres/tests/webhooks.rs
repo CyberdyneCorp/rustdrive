@@ -121,6 +121,7 @@ async fn services(db: &Database) -> (Services, RequestContext) {
     let mut permissions = permissions_for(&roles);
     permissions.insert(Permission::ManageWebhooks);
     let alice = RequestContext {
+        install_permissions: Default::default(),
         tenant,
         subject: SubjectId::new("alice"),
         permissions,

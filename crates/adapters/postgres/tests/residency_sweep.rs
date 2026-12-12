@@ -524,6 +524,7 @@ fn admin() -> BTreeSet<Role> {
 /// Alice, X's admin.
 fn alice(tenant: TenantId) -> RequestContext {
     RequestContext {
+        install_permissions: Default::default(),
         tenant,
         subject: SubjectId::new("alice"),
         permissions: permissions_for(&admin()),
