@@ -261,6 +261,13 @@ fn shards_by_metric(text: &str) -> BTreeMap<String, BTreeSet<String>> {
     shards
 }
 
+/// Every per-shard series of the scrape has a series for both shards, `s0` and `s1`.
+fn every_shard_seen(text: &str) -> bool {
+    shards_by_metric(text)
+        .values()
+        .all(|shards| shards.len() == 2)
+}
+
 /// The `shard` values of the series of `name` in a scrape, whatever the contract lists.
 fn shards_of(text: &str, name: &str) -> BTreeSet<String> {
     text.lines()
@@ -618,12 +625,15 @@ async fn two_shard_scrape(replicas: bool) -> Option<String> {
         .await
         .unwrap();
     // Some series appear only after a task's first tick (`rustdrive_tenant_moves` once the node
-    // holds `tenants.mover`): scrape until every expected one is there, or 30 s have passed.
+    // holds `tenants.mover`), and a per-shard series only after that shard's first probe
+    // (`rustdrive_shard_ready{shard="s1"}` can trail s0's): scrape until every expected series
+    // is there for both shards, or 30 s have passed.
     let expected = expected_for(&["api", "worker"], true);
     let start = Instant::now();
     let text = loop {
         let text = node.scrape().await;
-        if expected.is_subset(&exposed(&text)) || start.elapsed() > Duration::from_secs(30) {
+        let complete = expected.is_subset(&exposed(&text)) && every_shard_seen(&text);
+        if complete || start.elapsed() > Duration::from_secs(30) {
             break text;
         }
         tokio::time::sleep(Duration::from_millis(250)).await;

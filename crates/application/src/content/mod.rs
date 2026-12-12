@@ -38,8 +38,9 @@
 //!
 //! # Object keys
 //!
-//! - Blob: `t/{tenant short id}/{object name}`. Convergent content uses the keyed object name;
-//!   confidential and random-DEK content may use a random name.
+//! - Blob: `t/{tenant short id}/{object name}`. Uploads name their own copy after their
+//!   staging token ([`naming::upload_blob_key`], `u{token}`), so the copy needs no lock and runs
+//!   before the commit transaction; older convergent blobs use the keyed object name.
 //! - Staging: `staging/{tenant short id}/{token}` (an upload ID, or random for simple uploads).
 //!   A staging object is never referenced by a blob row: on commit it is promoted to its blob
 //!   key with a server-side copy ([`promote_staged`], streamed in parts above

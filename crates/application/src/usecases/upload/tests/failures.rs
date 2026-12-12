@@ -3,6 +3,7 @@
 
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::{Arc, Mutex};
+use std::time::Duration;
 
 use async_trait::async_trait;
 use futures::StreamExt;
@@ -16,14 +17,26 @@ use crate::ports::blob_store::{
     BlobError, ByteRange, CompletedPart, ListPage, ObjectInfo, UploadId as MultipartId,
 };
 
-/// The blob store of `world` with two traps: the first copy after [`Self::fail_commit_after_copy`]
-/// makes the next database commit fail, and deletes of [`Self::fail_deletes_of`] keys fail.
-#[derive(Debug)]
+/// Work to run once, during the next copy.
+type DuringCopy = std::pin::Pin<Box<dyn std::future::Future<Output = ()> + Send>>;
+
+/// The blob store of `world` with two traps and two probes: the first copy after
+/// [`Self::fail_commit_after_copy`] makes the next database commit fail, deletes of
+/// [`Self::fail_deletes_of`] keys fail, every put and copy records whether a transaction was
+/// open ([`Self::held_transaction`]), and [`Self::during_next_copy`] runs work mid-copy.
 struct TrapStore {
     inner: Arc<FakeBlobStore>,
     uow: Arc<FakeUnitOfWork>,
     fail_commit_after_copy: AtomicBool,
     failing_deletes: Mutex<Vec<String>>,
+    held: Mutex<Vec<&'static str>>,
+    during_copy: Mutex<Option<DuringCopy>>,
+}
+
+impl std::fmt::Debug for TrapStore {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.debug_struct("TrapStore").finish_non_exhaustive()
+    }
 }
 
 impl TrapStore {
@@ -33,7 +46,27 @@ impl TrapStore {
             uow: world.uow.clone(),
             fail_commit_after_copy: AtomicBool::new(false),
             failing_deletes: Mutex::new(Vec::new()),
+            held: Mutex::new(Vec::new()),
+            during_copy: Mutex::new(None),
         })
+    }
+
+    /// The blob-store calls that ran while a transaction was open.
+    fn held_transaction(&self) -> Vec<&'static str> {
+        self.held.lock().unwrap().clone()
+    }
+
+    fn during_next_copy(&self, work: DuringCopy) {
+        *self.during_copy.lock().unwrap() = Some(work);
+    }
+
+    /// Records `call` if a transaction is open: the fake database has one connection, so
+    /// beginning another waits for it.
+    async fn probe(&self, call: &'static str) {
+        let begun = tokio::time::timeout(Duration::from_millis(200), self.uow.begin()).await;
+        if begun.is_err() {
+            self.held.lock().unwrap().push(call);
+        }
     }
 
     fn fail_commit_after_copy(&self) {
@@ -48,6 +81,7 @@ impl TrapStore {
 #[async_trait]
 impl BlobStore for TrapStore {
     async fn put(&self, key: &str, body: ByteStream, len: u64) -> Result<(), BlobError> {
+        self.probe("put").await;
         self.inner.put(key, body, len).await
     }
     async fn get(&self, key: &str) -> Result<ByteStream, BlobError> {
@@ -80,6 +114,17 @@ impl BlobStore for TrapStore {
         self.inner.list_prefix(prefix, next, limit).await
     }
     async fn copy(&self, from: &str, to: &str) -> Result<(), BlobError> {
+        self.probe("copy").await;
+        let during = self.during_copy.lock().unwrap().take();
+        if let Some(work) = during {
+            // Work that needs the database never finishes while this call holds a transaction.
+            if tokio::time::timeout(Duration::from_secs(2), work)
+                .await
+                .is_err()
+            {
+                self.held.lock().unwrap().push("copy");
+            }
+        }
         self.inner.copy(from, to).await?;
         if self.fail_commit_after_copy.swap(false, Ordering::SeqCst) {
             self.uow.fail_next_commit();
@@ -97,6 +142,7 @@ impl BlobStore for TrapStore {
         body: ByteStream,
         len: u64,
     ) -> Result<CompletedPart, BlobError> {
+        self.probe("upload_part").await;
         self.inner.upload_part(key, upload, number, body, len).await
     }
     async fn complete_multipart(
@@ -212,7 +258,7 @@ async fn a_failed_confidential_commit_deletes_its_copy() {
 }
 
 #[tokio::test]
-async fn a_failed_keyed_commit_leaves_one_object_that_the_retry_reuses() {
+async fn a_failed_shareable_commit_deletes_its_copy_and_the_retry_stores_it_once() {
     let env = env().await;
     env.world.uow.fail_next_commit();
     let cmd = || simple_cmd(new_file(env.root.id, "a"), b"hello");
@@ -226,9 +272,97 @@ async fn a_failed_keyed_commit_leaves_one_object_that_the_retry_reuses() {
         .unwrap();
 
     let blob = blob_of(&env.world, &up.node).await;
-    assert_eq!(left, vec![blob.object_key.clone()], "the content's own key");
+    assert_eq!(left, Vec::<String>::new(), "the copy was the upload's own");
     assert_eq!(env.world.blobs.keys(), vec![blob.object_key]);
     assert_eq!(read_file(&env.world, &up.node).await, b"hello");
+}
+
+// --- the tenant gate is never held across the blob store (L16, fence starvation) -------------
+
+/// Regression: a simple upload encrypted, staged and copied its content inside its
+/// transaction, so under load the tenant's gate was always held and an online move's fence
+/// never got it.
+#[tokio::test]
+async fn a_simple_upload_holds_no_transaction_while_it_writes_to_the_blob_store() {
+    let env = env().await;
+    let store = TrapStore::of(&env.world);
+    let s = with_store(&env.world, store.clone());
+    let secret = subfolder(&env, env.root.id, "Secret").await;
+    set_confidential(&s, &env.ctx, secret.id, true)
+        .await
+        .unwrap();
+
+    for (parent, data) in [(env.root.id, &b"shared"[..]), (secret.id, b"secret")] {
+        let up = simple_upload(&s, &env.ctx, simple_cmd(new_file(parent, "a"), data))
+            .await
+            .unwrap();
+        assert_eq!(read_file(&env.world, &up.node).await, data);
+    }
+
+    assert_eq!(env.world.blobs.calls().copies, 2);
+    assert_eq!(store.held_transaction(), Vec::<&str>::new());
+}
+
+/// The database is free while an upload copies, so an upload of the same content can commit
+/// meanwhile: the first then references that blob and deletes its own copy.
+#[tokio::test]
+async fn an_upload_that_loses_the_dedup_race_references_the_winner_and_deletes_its_copy() {
+    let env = env().await;
+    let store = TrapStore::of(&env.world);
+    let s = with_store(&env.world, store.clone());
+    let winner = {
+        let (s, ctx, root) = (env.world.services.clone(), env.ctx.clone(), env.root.id);
+        tokio::spawn(async move {
+            simple_upload(&s, &ctx, simple_cmd(new_file(root, "b"), b"same"))
+                .await
+                .unwrap()
+        })
+    };
+    store.during_next_copy(Box::pin(async move {
+        winner.await.unwrap();
+    }));
+
+    let up = simple_upload(
+        &s,
+        &env.ctx,
+        simple_cmd(new_file(env.root.id, "a"), b"same"),
+    )
+    .await
+    .unwrap();
+
+    let blob = blob_of(&env.world, &up.node).await;
+    assert_eq!(store.held_transaction(), Vec::<&str>::new());
+    assert_eq!(blob.refcount, 2, "both files reference one blob");
+    assert_eq!(env.world.blobs.keys(), vec![blob.object_key]);
+    assert_eq!(read_file(&env.world, &up.node).await, b"same");
+}
+
+/// A folder made confidential between the upload's first look and its commit gets the content
+/// staged again under a random key, so it never dedups with the shareable copy.
+#[tokio::test]
+async fn a_folder_made_confidential_mid_upload_gets_its_own_blob() {
+    let env = env().await;
+    let store = TrapStore::of(&env.world);
+    let s = with_store(&env.world, store.clone());
+    let folder = subfolder(&env, env.root.id, "Turns secret").await;
+    let flip = {
+        let (s, ctx, id) = (env.world.services.clone(), env.ctx.clone(), folder.id);
+        async move {
+            set_confidential(&s, &ctx, id, true).await.unwrap();
+        }
+    };
+    store.during_next_copy(Box::pin(flip));
+
+    let up = simple_upload(&s, &env.ctx, simple_cmd(new_file(folder.id, "a"), b"turns"))
+        .await
+        .unwrap();
+
+    let blob = blob_of(&env.world, &up.node).await;
+    assert_eq!(store.held_transaction(), Vec::<&str>::new());
+    assert!(blob.confidential && blob.locator.is_none());
+    assert_eq!(env.world.blobs.calls().copies, 2, "staged again");
+    assert_eq!(env.world.blobs.keys(), vec![blob.object_key]);
+    assert_eq!(read_file(&env.world, &up.node).await, b"turns");
 }
 
 #[tokio::test]

@@ -22,8 +22,19 @@ use crate::ports::tenant_moves::MoveId;
 use crate::ports::tenant_replicator::{
     AppliedKey, AppliedOp, Lsn, ObjectKind, Prerequisite, PrerequisiteCheck, ProbeReport,
     ReplicatedMove, ReplicationObject, ReplicationProgress, ReplicationSide, ReplicationStarted,
-    SourceWal, SyncState, TableSync, TenantReplicator, move_of, replication_name,
+    SourceWal, SyncSlot, SyncState, TableSync, TenantReplicator, move_of, replication_name,
 };
+
+/// The relation OID of the manifest's first published table; the others follow in order.
+pub const FIRST_RELID: u32 = 16_500;
+
+/// The subscriber's system identifier that ends a fake table-sync slot's name.
+const SYSID: u64 = 7_000_000_000_000_000_000;
+
+/// The table-sync slot of subscription `oid` for relation `relid`.
+fn sync_slot(oid: u32, relid: u32) -> String {
+    format!("pg_{oid}_sync_{relid}_{SYSID}")
+}
 
 /// The calls [`FakeTenantReplicator`] can be told to fail.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord)]
@@ -67,6 +78,8 @@ struct Shard {
     publications: BTreeSet<String>,
     subscriptions: BTreeMap<String, Subscription>,
     slots: BTreeSet<String>,
+    /// Slots a walsender holds.
+    active_slots: BTreeSet<String>,
     records: BTreeMap<MoveId, Record>,
     applied_keys: BTreeMap<(MoveId, String, String), AppliedKey>,
     /// Tenants holding rows on the shard (`start` refuses a destination holding the tenant).
@@ -211,8 +224,15 @@ impl FakeTenantReplicator {
         }
     }
 
-    /// A table-sync worker of `m` was interrupted: its slot stays on the source.
+    /// A table-sync worker of `m` was interrupted: its slot of relation `relid`
+    /// ([`FIRST_RELID`] onwards) stays on the source, idle.
     pub fn leave_sync_slot(&self, m: &ReplicatedMove, relid: u32) {
+        self.hold_sync_slot(m, relid, false);
+    }
+
+    /// The table-sync slot of relation `relid` of `m` is on the source, held by a walsender
+    /// (`true`: a stopped worker's walsender that has not exited yet) or idle.
+    pub fn hold_sync_slot(&self, m: &ReplicatedMove, relid: u32, held: bool) {
         let mut state = self.state();
         let oid = state
             .shard(&m.to)
@@ -220,8 +240,46 @@ impl FakeTenantReplicator {
             .get(&m.name())
             .map(|s| s.oid);
         if let Some(oid) = oid {
-            let slot = format!("pg_{oid}_sync_{relid}_7000000000000000000");
-            state.shard(&m.from).slots.insert(slot);
+            let slot = sync_slot(oid, relid);
+            let from = state.shard(&m.from);
+            from.slots.insert(slot.clone());
+            if held {
+                from.active_slots.insert(slot);
+            } else {
+                from.active_slots.remove(&slot);
+            }
+        }
+    }
+
+    /// Moves the table of relation `relid` of `m`'s subscription to `state`.
+    pub fn sync_table(&self, m: &ReplicatedMove, relid: u32, state: SyncState) {
+        let table = self.table_of(relid);
+        let mut guard = self.state();
+        if let Some(sub) = guard.shard(&m.to).subscriptions.get_mut(&m.name())
+            && let Some(current) = table.and_then(|t| sub.tables.get_mut(t))
+        {
+            *current = state;
+        }
+    }
+
+    /// The relation OID of published table `table`.
+    fn relid(&self, table: &str) -> u32 {
+        let index = self.tables.iter().position(|t| t == table).unwrap_or(0);
+        FIRST_RELID + u32::try_from(index).unwrap_or(0)
+    }
+
+    fn table_of(&self, relid: u32) -> Option<&str> {
+        let index = usize::try_from(relid.checked_sub(FIRST_RELID)?).ok()?;
+        self.tables.get(index).map(String::as_str)
+    }
+
+    /// A table-sync worker of `m` failed: `disable_on_error` disabled the subscription and the
+    /// destination counts one more sync error.
+    pub fn stop_sync(&self, m: &ReplicatedMove) {
+        let mut state = self.state();
+        state.reported.sync_errors += 1;
+        if let Some(sub) = state.shard(&m.to).subscriptions.get_mut(&m.name()) {
+            sub.enabled = false;
         }
     }
 
@@ -325,11 +383,23 @@ fn drop_source(shard: &mut Shard, id: MoveId) {
     let name = replication_name(id);
     let oid = shard.records.get(&id).map(|r| r.subscription_oid);
     let sync_prefix = oid.map(|oid| format!("pg_{oid}_sync_"));
-    shard
-        .slots
-        .retain(|slot| *slot != name && !sync_prefix.as_ref().is_some_and(|p| slot.starts_with(p)));
+    let ours =
+        |slot: &String| *slot == name || sync_prefix.as_ref().is_some_and(|p| slot.starts_with(p));
+    shard.slots.retain(|slot| !ours(slot));
+    shard.active_slots.retain(|slot| !ours(slot));
     shard.publications.remove(&name);
     shard.records.remove(&id);
+}
+
+/// How `shard` holds slot `name`.
+fn slot_use(shard: &Shard, name: &str) -> SyncSlot {
+    if shard.active_slots.contains(name) {
+        SyncSlot::Active
+    } else if shard.slots.contains(name) {
+        SyncSlot::Idle
+    } else {
+        SyncSlot::Absent
+    }
 }
 
 /// The move of a slot: its own name, or the record whose subscription OID it carries.
@@ -419,13 +489,15 @@ impl TenantReplicator for FakeTenantReplicator {
     async fn progress(&self, m: &ReplicatedMove) -> Result<ReplicationProgress, AppError> {
         let mut state = self.enter(ReplicatorOp::Progress)?;
         let reported = state.reported.clone();
-        let sub = state.subscription(m)?;
+        let sub = state.subscription(m)?.clone();
+        let from = state.reachable(&m.from)?;
         let tables = sub
             .tables
             .iter()
             .map(|(table, s)| TableSync {
                 table: table.clone(),
                 state: *s,
+                slot: slot_use(from, &sync_slot(sub.oid, self.relid(table))),
             })
             .collect();
         Ok(ReplicationProgress {
@@ -478,8 +550,25 @@ impl TenantReplicator for FakeTenantReplicator {
         Ok(())
     }
 
+    /// Enabling a disabled subscription first drops the idle table-sync slots of its tables
+    /// in `init` or `data`, by their exact names as the adapter does. A slot a walsender still
+    /// holds stays: the fake's walsenders exit only when a test releases them.
     async fn enable(&self, m: &ReplicatedMove) -> Result<(), AppError> {
         let mut state = self.enter(ReplicatorOp::Enable)?;
+        let sub = state.subscription(m)?.clone();
+        if !sub.enabled {
+            let from = state.reachable(&m.from)?;
+            for (table, _) in sub
+                .tables
+                .iter()
+                .filter(|(_, s)| matches!(s, SyncState::Init | SyncState::Data))
+            {
+                let slot = sync_slot(sub.oid, self.relid(table));
+                if !from.active_slots.contains(&slot) {
+                    from.slots.remove(&slot);
+                }
+            }
+        }
         state.subscription(m)?.enabled = true;
         Ok(())
     }

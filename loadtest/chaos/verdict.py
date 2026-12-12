@@ -7,6 +7,12 @@
     verdict.py audit --results AUDIT.tsv --out A.json
     verdict.py shard-down --k6 SUMMARY.json --probe PROBE.jsonl --down-at T --up-at T --out S.json
     verdict.py move --status MOVE-STATUS.txt --exit-code N [--ledger-stats STATS.json] --out M.json
+    verdict.py online-move --status MOVE-STATUS.txt --exit-code N --timeline STEPS.tsv
+               [--ledger-stats STATS.json] [--fence-limit 4] [--max-lock-failures 2] --out O.json
+    verdict.py replication --objects OBJECTS.tsv --out R.json
+    verdict.py subscriber-kill --kill KILL.json --final FINAL.json --out K.json
+    verdict.py slot-over-limit --samples SAMPLES.jsonl --final FINAL.json --limits LIMITS.json --out S.json
+    verdict.py mover-kill --kills KILLS.jsonl --steps "STEP..." --final FINAL.json --out M.json
     verdict.py report --out REPORT.json NAME=FILE...
 
 - `budget`: failed requests stay within 0.1% of requests. A failure is a 5xx answer or no
@@ -39,6 +45,8 @@
 - `move` (phase 8, move_under_load.sh): `rustdrive admin tenant move` exited 0 and its
   `move-status` reached `cleanup_pending` or `done`; reports the fenced time from the status
   (fence to cut-over) and the fence the ledger's client saw (first to last `tenant_moving`).
+- `online-move`, `replication`, `subscriber-kill`, `slot-over-limit`, `mover-kill` (phase 9,
+  the online-move scenarios): see verdict_online.py.
 - `report`: the named verdicts (each a JSON object with `ok`) in one document, `passed` when all
   passed. It prints a summary and exits 1 when the run failed.
 """
@@ -54,6 +62,7 @@ from pathlib import Path
 
 sys.path.insert(0, str(Path(__file__).resolve().parent))
 
+import verdict_online  # noqa: E402
 from common import read_jsonl, write_json  # noqa: E402
 
 DEFAULT_LIMIT = 0.001
@@ -175,17 +184,18 @@ def shard_down(k6: dict | None, rows: list[dict], down_at: float, up_at: float, 
     }
 
 
-# `2026-12-09 23:52:06.9551 +00:00:00`: how `move-status` prints a time.
-STATUS_TIME = re.compile(r"(\d{4}-\d\d-\d\d) (\d\d:\d\d:\d\d)(?:\.(\d+))? ([+-]\d\d):(\d\d)(?::\d\d)?")
+# `2026-12-09 23:52:06.9551 +00:00:00`: how `move-status` prints a time; the hour is not
+# zero-padded (`2026-12-11 5:07:35.023545 +00:00:00`).
+STATUS_TIME = re.compile(r"(\d{4}-\d\d-\d\d) (\d{1,2})(:\d\d:\d\d)(?:\.(\d+))? ([+-]\d\d):(\d\d)(?::\d\d)?")
 
 
 def status_time(text: str) -> datetime | None:
     found = STATUS_TIME.search(text)
     if not found:
         return None
-    day, clock, fraction, hours, minutes = found.groups()
+    day, hour, rest, fraction, hours, minutes = found.groups()
     micros = (fraction or "0")[:6].ljust(6, "0")
-    return datetime.fromisoformat(f"{day}T{clock}.{micros}{hours}:{minutes}")
+    return datetime.fromisoformat(f"{day}T{hour.zfill(2)}{rest}.{micros}{hours}:{minutes}")
 
 
 def move(status: str, exit_code: int, ledger: dict | None) -> dict:
@@ -262,6 +272,7 @@ def parse_args(argv):
     moved.add_argument("--status", required=True)
     moved.add_argument("--exit-code", type=int, required=True)
     moved.add_argument("--ledger-stats")
+    add_online_commands(commands)
     summary = commands.add_parser("report")
     summary.add_argument("parts", nargs="+")
     for command in commands.choices.values():
@@ -269,7 +280,71 @@ def parse_args(argv):
     return parser.parse_args(argv)
 
 
+def add_online_commands(commands) -> None:
+    """The phase-9 subcommands (verdict_online.py)."""
+    online = commands.add_parser("online-move")
+    online.add_argument("--status", required=True)
+    online.add_argument("--exit-code", type=int, required=True)
+    online.add_argument("--timeline", required=True)
+    online.add_argument("--ledger-stats")
+    online.add_argument("--fence-limit", type=float, default=verdict_online.KIND_FENCE_LIMIT_S)
+    online.add_argument("--max-lock-failures", type=int, default=verdict_online.MAX_LOCK_FAILURES)
+    objects = commands.add_parser("replication")
+    objects.add_argument("--objects", required=True)
+    subscriber = commands.add_parser("subscriber-kill")
+    subscriber.add_argument("--kill", required=True)
+    subscriber.add_argument("--final", required=True)
+    slot = commands.add_parser("slot-over-limit")
+    slot.add_argument("--samples", required=True)
+    slot.add_argument("--final", required=True)
+    slot.add_argument("--limits", required=True)
+    kills = commands.add_parser("mover-kill")
+    kills.add_argument("--kills", required=True)
+    kills.add_argument("--steps", required=True)
+    kills.add_argument("--final", required=True)
+
+
+def text_of(path: str) -> str:
+    """The file's text, or nothing when it is missing (a missing input fails its verdict)."""
+    return Path(path).read_text() if Path(path).exists() else ""
+
+
+def json_or_empty(path: str) -> dict:
+    try:
+        return json.loads(Path(path).read_text())
+    except (OSError, ValueError):
+        return {}
+
+
+def online_verdict_for(args) -> dict:
+    if args.command == "online-move":
+        rows = verdict_online.parse_timeline(text_of(args.timeline).splitlines())
+        return verdict_online.online_move(
+            text_of(args.status),
+            args.exit_code,
+            rows,
+            read_json(args.ledger_stats),
+            args.fence_limit,
+            args.max_lock_failures,
+        )
+    if args.command == "replication":
+        rows = [line.split("\t") for line in text_of(args.objects).splitlines() if line.strip()]
+        return verdict_online.replication(rows)
+    if args.command == "subscriber-kill":
+        return verdict_online.subscriber_kill(json_or_empty(args.kill), json_or_empty(args.final))
+    if args.command == "slot-over-limit":
+        samples = read_jsonl(args.samples) if Path(args.samples).exists() else []
+        return verdict_online.slot_over_limit(samples, json_or_empty(args.final), json_or_empty(args.limits))
+    kills = read_jsonl(args.kills) if Path(args.kills).exists() else []
+    return verdict_online.mover_kill(kills, args.steps.split(), json_or_empty(args.final))
+
+
+ONLINE_COMMANDS = ("online-move", "replication", "subscriber-kill", "slot-over-limit", "mover-kill")
+
+
 def verdict_for(args) -> dict:
+    if args.command in ONLINE_COMMANDS:
+        return online_verdict_for(args)
     if args.command == "budget":
         return budget(read_json(args.k6), read_json(args.ledger_stats), args.limit)
     if args.command in ("timeline", "restart"):

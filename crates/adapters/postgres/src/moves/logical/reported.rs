@@ -130,10 +130,7 @@ mod tests {
     }
 
     fn progress(lag_bytes: u64, ready: usize, apply_errors: u64) -> ReplicationProgress {
-        let table = TableSync {
-            table: "nodes".into(),
-            state: SyncState::Ready,
-        };
+        let table = TableSync::new("nodes", SyncState::Ready);
         ReplicationProgress {
             tables: vec![table; ready],
             lag_bytes,

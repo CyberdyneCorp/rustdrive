@@ -32,7 +32,8 @@
 //! inside PostgreSQL, so a mover that dies loses nothing: another node resumes the step, and
 //! every step is idempotent. Waits that can last (the initial sync, the lag, the concurrency
 //! limits, a shard unreachable before the fence) defer the move (`move.online` recheck)
-//! instead of holding the `tenants.mover` singleton. Any replication error, a lost slot, retained WAL over its share of
+//! instead of holding the `tenants.mover` singleton. A table sync that a worker error stopped is
+//! restarted a few times (L10); any other replication error, a lost slot, retained WAL over its share of
 //! `max_slot_wal_keep_size` or a sync longer than `move.online.max_sync_hours` aborts; the
 //! abort resumes the claims, unfences, tears the replication down (destination first) and
 //! purges the destination (L11). The rows travel through
@@ -45,6 +46,8 @@ mod pass1;
 mod post_verify;
 mod quiesce;
 mod sync;
+#[cfg(test)]
+mod sync_tests;
 #[cfg(test)]
 mod tests;
 mod unwired;
@@ -357,6 +360,14 @@ pub(super) struct Replication {
     pub marker: Option<Lsn>,
     /// `quiescing` already gave the running jobs a second chance.
     pub quiesce_retried: bool,
+    /// How often `syncing` restarted a table sync that a worker error stopped (L10).
+    pub sync_restarts: u32,
+    /// The destination's sync error count when `syncing` ended: `syncing` judges its errors
+    /// by its restarts, so only errors beyond it fail a later step.
+    pub excused_sync_errors: u64,
+    /// Since when (unix seconds) a copied table of the enabled subscription has had no
+    /// table-sync slot on the source (L10): past a grace the move aborts.
+    pub slotless_since: Option<i64>,
     /// Verification pass 1's progress (L15).
     pub pass1: pass1::Pass1,
     /// The destination's snapshot exported at cut-over for pass 3.
@@ -385,6 +396,16 @@ impl Replication {
                 .get("quiesce_retried")
                 .and_then(Value::as_bool)
                 .unwrap_or(false),
+            sync_restarts: value
+                .get("sync_restarts")
+                .and_then(Value::as_u64)
+                .and_then(|n| u32::try_from(n).ok())
+                .unwrap_or(0),
+            excused_sync_errors: value
+                .get("excused_sync_errors")
+                .and_then(Value::as_u64)
+                .unwrap_or(0),
+            slotless_since: value.get("slotless_since").and_then(Value::as_i64),
             pass1: value.get("pass1").map(pass1::Pass1::of).unwrap_or_default(),
             snapshot: value.get("snapshot").and_then(post_verify::Snapshot::of),
         }
@@ -398,6 +419,9 @@ impl Replication {
             "fence_started_ms": self.fence_started.map(unix_ms),
             "marker": self.marker.map(|lsn| lsn.to_string()),
             "quiesce_retried": self.quiesce_retried,
+            "sync_restarts": self.sync_restarts,
+            "excused_sync_errors": self.excused_sync_errors,
+            "slotless_since": self.slotless_since,
             "pass1": self.pass1.to_value(),
             "snapshot": self.snapshot.as_ref().map(post_verify::Snapshot::to_value),
         })
@@ -414,15 +438,21 @@ fn from_unix_ms(ms: i64) -> Option<Timestamp> {
     Timestamp::from_unix_timestamp_nanos(i128::from(ms) * 1_000_000).ok()
 }
 
-/// Why replication `progress` must abort the move (L7, L10): an apply or sync error, a
-/// conflict, a lost slot, retained WAL at its share of the source's limit (or no limit at
-/// all), or a replication older than `move.online.max_sync_hours`.
+/// Why replication `progress` must abort the move (L7, L10): an apply error, a sync error
+/// beyond those of `syncing` ([`Replication::excused_sync_errors`]), a conflict, a lost slot,
+/// retained WAL at its share of the source's limit (or no limit at all), or a replication
+/// older than `move.online.max_sync_hours`.
 pub(super) fn unhealthy(
     ctx: &Ctx<'_>,
     m: &TenantMove,
     progress: &ReplicationProgress,
 ) -> Option<String> {
-    if let Some(failure) = progress.failure() {
+    let excused = Replication::of(m).excused_sync_errors;
+    let counted = ReplicationProgress {
+        sync_errors: progress.sync_errors.saturating_sub(excused),
+        ..progress.clone()
+    };
+    if let Some(failure) = counted.failure() {
         return Some(failure);
     }
     let online = &ctx.settings.online;

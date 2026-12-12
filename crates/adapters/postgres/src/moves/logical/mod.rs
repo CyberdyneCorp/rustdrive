@@ -7,6 +7,9 @@
 //!   `move_replication` records (L9) and the applied-key log (L8).
 //! - `progress`: table sync states, lag, retained WAL and errors (L7, L10), the final-position
 //!   marker and the replication origin's progress (L8).
+//! - `restart`: the subscription enabled again, after an unfence (L16) or to restart a table
+//!   sync a worker error stopped, with the stale table-sync slots of unfinished tables dropped
+//!   first (L10).
 //! - `reported`: the metrics of the running moves (L18), from their last progress until their
 //!   teardown.
 //! - `teardown`: each side's replication objects removed, the other side up or down (L11), and
@@ -23,6 +26,7 @@ mod prereqs;
 mod progress;
 pub mod publication;
 mod reported;
+mod restart;
 mod subscription;
 mod teardown;
 
@@ -211,7 +215,7 @@ impl TenantReplicator for PgTenantReplicator {
     }
 
     async fn enable(&self, m: &ReplicatedMove) -> Result<(), AppError> {
-        subscription::set_enabled(&mut *self.conn(&m.to).await?, &m.name(), true).await
+        restart::enable(self, m).await
     }
 
     async fn teardown(

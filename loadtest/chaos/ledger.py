@@ -13,7 +13,10 @@ second upload of the same name would be a 409); retried attempts are counted apa
 5xx budget excludes them (verdict.py). A 503 `tenant_moving` (a tenant move fences the
 organization's writes, phase 8) is retried too, every FENCE_PAUSE_S for up to FENCE_WAIT_S,
 without using up the attempts: it is counted as retried and as `fenced`, with the times of the
-first and last fenced answer, the fence as the client saw it. `verify` downloads every ledger entry and compares its
+first and last fenced answer, the fence as the client saw it, and `fenced_window_max`: for the
+upload refused longest, its first to last fenced answer plus the pause before the attempt that
+followed (phase 9's per-fence bound; that attempt's own latency is not the fence). `verify`
+downloads every ledger entry and compares its
 SHA-256: an acknowledged upload that is gone or different is a lost upload.
 """
 
@@ -38,7 +41,9 @@ DOWNLOAD_ATTEMPTS = 8
 RETRY_PAUSE_S = 1.0
 # Past `move.max_fenced_seconds` (300 s by default) a move aborts and unfences the tenant.
 FENCE_WAIT_S = 330.0
-FENCE_PAUSE_S = 2.0
+# Short enough for the per-upload fenced window to bound an online move's fence (verdict_online.py
+# LEDGER_FENCE_PAUSE_S).
+FENCE_PAUSE_S = 0.5
 
 
 @dataclass
@@ -54,6 +59,7 @@ class Stats:
     fenced: int = 0
     fenced_first: float | None = None
     fenced_last: float | None = None
+    fenced_window_max: float = 0.0
 
     def record(self, answers: list[Response], fenced_at: list[float] | None = None) -> None:
         self.requests += len(answers)
@@ -62,6 +68,8 @@ class Stats:
             self.fenced += len(fenced_at)
             self.fenced_first = self.fenced_first or fenced_at[0]
             self.fenced_last = fenced_at[-1]
+            window = fenced_at[-1] - fenced_at[0] + FENCE_PAUSE_S
+            self.fenced_window_max = max(self.fenced_window_max, round(window, 3))
         last = answers[-1].status
         if last == 201:
             self.acknowledged += 1

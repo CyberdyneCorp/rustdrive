@@ -56,9 +56,13 @@ spec:
             - name: TEST_ISSUER_ADMIN
               valueFrom: {configMapKeyRef: {name: test-issuer, key: admin}}
             # Phase 8: the same subjects' tokens in the organization placed on shard s1, as
-            # /tokens/token.<org_s1> and /tokens/admin-token.<org_s1>.
-            - name: TEST_ISSUER_EXTRA_ORGS
+            # /tokens/token.<org_s1> and /tokens/admin-token.<org_s1>. Phase 9: and in three
+            # organizations nothing places, <org>-p9a, -p9b and -p9c, which the online-move chaos
+            # scenarios place and move (loadtest/chaos/online.sh).
+            - name: ORG_S1
               valueFrom: {configMapKeyRef: {name: test-issuer, key: org_s1}}
+            - name: TEST_ISSUER_EXTRA_ORGS
+              value: "$(ORG_S1),$(ORG_ID)-p9a,$(ORG_ID)-p9b,$(ORG_ID)-p9c"
           ports:
             - {name: http, containerPort: 9400}
           readinessProbe:
