@@ -11,13 +11,13 @@ termite snapshot v1 80x24
 | Target                               Events             Status                 |
 | https://ci.example.net/hook          file.created       ▲ failing 01-01 09:40  |
 | https://audit.partner.example.org/in every event        ● active               |
-| https://hooks.example.com/services/… file_request.uploa ✖ disabled: failures   |
+| https://hooks.example.com/services/… file_request.uplo… ✖ disabled: failures   |
 |                                                                                |
 | 1 of 3                                                                         |
 |   Deliveries to https://ci.example.net/hook, newest first                      |
 | When         Event                  Result             Try  Code  Error        |
 | 01-01 10:00  file.created           ✖ failed           3    502   bad gateway  |
-| 01-01 09:57  file.created           ✖ failed           2    —     connection r |
+| 01-01 09:57  file.created           ✖ failed           2    —     connection … |
 | 01-01 09:54  file.created           ● succeeded        1    200                |
 |                                                                                |
 |                                                                                |

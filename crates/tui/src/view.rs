@@ -382,9 +382,9 @@ fn screen(state: &State, screen: ScreenId, p: &Palette) -> Node {
         ScreenId::Search => search::view(&state.search),
         ScreenId::Palette => palette::view(&state.palette),
         ScreenId::Audit => audit::view(&state.audit),
-        ScreenId::Admin(screen) => {
-            admin::kit::style::with_palette(p, || admin::view(&state.admin, screen))
-        }
+        ScreenId::Admin(screen) => admin::kit::style::with_palette(p, || {
+            admin::kit::style::with_width(page_width(state), || admin::view(&state.admin, screen))
+        }),
         ScreenId::Operator(screen) => {
             let frame = operator::Frame {
                 p,

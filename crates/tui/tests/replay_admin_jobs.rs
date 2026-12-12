@@ -35,6 +35,15 @@ fn the_queue_by_state_at_both_sizes() {
         let mut runtime = start(&fake, &tokio, admin(), size);
         open(&mut runtime, JOBS);
         wait_for_text(&mut runtime, "webhook.deliver");
+        if size.0 == 160 {
+            // A last error longer than the page ends in an ellipsis at the frame's edge.
+            let text = runtime.screen_text().unwrap();
+            let cut = text
+                .lines()
+                .find(|l| l.contains("POST https://ci.example.net/hook"))
+                .unwrap();
+            assert!(cut.trim_end().ends_with('…'), "{cut}");
+        }
         snapshot(&mut runtime, "jobs", name);
     }
 }

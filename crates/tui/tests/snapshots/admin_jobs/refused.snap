@@ -6,9 +6,9 @@ termite snapshot v1 100x30
 |                   │ Jobs  state: dead · kind: any · refresh stopped (press r to retry)             |
 | SECTIONS          │ ✖ permission denied: drive.admin.jobs was withdrawn                            |
 |                   │ Kind             State       Tries  Run at       Updated      Last error       |
-|  1 Home           │ webhook.deliver  ✖ dead      5/5    01-01 09:24  01-01 09:26  POST https://ci. |
-|  2 Files          │ virus.scan       ✖ dead      5/5    01-01 11:57  01-01 11:59  scanner unavaila |
-|     Browser       │ ipfs.pin         ✖ dead      5/5    01-01 12:21  01-01 12:23  remote pinning s |
+|  1 Home           │ webhook.deliver  ✖ dead      5/5    01-01 09:24  01-01 09:26  POST https://ci… |
+|  2 Files          │ virus.scan       ✖ dead      5/5    01-01 11:57  01-01 11:59  scanner unavail… |
+|     Browser       │ ipfs.pin         ✖ dead      5/5    01-01 12:21  01-01 12:23  remote pinning … |
 |     Transfers     │                                                                                |
 |  3 Activity       │                                                                                |
 |  4 Admin          │                                                                                |

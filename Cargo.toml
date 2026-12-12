@@ -144,6 +144,9 @@ rustdrive-egress = { version = "0.1.0", path = "crates/adapters/egress" }
 wasmtime = { version = "=49.0.7", default-features = false, features = ["anyhow", "async", "cranelift", "component-model", "parallel-compilation", "runtime", "std"] }
 wasmtime-wasi = { version = "=49.0.7", default-features = false, features = ["p2"] }
 tokio-util = { version = "0.7.20", features = ["codec"] }
+# The console's tables end a cut cell with an ellipsis at a grapheme boundary (crates/tui).
+unicode-segmentation = "1.13.3"
+unicode-width = "0.2.3"
 # Dev-only: checks the webhook signatures against the reference implementation.
 standardwebhooks = "1.4.2"
 # Phase 6 (decentralized storage and publishing, decisions C16 and C21). `psl` compiles the

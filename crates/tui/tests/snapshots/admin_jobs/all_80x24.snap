@@ -10,12 +10,12 @@ termite snapshot v1 80x24
 | thumbnail        • running   1/5    01-01 10:49  01-01 10:51                   |
 | search.index     ▲ queued    0/5    01-01 13:22  01-01 13:24                   |
 | search.index     ▲ queued    0/5    01-01 15:11  01-01 15:13                   |
-| webhook.deliver  ✖ dead      5/5    01-01 09:24  01-01 09:26  POST https://ci. |
-| virus.scan       ✖ dead      5/5    01-01 11:57  01-01 11:59  scanner unavaila |
+| webhook.deliver  ✖ dead      5/5    01-01 09:24  01-01 09:26  POST https://ci… |
+| virus.scan       ✖ dead      5/5    01-01 11:57  01-01 11:59  scanner unavail… |
 | thumbnail        ● succeeded 1/5    01-01 13:46  01-01 13:48                   |
 | ipfs.pin         ● succeeded 1/5    01-01 16:19  01-01 16:21                   |
 | arweave.archive  ▲ queued    0/5    01-01 09:48  01-01 09:50                   |
-| ipfs.pin         ✖ dead      5/5    01-01 12:21  01-01 12:23  remote pinning s |
+| ipfs.pin         ✖ dead      5/5    01-01 12:21  01-01 12:23  remote pinning … |
 | audit.anchor     ● succeeded 1/5    01-01 14:54  01-01 14:56                   |
 | thumbnail        ● succeeded 1/5    01-01 16:43  01-01 16:45                   |
 | search.index     • running   1/5    01-01 10:56  01-01 10:58                   |

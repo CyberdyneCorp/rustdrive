@@ -7,9 +7,9 @@ termite snapshot v1 100x30
 | SECTIONS          │ Jobs  state: dead · kind: any · refreshes every 5 s                            |
 |                   │ ● Requeued the webhook.deliver job 78dde6e5.                                   |
 |  1 Home           │ Kind             State       Tries  Run at       Updated      Last error       |
-|  2 Files          │ webhook.deliver  ▲ queued    0/5    01-01 09:24  01-01 09:26  POST https://ci. |
-|     Browser       │ virus.scan       ✖ dead      5/5    01-01 11:57  01-01 11:59  scanner unavaila |
-|     Transfers     │ ipfs.pin         ✖ dead      5/5    01-01 12:21  01-01 12:23  remote pinning s |
+|  2 Files          │ webhook.deliver  ▲ queued    0/5    01-01 09:24  01-01 09:26  POST https://ci… |
+|     Browser       │ virus.scan       ✖ dead      5/5    01-01 11:57  01-01 11:59  scanner unavail… |
+|     Transfers     │ ipfs.pin         ✖ dead      5/5    01-01 12:21  01-01 12:23  remote pinning … |
 |  3 Activity       │                                                                                |
 |  4 Admin          │                                                                                |
 |   › Jobs          │                                                                                |

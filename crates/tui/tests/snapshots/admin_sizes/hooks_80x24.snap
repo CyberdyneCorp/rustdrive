@@ -15,7 +15,7 @@ termite snapshot v1 80x24
 |   Recent runs of pii-scanner                                                   |
 | When         Trigger      Outcome      Time     Fuel       Reason              |
 | 01-01 10:00  pre_commit   ● accepted   14 ms    40000                          |
-| 01-01 09:55  pre_commit   ▲ rejected   19 ms    41337      contains a card num |
+| 01-01 09:55  pre_commit   ▲ rejected   19 ms    41337      contains a card nu… |
 | 01-01 09:50  test         ● accepted   11 ms    42674                          |
 |                                                                                |
 |   Bindings                                                                     |

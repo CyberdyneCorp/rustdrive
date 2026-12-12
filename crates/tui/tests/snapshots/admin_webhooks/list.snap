@@ -10,7 +10,7 @@ termite snapshot v1 120x30
 |  2 Files          │ Target                               Events             Status                   Owner             |
 |     Browser       │ https://ci.example.net/hook          file.created       ▲ failing 01-01 09:40    dana              |
 |     Transfers     │ https://audit.partner.example.org/in every event        ● active                 dana              |
-|  3 Activity       │ https://hooks.example.com/services/… file_request.uploa ✖ disabled: failures     dana              |
+|  3 Activity       │ https://hooks.example.com/services/… file_request.uplo… ✖ disabled: failures     dana              |
 |  4 Admin          │                                                                                                    |
 |     Jobs          │ 1 of 3                                                                                             |
 |     Keys          │   Deliveries to https://ci.example.net/hook, newest first                                          |

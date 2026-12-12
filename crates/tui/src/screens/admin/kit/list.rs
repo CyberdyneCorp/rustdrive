@@ -12,6 +12,7 @@ use std::fmt::Debug;
 
 use termite::{Node, Table, TableColumn, TableOptions, TableRow, TextSpan, TextStyle, Widget};
 
+use super::fmt::clip;
 use super::style::{self, Tone};
 use crate::keys::Action;
 
@@ -278,10 +279,11 @@ impl<R: Row> List<R> {
         let start = (self.cursor + 1).saturating_sub(height);
         let window = visible.iter().enumerate().skip(start).take(height);
         let mut styled = BTreeMap::new();
+        let room = self.room(style::width());
         let rows = window
             .map(|(at, index)| {
                 let row_key = at as u64 + 1;
-                let cells = self.rows[*index].cells();
+                let cells = fit(self.rows[*index].cells(), &room);
                 let selected = (at == self.cursor).then_some(focused);
                 for (column, cell) in (0_u64..).zip(&cells) {
                     styled.insert((row_key, column), cell_spans(cell, selected));
@@ -298,6 +300,22 @@ impl<R: Row> List<R> {
             .with_styled_cells(styled)
             .with_cursor_visible(false);
         Node::widget(key, Widget::table(table))
+    }
+
+    /// The columns each cell may fill: its column's width, or less where the column runs past
+    /// `width`, the columns the table may use.
+    fn room(&self, width: Option<u16>) -> Vec<usize> {
+        let mut start = 0_usize;
+        self.columns
+            .iter()
+            .map(|column| {
+                let own = usize::from(column.width);
+                let left = width.map_or(own, |w| usize::from(w).saturating_sub(start));
+                // Termite pads each cell with one column on its right.
+                start += own + 1;
+                own.min(left)
+            })
+            .collect()
     }
 
     fn headers(&self) -> Vec<TableColumn> {
@@ -345,6 +363,19 @@ impl<R: Row> List<R> {
         }
         parts.join(" · ")
     }
+}
+
+/// `cells` cut to `room`, each ending in `…` when cut, so a value cut at its column or at the
+/// frame's edge says so.
+fn fit(cells: Vec<Cell>, room: &[usize]) -> Vec<Cell> {
+    cells
+        .into_iter()
+        .zip(room.iter().copied().chain(std::iter::repeat(usize::MAX)))
+        .map(|(cell, width)| Cell {
+            text: clip(&cell.text, width),
+            ..cell
+        })
+        .collect()
 }
 
 fn matches(cells: &[Cell], needle: &str) -> bool {
@@ -411,6 +442,29 @@ mod tests {
 
     fn names(list: &List<Item>) -> Vec<&str> {
         list.visible().iter().map(|i| list.rows()[*i].0).collect()
+    }
+
+    #[test]
+    fn a_cell_cut_at_its_column_or_the_frame_edge_ends_in_an_ellipsis() {
+        let list = list();
+        // Name gets 10 columns and its padding; Size starts at 11.
+        assert_eq!(list.room(None), [10, 6]);
+        assert_eq!(list.room(Some(14)), [10, 3]);
+        assert_eq!(list.room(Some(8)), [8, 0]);
+        let cells = vec![
+            Cell::text("quarterly-report.pdf"),
+            Cell::number("123456", 123_456),
+        ];
+        let fitted = fit(cells, &list.room(Some(14)));
+        assert_eq!(fitted[0].text, "quarterly…");
+        assert_eq!(fitted[1].text, "12…");
+        assert_eq!(
+            fitted[1].number,
+            Some(123_456),
+            "sorting still sees the whole value"
+        );
+        let short = fit(vec![Cell::text("a"), Cell::text("9")], &list.room(None));
+        assert_eq!((short[0].text.as_str(), short[1].text.as_str()), ("a", "9"));
     }
 
     #[test]

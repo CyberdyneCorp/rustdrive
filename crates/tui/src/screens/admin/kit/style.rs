@@ -68,6 +68,26 @@ pub fn with_palette<T>(palette: &Palette, draw: impl FnOnce() -> T) -> T {
     drawn
 }
 
+thread_local! {
+    /// The columns the table being drawn may use; see [`with_width`].
+    static WIDTH: Cell<Option<u16>> = const { Cell::new(None) };
+}
+
+/// Draws with `width` columns for the tables built inside `draw`: a cell that would run past
+/// them ends in `…` (see [`super::list::List::view`]). The root's view sets the page's width;
+/// a screen that splits the page sets each pane's.
+pub fn with_width<T>(width: u16, draw: impl FnOnce() -> T) -> T {
+    let previous = WIDTH.with(|cell| cell.replace(Some(width)));
+    let drawn = draw();
+    WIDTH.with(|cell| cell.set(previous));
+    drawn
+}
+
+/// The columns set by [`with_width`], if any.
+pub fn width() -> Option<u16> {
+    WIDTH.with(Cell::get)
+}
+
 fn tones() -> Tones {
     TONES.with(Cell::get)
 }

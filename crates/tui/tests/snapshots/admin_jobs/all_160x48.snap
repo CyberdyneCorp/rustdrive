@@ -10,7 +10,7 @@ termite snapshot v1 160x48
 |  2 Files          │ thumbnail        • running   1/5    01-01 10:49  01-01 10:51                                                                               |
 |     Browser       │ search.index     ▲ queued    0/5    01-01 13:22  01-01 13:24                                                                               |
 |     Transfers     │ search.index     ▲ queued    0/5    01-01 15:11  01-01 15:13                                                                               |
-|  3 Activity       │ webhook.deliver  ✖ dead      5/5    01-01 09:24  01-01 09:26  POST https://ci.example.net/hook: connection refused after 5 att             |
+|  3 Activity       │ webhook.deliver  ✖ dead      5/5    01-01 09:24  01-01 09:26  POST https://ci.example.net/hook: connection refused after 5 at…             |
 |  4 Admin          │ virus.scan       ✖ dead      5/5    01-01 11:57  01-01 11:59  scanner unavailable: clamd did not answer within 30s                         |
 |   › Jobs          │ thumbnail        ● succeeded 1/5    01-01 13:46  01-01 13:48                                                                               |
 |     Keys          │ ipfs.pin         ● succeeded 1/5    01-01 16:19  01-01 16:21                                                                               |

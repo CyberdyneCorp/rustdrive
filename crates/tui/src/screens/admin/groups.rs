@@ -10,7 +10,7 @@ use super::kit::dialog::{Dialog, Field, Intent, Line};
 use super::kit::fmt::{self, stamp};
 use super::kit::list::{Cell, Column, List, Moved, Row, column};
 use super::kit::load::Load;
-use super::kit::style::{Lines, Tone, span};
+use super::kit::style::{self, Lines, Tone, span};
 use super::kit::{ROWS, Shared, failure, top};
 use super::{Action, Cmd as AdminCmd, Panel, Screen, needs, screen_key};
 use crate::cmd::Cmd as RootCmd;
@@ -602,7 +602,11 @@ fn pane<R: Row>(key: u64, title: &str, list: &List<R>, focused: bool, empty: &st
     let tone = if focused { Tone::Accent } else { Tone::Muted };
     let marker = if focused { "▸ " } else { "  " };
     out.spans(vec![span(format!("{marker}{title}"), tone)]);
-    out.node(|k| list.view(k, ROWS - 1, focused));
+    // The two panes split the page in halves.
+    out.node(|k| match style::width() {
+        Some(page) => style::with_width(page / 2, || list.view(k, ROWS - 1, focused)),
+        None => list.view(k, ROWS - 1, focused),
+    });
     if list.is_empty() {
         out.text(empty, Tone::Muted);
     } else {

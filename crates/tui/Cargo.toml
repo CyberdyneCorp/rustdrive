@@ -27,6 +27,9 @@ serde_json.workspace = true
 termite-tui = { git = "https://github.com/vanedaltro/termite", tag = "v0.2.0" }
 time.workspace = true
 tokio = { workspace = true, features = ["rt-multi-thread", "macros"] }
+# A table cell cut at its column or the frame edge ends in "…" on a grapheme boundary.
+unicode-segmentation.workspace = true
+unicode-width.workspace = true
 uuid.workspace = true
 
 [dev-dependencies]

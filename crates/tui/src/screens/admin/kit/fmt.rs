@@ -2,6 +2,8 @@
 
 use time::OffsetDateTime;
 use time::macros::format_description;
+use unicode_segmentation::UnicodeSegmentation;
+use unicode_width::UnicodeWidthStr;
 
 /// `2026-01-01 09:30` (UTC, as the server stores it).
 pub fn when(at: OffsetDateTime) -> String {
@@ -45,13 +47,28 @@ pub fn ar(winston: &str) -> String {
     format!("{sign}{whole}.{fraction:04} AR")
 }
 
-/// `text` cut to `width` characters, with `…` when cut.
+/// `text` cut to `width` terminal columns, ending in `…` when cut. It cuts between graphemes,
+/// so an accent or an emoji sequence is kept or dropped whole, and counts wide characters as
+/// two columns.
 pub fn clip(text: &str, width: usize) -> String {
-    if text.chars().count() <= width {
+    if text.width() <= width {
         return text.to_owned();
     }
-    let kept: String = text.chars().take(width.saturating_sub(1)).collect();
-    format!("{kept}…")
+    let room = width.saturating_sub(1);
+    let mut used = 0;
+    let mut kept = String::new();
+    for grapheme in text.graphemes(true) {
+        let columns = grapheme.width();
+        if used + columns > room {
+            break;
+        }
+        used += columns;
+        kept.push_str(grapheme);
+    }
+    if width > 0 {
+        kept.push('…');
+    }
+    kept
 }
 
 /// The first eight characters of an ID, enough to tell rows apart.
@@ -75,5 +92,15 @@ mod tests {
     fn long_text_is_clipped_with_an_ellipsis() {
         assert_eq!(clip("abcdef", 4), "abc…");
         assert_eq!(clip("abc", 4), "abc");
+    }
+
+    #[test]
+    fn clip_cuts_between_graphemes_and_counts_columns() {
+        assert_eq!(clip("abc", 1), "…");
+        assert_eq!(clip("abc", 0), "");
+        // "é" as e + combining acute stays whole; a wide character counts two columns.
+        assert_eq!(clip("cafe\u{301} au lait", 5), "cafe\u{301}…");
+        assert_eq!(clip("日本語のファイル", 7), "日本語…");
+        assert_eq!(clip("👩‍👩‍👧 family", 3), "👩‍👩‍👧…");
     }
 }
