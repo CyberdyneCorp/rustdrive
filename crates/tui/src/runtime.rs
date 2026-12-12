@@ -171,6 +171,7 @@ impl Runtime {
             // The clock itself is not a change to show.
             before.now = self.state.now;
             before.home.now = self.state.home.now;
+            before.operator.align_clock(&self.state.operator);
             before == self.state
         });
         if idle && cmds.is_empty() {

@@ -207,6 +207,12 @@ impl Default for State {
 }
 
 impl State {
+    /// Takes `other`'s clock reading: the runtime compares states around a tick without it,
+    /// since the clock moving is not a change to show.
+    pub fn align_clock(&mut self, other: &Self) {
+        self.clock.now = other.clock.now;
+    }
+
     /// Drops what the ended session loaded. The clock keeps counting requests, so no reply
     /// still in flight lands in the next session.
     pub fn forget(&mut self) {
