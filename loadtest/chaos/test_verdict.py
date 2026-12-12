@@ -234,6 +234,12 @@ class MoveTest(unittest.TestCase):
             0.5,
         )
 
+    def test_a_status_before_ten_o_clock_has_an_unpadded_hour(self):
+        # move-status prints `5:07:35`, not `05:07:35`: a morning run read no fenced time.
+        status = STATUS.replace("23:52:06.9551", "5:07:35.023545").replace("23:52:41.045157", "5:07:41.714417")
+        self.assertEqual(verdict.move(status, 0, None)["fenced_s"], 6.691)
+        self.assertEqual(verdict.status_time("2026-12-11 9:00:00 +00:00:00").hour, 9)
+
 
 class ReportTest(unittest.TestCase):
     def run_report(self, parts: dict, missing: str | None = None):

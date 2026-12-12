@@ -342,7 +342,18 @@ class TestIssuerSubjects(unittest.TestCase):
         text = KIND_UP.read_text()
         for key in ("org", "org_s1", "member", "admin"):
             self.assertIn(f"--from-literal={key}=", text)
-        self.assertEqual(refs["TEST_ISSUER_EXTRA_ORGS"], {"name": "test-issuer", "key": "org_s1"})
+        self.assertEqual(refs["ORG_S1"], {"name": "test-issuer", "key": "org_s1"})
+
+    def test_the_issuer_mints_tokens_for_the_phase9_chaos_organizations(self) -> None:
+        """loadtest/chaos/online.sh reads the tokens of <org>-p9a, -p9b and -p9c."""
+        issuer = next(c for c in containers(KIND / "test-issuer.yaml") if c["name"] == "issuer")
+        values = {e["name"]: e.get("value") for e in issuer["env"]}
+        self.assertEqual(values["TEST_ISSUER_EXTRA_ORGS"],
+                         "$(ORG_S1),$(ORG_ID)-p9a,$(ORG_ID)-p9b,$(ORG_ID)-p9c")
+        names = [e["name"] for e in issuer["env"]]
+        # Kubernetes expands $(VAR) only for variables defined earlier in the list.
+        for var in ("ORG_ID", "ORG_S1"):
+            self.assertLess(names.index(var), names.index("TEST_ISSUER_EXTRA_ORGS"))
 
     def test_kind_up_generates_uuids(self) -> None:
         import subprocess
