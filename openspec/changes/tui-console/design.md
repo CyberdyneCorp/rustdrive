@@ -449,11 +449,13 @@ All endpoints are `GET` and need `rustdrive:admin` plus `drive.operator.read` in
 3. Streams C and D land screens one PR per group. Each is usable on its own.
 4. **Rollback.** Revert the TUI PRs (client-only). The operator API is off unless configured; turning `operator.enabled` off removes it at the next restart.
 
-## Open Questions
+## Resolved Questions
 
-1. Should `operator.subjects` (an optional allowlist of subjects) be added as a second factor on top of the operator organization? Proposed: not now; the organization plus explicit permission is the model.
-2. Should a tenant-facing `GET /v1/usage` (bytes, blobs, quota of the caller's tenant, for non-guests) be added so Home can show a tenant storage gauge? Proposed: a follow-up change; Home ships without it.
-3. Should operator reads be written to an audit log? There is no install-wide audit log today. Proposed: logs and a metric now (K11.9). Writing events into the operator organization's tenant chain is possible if the owner wants a tamper-evident trail.
-4. Does Pyloros's device-flow client grant `rustdrive:admin` to every user who asks, or only to users holding a role? The UI reads the issued scopes either way, but the docs should say how to restrict it.
-5. `openspec/config.yaml` still says "The TUI ... stays out of release builds" and "The plain CLI depends on clap only". Both have been stale since 2026-12-05 and visual-refresh. Update them in this change (task E.5), or separately?
-6. Should the move detail show live replication lag? It would need a read-only `TenantReplicator::progress` call from the API node, which today holds no replication credentials (phase 9 L12), or the mover recording lag samples on the move. Proposed: a follow-up.
+The owner accepted the proposed answers on 2026-12-12:
+
+1. **No `operator.subjects` allowlist.** The operator organization plus the explicit permission is the model. An allowlist can be added later as a second factor.
+2. **No tenant `GET /v1/usage` in this change.** Home ships without a tenant storage gauge; the endpoint is a follow-up change.
+3. **Operator reads are logged and counted** (K11.9), not written to an audit chain.
+4. **Who gets `rustdrive:admin`.** Stream A checks whether Pyloros's device-flow client grants the scope to any user who asks, and `docs/pyloros.md` says how to restrict it. The UI reads the issued scopes either way (K22).
+5. **Stale `openspec/config.yaml` lines** on the TUI and CLI dependencies are fixed in this change (task E.5).
+6. **No live replication lag** in the move detail. It is a follow-up change.

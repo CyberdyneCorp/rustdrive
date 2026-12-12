@@ -126,7 +126,7 @@ Each task: a screen module in `screens/operator/`, its `OperatorRemote` methods 
   Update `docs/cli.md` for `login --admin`. Verify the docs link check.
 - [ ] E.3 Add `tui.yml`'s smoke job extension: serve `api,worker` with `operator.enabled = true`, the test issuer's operator org and permission, and seed a dead job; the e2e test opens Home, Admin → Jobs (requeue), and Operator → Shards and Tenants (K21). Verify the job is green.
 - [ ] E.4 Add README screenshots of the console to `docs/images/`: Home dark, Home light, Admin → Jobs, Operator → Moves, high contrast. Capture them from `rustdrive tui --demo` via Termite's SVG snapshot (`Snapshots::svg`), converted to PNG. Add the `ROADMAP.md` note for this change. Verify the README links.
-- [ ] E.5 Update the stale `openspec/config.yaml` context lines on the TUI and CLI dependencies, if the owner agrees (design open question 5). Verify `openspec validate --all --strict`.
+- [ ] E.5 Update the stale `openspec/config.yaml` context lines on the TUI and CLI dependencies (resolved question 5). Verify `openspec validate --all --strict`.
 
 ## F. Exit gate
 
