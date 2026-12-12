@@ -56,6 +56,8 @@ To sign in, open https://id.example.com/activate?user_code=WDJB-MJHT
 and enter the code WDJB-MJHT
 ```
 
+`login` asks for the read, write and share scopes. `login --admin` also asks for `rustdrive:admin`, which every `/v1/admin/*` route and the operator API (`/v1/operator/*`) require; the scope grants nothing by itself, since the server still checks the role or permission of each route. `whoami` prints the scopes the session was issued, so you can check whether the issuer granted it (see [pyloros.md](pyloros.md) for how an issuer can restrict who gets it). `rustdrive tui --admin`, or `Shift+L` on the TUI's sign-in page, runs the same admin sign-in ([tui.md](tui.md#signing-in)).
+
 A denied or expired code stores nothing and exits 1. A second `login` to the same server revokes the refresh token of the session it replaces. `logout` revokes the refresh token (RFC 7009) and forgets the session; signing out of a server you are not signed in to is not an error.
 
 <!-- cli-docs: fresh -->

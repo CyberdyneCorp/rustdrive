@@ -30,6 +30,8 @@ Source plan: [Rustdrive — Architecture & Delivery Plan](https://claude.ai/arti
 | 2026-12-09 | Online tenant move (phase 9): logical replication with a per-move publication filtered to the tenant (no `TRUNCATE`) and a native subscription on the destination, which stays `importing` behind the residency gate; the phase-8 fence, drain and cut-over are reused with the fence capped at 5 s (p99 target < 2 s); migrations are refused while a shard takes part in an online move; the fenced move stays as the fallback. Decisions L1–L22: [phase-9 streams](../openspec/changes/phase-9-online-tenant-move/streams.md) |
 | 2026-12-11 | No upload holds a database transaction across staging or copying a blob: simple uploads stage and copy their content to their own blob key before a short commit transaction (which only checks the copy with one HEAD under the object-key lock, and copies it again in the rare case a sweep deleted it), so the tenant gate is never held for seconds and an online move's fence gets it (phase 9, L16) |
 | 2026-12-12 | Decision D10 reversed by the owner (visual-refresh): the CLI renders its human output with Termite (tables, panels, colors, progress) whenever stdout is a terminal, and prints the earlier plain text otherwise; Termite stays out of the server crates and `rustdrive-client` (`cli.yml` job `termite-free`) |
+| 2026-12-12 | The `tui` cargo feature is removed (tui-console K20): every `rustdrive` build has `rustdrive tui`. Phase 4c's C11 kept the feature off only to keep CLI-only builds free of Termite, which is obsolete since visual-refresh V5 links Termite into every build through `rustdrive-cli`; the server crates and `rustdrive-client` stay Termite-free (`cli.yml` job `termite-free`) |
+| 2026-12-12 | The TUI is an operations console (tui-console K1–K22): Home, Files, Activity, Admin and Operator sections, gated by the caller's roles, permissions, scopes and install permissions from `GET /v1/me`. A read-only operator API (`/v1/operator/*`, off by default with `operator.enabled`) answers holders of the install permission `drive.operator.read` in the configured operator organization with the `rustdrive:admin` scope, with ids, placement, sizes and counts only, never tenant content |
 
 ## Guiding decisions
 
@@ -46,7 +48,7 @@ Each external system sits behind a port so it can be swapped or mocked.
 | D7 | IPFS through a Kubo sidecar or IPFS Cluster behind `IpfsPort` | Rust IPFS libraries lag Kubo on Bitswap, DHT and pinning |
 | D8 | Encryption on by default: every blob is encrypted before it reaches RustFS, IPFS or Arweave; plaintext leaves only on an explicit publish | Storage operators and public networks never see plaintext; enables crypto-shredding |
 | D9 | Every state change writes one event in the same transaction; change feed, webhooks, SSE, cache invalidation, hooks and the audit log all consume it | One consistent record of what happened, across nodes |
-| D10 | The TUI is built on Termite, and the CLI renders its human output with Termite (headless frames encoded as SGR text; plain text without a terminal, with `--json`, `--color never` or `NO_COLOR`). Was: "the plain CLI uses clap only"; reversed by the owner in visual-refresh (V4, V5) | Rich widgets and one look across the TUI and the CLI. Termite stays out of the server crates and `rustdrive-client`, and the plain output stays the scripts' contract, so the young dependency cannot break a server or a script |
+| D10 | The TUI is built on Termite and ships in every build (`rustdrive tui`; the `tui` feature is gone since tui-console K20), and the CLI renders its human output with Termite (headless frames encoded as SGR text; plain text without a terminal, with `--json`, `--color never` or `NO_COLOR`). Was: "the plain CLI uses clap only"; reversed by the owner in visual-refresh (V4, V5) | Rich widgets and one look across the TUI and the CLI. Termite stays out of the server crates and `rustdrive-client`, and the plain output stays the scripts' contract, so the young dependency cannot break a server or a script |
 | D11 | The web frontend is a SvelteKit 2 / Svelte 5 single-page app using MVVM | Same stack as the Pyloros console; view models hold the logic and are tested without a browser |
 
 ## High-level architecture
@@ -119,7 +121,7 @@ rustdrive/
     bin/rustdrive/     # serve --role ..., migrate, admin (audit verify, keys rotate)
     hook-worker/       # isolated wasmtime host process
     cli/               # clap CLI; human output styled with Termite (D10, reversed)
-    tui/               # Termite app
+    tui/               # Termite console (every build has `rustdrive tui`)
     client/            # OpenAPI-generated client shared by CLI, TUI, tests
   wit/rustdrive-hooks.wit
   examples/hooks/      # exif-extractor, pdf-text, reject-executables
@@ -416,6 +418,8 @@ request → authenticate → TenantDirectory (catalog, cached) → TenantRouter:
 - **Moves**: a fenced move copies a tenant between shards with its event numbers, audit chain and anchors unchanged, verifies, and cuts over; writes get 503 `tenant_moving` meanwhile.
 - **Online moves** (phase 9): logical replication copies and streams the tenant while it writes, so the fence shrinks to seconds; the fenced move is the fallback where shards lack the replication prerequisites ([phase-9-online-tenant-move](../openspec/changes/phase-9-online-tenant-move/design.md)). Each move publishes only the tenant's rows of the manifest's copied tables (no `TRUNCATE`) to a subscription on the destination, which stays `importing` behind its residency gate; each shard records its part in `move_replication`, which locks out migrations and the departed purge; replica-only triggers mark replicated events `moved_in` and log applied rows for the verification under the fence; the replication role reads only the published tables, over TLS `verify-full`, with credentials on mover nodes only ([online moves](ops/sharding/online-moves.md)).
 
+- **Operator reads** (tui-console): a read-only operator API, `/v1/operator/*`, off unless `operator.enabled`, answers the install's overview, shards with this node's readiness probe, tenant placements and sizes, moves with their server-sequenced steps, usage and job backlogs. Fan-out reports ask every shard with a 5 s timeout and name the shards that did not answer in `shardsFailed`, so a partial answer is never shown as complete. Only holders of `drive.operator.read` in the configured operator organization, with the `rustdrive:admin` scope, are answered; answers carry ids, placement, sizes and counts, never tenant content ([operator API](ops/operator-api.md)). The TUI's Operator section reads it.
+
 Topology and operations: [ops/sharding](ops/sharding/README.md); decisions T1–T26: [phase-8 streams](../openspec/changes/phase-8-tenant-sharding/streams.md).
 
 ### Load-test targets (k6 or goose)
@@ -551,15 +555,18 @@ clap, with human output styled by Termite on a terminal (D10, reversed in visual
 
 | Screen | Termite building blocks |
 | --- | --- |
+| Console shell: section tabs, sidebar, sub-tabs, help overlay, toasts | Tab track with a transition, rows and labels with stylesheet classes, layers, mouse hits by node key |
+| Home dashboard: recent files, throughput, activity, jobs, keys, install, alerts | Panels, sparklines and meters, each tile loaded on its own worker |
 | Two-pane browser (local ↔ remote), vim keys | Tree + table, scoped shortcuts, focus routing |
 | Upload/download queue with progress | Workers + progress/table, live updates from `/v1/changes/watch` |
-| Preview: text, Markdown, metadata JSON, annotations | Markdown, rich text and log widgets |
+| Preview: text, Markdown, images, metadata JSON, annotations | Markdown, rich text, image view (graphics protocol or half-block cells) |
 | Share dialog, link and file-request forms | Modal screens + forms |
 | Search (`/`) and command palette (`:`) | Command discovery + input |
-| Activity feed and notifications | Log widget fed by the change feed |
-| Admin: hooks, webhook deliveries, audit verify | Tables + modal results |
+| Activity feed and notifications | Log widget fed by the change feed (SSE, polling fallback) |
+| Admin: jobs, keys, groups, audit, egress, webhooks, hooks, credits, IPFS, buckets, access keys, sites | Paged tables, forms with inline errors, typed confirmations, timers for polling |
+| Operator: overview, shards, tenants, moves, usage, jobs | Cards, paged tables, step tracks, bar charts |
 
-Rules: views are pure functions of an app state struct (`fn view(&State) -> Node`); all I/O goes through the shared client crate on Termite workers; UI tests use Termite's replay and styled-frame snapshots in CI. Termite's browser transport is a later option for a web admin console.
+Rules: views are pure functions of an app state struct (`fn view(&State) -> Node`); all I/O goes through the shared client crate on Termite workers; a timer tick drives polling, which runs only for the visible screen, one request at a time, with backoff and `Retry-After`; UI tests use Termite's replay and styled-frame snapshots in CI. Termite's browser transport is a later option for a web admin console. Details: [tui.md](tui.md).
 
 ### Web frontend (SvelteKit, MVVM)
 
@@ -602,7 +609,7 @@ Every mitigation is a commitment tied to a phase.
 
 | Risk | Committed mitigation | Phase |
 | --- | --- | --- |
-| Termite: young project, not on crates.io | Git dependency pinned to a tag and commit; license (`MIT OR Apache-2.0`) recorded and re-checked on upgrades; views as pure functions of state; kept out of the server crates and `rustdrive-client` (`termite-free` CI job). The CLI uses it only for styled output and falls back to its plain text, the tested contract, whenever styling is off or a frame cannot be laid out (was: "CLI independent of Termite", until visual-refresh) | 4 |
+| Termite: young project, not on crates.io | Git dependency pinned to a tag and commit; license (`MIT OR Apache-2.0`) recorded and re-checked on upgrades; views as pure functions of state; kept out of the server crates and `rustdrive-client` (`termite-free` CI job). The CLI uses it only for styled output and falls back to its plain text, the tested contract, whenever styling is off or a frame cannot be laid out (was: "CLI independent of Termite", until visual-refresh). Every build now carries the TUI (the `tui` feature is gone, tui-console K20); it reads no server configuration and opens only on a terminal, so a server node gains code but no attack surface | 4 |
 | RustFS maturity | Only its S3 API, behind BlobStore; conformance suite in CI against RustFS and MinIO; pinned image versions | 0–1 |
 | Pyloros still under development | Only documented OAuth and ReBAC endpoints (`openapi/rebac.yaml`); contract tests against a pinned Pyloros image in CI | 2 |
 | ReBAC call volume and latency on listings | `check/bulk` per page, short-TTL decision cache, local `share_index`, co-located with Pyloros; perf budget test in CI | 2 |
