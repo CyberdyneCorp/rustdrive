@@ -7,6 +7,9 @@
 	import ErrorPanel from '../ErrorPanel.svelte';
 	import FileLabels from '../labels/FileLabels.svelte';
 	import { formatDate, formatSize } from '../drive/driveFormat';
+	import FileTypeIcon from '../ui/FileTypeIcon.svelte';
+	import Icon from '../ui/Icon.svelte';
+	import Spinner from '../ui/Spinner.svelte';
 	import MarkdownView from './MarkdownView.svelte';
 	import PdfView from './PdfView.svelte';
 
@@ -33,17 +36,13 @@
 		tooLarge: 'This file is too large to preview.',
 		unreadable: 'This file could not be read for a preview.'
 	};
-	import { fileIcon, fileType } from '../ui/fileType';
-	import Icon from '../ui/Icon.svelte';
-	import Spinner from '../ui/Spinner.svelte';
 </script>
 
 <section class="preview" aria-label="File preview">
 	<header>
 		<a class="back button button-ghost" href={backHref}><Icon name="chevron-right" size={16} class="back-icon" />Back</a>
 		{#if vm.file}
-			{@const type = fileType(vm.file)}
-			<span class={['type', type]}><Icon name={fileIcon(type)} size={28} /></span>
+			<span class="type"><FileTypeIcon file={vm.file} size={28} /></span>
 			<div class="title">
 				<h1 class="file-name">{vm.file.name}</h1>
 				<span class="details">{formatSize(vm.file.size)} · {formatDate(vm.file.modifiedAt)}</span>
@@ -108,30 +107,8 @@
 		width: 3rem;
 		height: 3rem;
 		border-radius: var(--radius-md);
-		color: var(--color-file-other);
 		background: var(--color-surface);
 		border: 1px solid var(--color-border);
-	}
-	.type.document {
-		color: var(--color-file-document);
-	}
-	.type.pdf {
-		color: var(--color-file-pdf);
-	}
-	.type.image {
-		color: var(--color-file-image);
-	}
-	.type.audio {
-		color: var(--color-file-audio);
-	}
-	.type.video {
-		color: var(--color-file-video);
-	}
-	.type.code {
-		color: var(--color-file-code);
-	}
-	.type.archive {
-		color: var(--color-file-archive);
 	}
 	.title {
 		flex: 1;

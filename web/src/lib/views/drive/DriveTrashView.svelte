@@ -6,8 +6,7 @@
 	import DriveNotFound from './DriveNotFound.svelte';
 	import DriveOperationFailures from './DriveOperationFailures.svelte';
 	import EmptyState from '../ui/EmptyState.svelte';
-	import { fileIcon, fileType } from '../ui/fileType';
-	import Icon from '../ui/Icon.svelte';
+	import FileTypeIcon from '../ui/FileTypeIcon.svelte';
 
 	interface Props {
 		vm: DriveTrashVM;
@@ -66,7 +65,7 @@
 					<li>
 						<label>
 							<input type="checkbox" checked={vm.selection.has(file.id)} onchange={() => vm.selection.toggle(file.id)} />
-							<span class={['type', fileType(file)]}><Icon name={fileIcon(fileType(file))} size={20} /></span>
+							<FileTypeIcon {file} />
 							<span class="name">{file.name}</span>
 						</label>
 						{#if file.trashedAt}<span class="when">trashed {formatDate(file.trashedAt)}</span>{/if}
@@ -122,13 +121,6 @@
 		gap: var(--space-3);
 		min-width: 0;
 		cursor: pointer;
-	}
-	.type {
-		display: inline-flex;
-		color: var(--color-file-other);
-	}
-	.type.folder {
-		color: var(--color-file-folder);
 	}
 	.name {
 		font-weight: 550;

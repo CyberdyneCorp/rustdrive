@@ -5,7 +5,7 @@
 	import type { DriveSelection } from '$lib/viewmodels/drive/DriveSelection.svelte';
 	import LabelChips from '../labels/LabelChips.svelte';
 	import EmptyState from '../ui/EmptyState.svelte';
-	import { fileIcon, fileType } from '../ui/fileType';
+	import FileTypeIcon from '../ui/FileTypeIcon.svelte';
 	import Icon from '../ui/Icon.svelte';
 	import IconButton from '../ui/IconButton.svelte';
 	import type { IconName } from '../ui/icons';
@@ -76,11 +76,6 @@
 
 	const allSelected = $derived(items.length > 0 && items.every((item) => selection.has(item.id)));
 </script>
-
-{#snippet typeIcon(file: DriveFile, size: number)}
-	{@const type = fileType(file)}
-	<span class={['type-icon', `type-${type}`]}><Icon name={fileIcon(type)} {size} /></span>
-{/snippet}
 
 {#snippet name(file: DriveFile)}
 	{#if renamingId === file.id}
@@ -163,7 +158,7 @@
 					<tr class:selected={selection.has(file.id)}>
 						<td class="col-select">{@render select(file)}</td>
 						<td class="col-name">
-							<span class="name-cell">{@render typeIcon(file, 20)}{@render name(file)}</span>
+							<span class="name-cell"><FileTypeIcon {file} />{@render name(file)}</span>
 						</td>
 						<td class="col-modified">{formatDate(file.modifiedAt)}</td>
 						<td class="col-size">{file.kind === 'file' ? formatSize(file.size) : '—'}</td>
@@ -179,7 +174,7 @@
 			<li class:selected={selection.has(file.id)}>
 				<div class="tile-top">
 					{@render select(file)}
-					{@render typeIcon(file, 32)}
+					<FileTypeIcon {file} size={32} />
 				</div>
 				{@render name(file)}
 				<span class="meta">{file.kind === 'file' ? formatSize(file.size) : 'Folder'}</span>
@@ -274,43 +269,6 @@
 	}
 	a.item-name:hover {
 		color: var(--color-accent);
-	}
-	.type-icon {
-		display: inline-grid;
-		place-items: center;
-		flex: none;
-		color: var(--type-color);
-	}
-	.type-folder {
-		--type-color: var(--color-file-folder);
-	}
-	.type-document {
-		--type-color: var(--color-file-document);
-	}
-	.type-pdf {
-		--type-color: var(--color-file-pdf);
-	}
-	.type-image {
-		--type-color: var(--color-file-image);
-	}
-	.type-audio {
-		--type-color: var(--color-file-audio);
-	}
-	.type-video {
-		--type-color: var(--color-file-video);
-	}
-	.type-archive {
-		--type-color: var(--color-file-archive);
-	}
-	.type-code {
-		--type-color: var(--color-file-code);
-	}
-	.type-other,
-	.type-shortcut {
-		--type-color: var(--color-file-other);
-	}
-	.type-folder :global(.icon) {
-		fill: color-mix(in srgb, var(--type-color) 22%, transparent);
 	}
 	.actions {
 		display: flex;

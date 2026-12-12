@@ -7,8 +7,7 @@
 	/** A share link's page: the password prompt, the linked file, or the linked folder's contents. */
 	let { vm }: { vm: PublicLinkVM } = $props();
 	import EmptyState from '../ui/EmptyState.svelte';
-	import { fileIcon, fileType } from '../ui/fileType';
-	import Icon from '../ui/Icon.svelte';
+	import FileTypeIcon from '../ui/FileTypeIcon.svelte';
 </script>
 
 {#snippet download(node: PublicNode)}
@@ -54,10 +53,10 @@
 					{#each vm.children as child (child.id)}
 						<li>
 							{#if child.kind === 'folder'}
-								<span class="type folder"><Icon name="folder" size={20} /></span>
+								<FileTypeIcon file={child} />
 								<button type="button" class="link name" onclick={() => void vm.openFolder(child)}>{child.name}</button>
 							{:else}
-								<span class={['type', fileType(child)]}><Icon name={fileIcon(fileType(child))} size={20} /></span>
+								<FileTypeIcon file={child} />
 								<span class="name">{child.name}</span>
 								<span class="note">{formatSize(child.size)}</span>
 								{@render download(child)}
@@ -142,22 +141,6 @@
 	}
 	.children li:last-child {
 		border-bottom: none;
-	}
-	.type {
-		display: inline-flex;
-		color: var(--color-file-other);
-	}
-	.type.folder {
-		color: var(--color-file-folder);
-	}
-	.type.document {
-		color: var(--color-file-document);
-	}
-	.type.pdf {
-		color: var(--color-file-pdf);
-	}
-	.type.image {
-		color: var(--color-file-image);
 	}
 	.name {
 		flex: 1;

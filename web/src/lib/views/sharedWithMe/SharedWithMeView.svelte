@@ -7,8 +7,7 @@
 	import { ROLE_LABELS, SUBJECT_TYPE_LABELS } from '../share/shareText';
 	import Badge from '../ui/Badge.svelte';
 	import EmptyState from '../ui/EmptyState.svelte';
-	import { fileIcon, fileType } from '../ui/fileType';
-	import Icon from '../ui/Icon.svelte';
+	import FileTypeIcon from '../ui/FileTypeIcon.svelte';
 	import IconButton from '../ui/IconButton.svelte';
 	let { vm }: { vm: SharedWithMeVM } = $props();
 
@@ -46,7 +45,7 @@
 				<tr data-testid="shared-item">
 					<td>
 						<span class="name">
-							<span class={['type', fileType(item.file)]}><Icon name={fileIcon(fileType(item.file))} size={20} /></span>
+							<FileTypeIcon file={item.file} />
 							{#if item.file.kind === 'folder'}
 								<a href={resolve('/drives/[driveId]/folders/[folderId]', { driveId: item.file.driveId, folderId: item.file.id })}
 									>{item.file.name}</a
@@ -87,22 +86,6 @@
 	.name a {
 		color: var(--color-text);
 	}
-	.type {
-		display: inline-flex;
-		color: var(--color-file-other);
-	}
-	.type.folder {
-		color: var(--color-file-folder);
-	}
-	.type.document {
-		color: var(--color-file-document);
-	}
-	.type.pdf {
-		color: var(--color-file-pdf);
-	}
-	.type.image {
-		color: var(--color-file-image);
-	}
 	.end {
 		text-align: right;
 	}
@@ -111,7 +94,6 @@
 		justify-content: center;
 		margin-top: var(--space-4);
 	}
-	.empty,
 	.hint {
 		color: var(--color-text-muted);
 	}
