@@ -250,10 +250,6 @@ A secret written into the TOML file stops the process with an error. Secrets are
 | `move.online.fence_lock_timeout_ms` | `500` | | How long one of the 3 attempts to take the fence lock waits for the tenant's running transactions; a timeout retries without fencing. From `10` to `10000`, and 3 attempts must fit `move.online.max_fence_seconds` |
 | `move.online.max_fence_seconds` | `5` | | The longest an online move keeps the tenant's writes fenced: a move that would cross it unfences the tenant and catches up again. From `1` to `300` |
 | `move.online.max_fence_attempts` | `3` | | Fences an online move may try before it aborts. From `1` to `20` |
-| `operator.enabled` | `false` | | Serves the read-only operator API `/v1/operator/*` on the api role ([operator API](ops/operator-api.md)). Off, its routes answer 404 and nobody holds `drive.operator.read` |
-| `operator.org_id` | | `operator.enabled` | The operator organization: the one organization in which `drive.operator.read` counts. A tenant admin who grants it in another organization gets 403 |
-| `operator.cache_seconds` | `5` | | How long each api node reuses an operator answer for the same query; concurrent identical queries share one computation. `0` turns the cache off; at most `60` |
-| `operator.rate_per_minute` | `120` | | Operator requests per subject per minute, counted in the catalog database for every api node (429 past it). From `1` to `10000` |
 | `move.online.verify_chunk_rows` | `10000` | | Rows per chunk of the verification pass before the fence. From `100` to `1000000` |
 | `move.online.max_sync_hours` | `24` | | How long an online move may copy and catch up before it aborts. From `1` to `720` |
 | `move.online.max_retained_wal_fraction` | `0.5` | | The share of the source's `max_slot_wal_keep_size` an online move's replication slots may retain before the move aborts, so a stalled destination never fills the source's disk. Greater than `0`, at most `1` |
@@ -261,6 +257,10 @@ A secret written into the TOML file stops the process with an error. Secrets are
 | `move.online.max_per_source_shard` | `1` | | Online moves running out of one shard at a time (each decodes the shard's whole WAL); others wait. From `1` to `16` |
 | `move.online.max_per_destination_shard` | `1` | | Online moves running into one shard at a time. From `1` to `16` |
 | `move.online.allow_insecure_transport` | `false` | | Accepts a `replication_url` without `sslmode=verify-full`, with a warning at startup. For kind and CI only; never in production |
+| `operator.enabled` | `false` | | Serves the read-only operator API `/v1/operator/*` on the api role ([operator API](ops/operator-api.md)). Off, its routes answer 404 and nobody holds `drive.operator.read` |
+| `operator.org_id` | | `operator.enabled` | The operator organization: the one organization in which `drive.operator.read` counts. A tenant admin who grants it in another organization gets 403 |
+| `operator.cache_seconds` | `5` | | How long each api node reuses an operator answer for the same query; concurrent identical queries share one computation. `0` turns the cache off; at most `60` |
+| `operator.rate_per_minute` | `120` | | Operator requests per subject per minute, counted in the catalog database for every api node (429 past it). From `1` to `10000` |
 
 ## Health and readiness
 

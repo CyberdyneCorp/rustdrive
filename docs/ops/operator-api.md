@@ -56,8 +56,10 @@ A caller needs all of the following, checked in this order:
 The permission counts only in the operator organization. A tenant admin who grants it to
 themselves in their own organization gets 403. No product role implies it: the `admin` role of
 [authz.md](../authz.md) does not reach the operator API. When the server cannot tell whether a
-caller holds the permission (the token carries no role claims, or the catalog is unreachable),
-it answers **503** with `Retry-After` and never allows or denies. Setting up the permission in
+caller holds the permission (the token carries no role claims, or the identity provider is
+unreachable), authorization is undecided: it answers **503** with `Retry-After` and never allows
+or denies. When an authorized caller's answer cannot be computed (the catalog is unreachable),
+it also answers **503** with `Retry-After`. Setting up the permission in
 Pyloros is described in [pyloros.md](../pyloros.md#the-operator-permission).
 
 ## What is never returned
