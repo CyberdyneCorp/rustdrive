@@ -150,23 +150,36 @@ mod tests {
         assert_eq!(visible(&text), "[1;94]docs/[/]\na.txt");
     }
 
-    /// Visual-refresh V4: styling may add at most 50 ms to `ls`. Styling a 200-entry folder
-    /// both ways (`ls` and `ls -l`) took 70 ms in a debug build and under 10 ms in a release
-    /// build (2026-12-12, Apple M-series). The 50 ms bound is checked in release builds
-    /// (`cargo test --release`); unoptimized Termite layout gets five times that.
-    #[test]
-    fn styling_a_listing_takes_less_than_50_ms() {
-        let budget = if cfg!(debug_assertions) { 250 } else { 50 };
+    /// How long styling a 200-entry folder both ways (`ls` and `ls -l`) takes.
+    fn time_styling_a_200_entry_listing() -> std::time::Duration {
         let nodes: Vec<NodeView> = (0..200)
             .map(|n| node(&format!("file-{n}.txt"), FileKind::File, n * 1000))
             .collect();
         let started = std::time::Instant::now();
         assert!(styled(&nodes, true).is_some());
         assert!(styled(&nodes, false).is_some());
-        let elapsed = started.elapsed();
+        started.elapsed()
+    }
+
+    /// A smoke check for every build: unoptimized Termite layout is several times slower than
+    /// a release build, and shared CI runners are slower still, so the bound is generous.
+    #[test]
+    fn styling_a_200_entry_listing_finishes_within_a_second() {
+        let elapsed = time_styling_a_200_entry_listing();
+        assert!(elapsed < std::time::Duration::from_secs(1), "{elapsed:?}");
+    }
+
+    /// Visual-refresh V4: styling may add at most 50 ms to `ls`. Termite does no work before a
+    /// printer runs, so the added time is this rendering. Release builds only, in the
+    /// `styling-budget` job of cli.yml (`cargo test --release -- --ignored`). Measured
+    /// 2026-12-12 on an Apple M-series laptop: about 10 ms in release, 70 ms in debug.
+    #[test]
+    #[ignore = "a release-build timing; cli.yml job styling-budget runs it"]
+    fn styling_a_200_entry_listing_takes_under_50_ms() {
+        let elapsed = time_styling_a_200_entry_listing();
         assert!(
-            elapsed < std::time::Duration::from_millis(budget),
-            "{elapsed:?}"
+            elapsed < std::time::Duration::from_millis(50),
+            "{elapsed:?} (the budget is for release builds: run with --release)"
         );
     }
 
