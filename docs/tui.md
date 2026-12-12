@@ -112,10 +112,10 @@ Every action, its keys and where it applies, in the order of `src/keys.rs`. This
 | `/` | Search | everywhere |  |
 | `:` | Command palette | everywhere |  |
 | `(palette)` | Verify the audit log | everywhere | `drive.admin.audit` |
-| `j, Down` | Move down | Browser, Transfers, Activity, Search, Commands, Home |  |
-| `k, Up` | Move up | Browser, Transfers, Activity, Search, Commands, Home |  |
-| `g g, Home` | Go to the first row | Browser, Transfers, Activity, Search, Commands, Home |  |
-| `G, End` | Go to the last row | Browser, Transfers, Activity, Search, Commands, Home |  |
+| `j, Down` | Move down | Browser, Transfers, Activity, Search, Commands, Home, Tenants, Moves, Jobs |  |
+| `k, Up` | Move up | Browser, Transfers, Activity, Search, Commands, Home, Tenants, Moves, Jobs |  |
+| `g g, Home` | Go to the first row | Browser, Transfers, Activity, Search, Commands, Home, Tenants, Moves, Jobs |  |
+| `G, End` | Go to the last row | Browser, Transfers, Activity, Search, Commands, Home, Tenants, Moves, Jobs |  |
 | `l, Enter, Right` | Open the selected row | Browser, Home |  |
 | `h, Left, Backspace` | Go to the parent folder | Browser |  |
 | `Tab` | Switch pane | Browser |  |
@@ -130,6 +130,12 @@ Every action, its keys and where it applies, in the order of `src/keys.rs`. This
 | `Tab` | Next field | Sign in, Search, Commands, Share |  |
 | `Shift+Tab` | Previous field | Sign in, Search, Commands, Share |  |
 | `Backspace` | Delete a character | Sign in, Search, Commands, Share |  |
+| `Enter, l` | Open the tenant's detail | Tenants | `install drive.operator.read and scope rustdrive:admin` |
+| `f` | Filter tenants by shard | Tenants | `install drive.operator.read and scope rustdrive:admin` |
+| `t` | Filter tenants by state | Tenants | `install drive.operator.read and scope rustdrive:admin` |
+| `s` | Sort tenants by size | Tenants | `install drive.operator.read and scope rustdrive:admin` |
+| `Enter, l` | Open the move's detail | Moves | `install drive.operator.read and scope rustdrive:admin` |
+| `f` | Show all, unfinished or finished moves | Moves | `install drive.operator.read and scope rustdrive:admin` |
 <!-- bindings:end -->
 
 ## Search, palette, activity and audit verify
@@ -151,6 +157,23 @@ The feed starts the first time the page is shown and runs until the session ends
 ### Audit verify (admins)
 
 Offered in the palette only with `drive.admin.audit`. It runs `POST /v1/admin/audit/verify` over the whole chain and shows the verdict: on failure, the first sequence number whose hash or checkpoint signature fails and the server's reason; then the entries and checkpoints checked. A refusal by the server (the permission was withdrawn since sign-in) is shown in the modal.
+
+## Operator (`5`)
+
+The Operator section is for the install's operators: it is offered only when `GET /v1/me` lists the install permission `drive.operator.read` and the token carries the `rustdrive:admin` scope. A tenant admin pressing `5` is told what is missing and no operator request is sent. Its sub-tabs read the operator API (`/v1/operator/*`) and never show tenant content: only identifiers, placement, sizes and counts.
+
+| Sub-tab | Shows | Refresh |
+|---|---|---|
+| Overview | Tiles for shards (readiness dots), tenants by state, unfinished moves by step, the job backlog, audit failures and stored bytes against quota, plus this node's own figures | 5 s |
+| Shards | One card per shard: readiness from this node's probe, state, whether it accepts new tenants, weight and tenant count | 5 s |
+| Tenants | The tenant table, paged from the server (`f` shard, `t` state, `s` order by size); `Enter` opens a tenant's detail | 60 s, first page only |
+| Moves | Each move with its step track, the current step highlighted, aborts and errors; `f` shows all, unfinished or finished moves; `Enter` opens every step and the verification | 5 s |
+| Usage | Bytes per shard as a bar chart and the largest tenants with their quota use | 60 s |
+| Jobs | The job backlog per shard and kind: queued, running, dead and the oldest due | 15 s |
+
+A screen polls only while it is shown, one request at a time; `Ctrl+r` refreshes it now. A shard that did not answer is named on every screen that leaves it out: its sizes show as unavailable (never as zero) and totals say `excl. <shard>`. A failed refresh keeps the last answer on screen marked `STALE`, with the error; a `429` or `503` waits for `Retry-After` or backs off. A `403` stops polling and re-reads the caller's grants; a `404` from an operator list means the server's operator API is off, and the section hides with a notice.
+
+`rustdrive tui --demo` serves a demo install of three shards (one unready and not answering reports), forty tenants and an online, an aborted and a finished move. The REST client for the operator API is pending: against a real server every operator call is a `503` until it is wired.
 
 ## Testing
 
