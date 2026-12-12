@@ -90,6 +90,12 @@ CALLBACK_PATH = "/auth/callback"
 SIGNED_OUT_PATH = "/signed-out"
 
 SERVICE_SECRET_KEY = "RUSTDRIVE_PYLOROS_SERVICE_CLIENT_SECRET"
+# Whether rustdrive-cli may ask for rustdrive:admin ("on", the default, or "off"). Pyloros grants a
+# client any allowed scope a user asks for, whatever the user's roles (docs/pyloros.md), so "off"
+# is the only way to keep the scope from the CLI's and the console TUI's users. Kept in the env
+# file, so later runs keep the choice.
+CLI_ADMIN_SCOPE_KEY = "RUSTDRIVE_PYLOROS_CLI_ADMIN_SCOPE"
+CLI_ADMIN_SCOPE_CHOICES = ("on", "off")
 DEVICE_GRANT = "urn:ietf:params:oauth:grant-type:device_code"
 
 
@@ -119,8 +125,11 @@ def post_logout_uris(redirect_uris: list[str]) -> list[str]:
     return sorted(origin + SIGNED_OUT_PATH for origin in origins)
 
 
-def desired_clients(redirect_uris: list[str]) -> dict[str, dict]:
+def desired_clients(redirect_uris: list[str], cli_admin_scope: bool = True) -> dict[str, dict]:
+    """Without `cli_admin_scope`, rustdrive-cli cannot ask for rustdrive:admin. rustdrive-web
+    keeps it either way: its admin screens are how tenant admins administer their tenant."""
     user_scopes = sorted(OIDC_SCOPES + list(PRODUCT_SCOPES))
+    cli_scopes = user_scopes if cli_admin_scope else [s for s in user_scopes if s != "rustdrive:admin"]
     return {
         "web": {
             "name": "rustdrive-web",
@@ -137,7 +146,7 @@ def desired_clients(redirect_uris: list[str]) -> dict[str, dict]:
             "client_type": "public",
             "trusted": False,
             "grant_types": sorted([DEVICE_GRANT, "refresh_token"]),
-            "allowed_scopes": user_scopes,
+            "allowed_scopes": cli_scopes,
             "redirect_uris": None,
             "post_logout_redirect_uris": None,
             "access_token_audience": API_AUDIENCE,
@@ -250,7 +259,12 @@ def ensure_client(cli: Cyberauth, report: Report, want: dict, current: dict | No
 
 
 def ensure_clients(
-    cli: Cyberauth, report: Report, redirect_uris: list[str], known_secret: str | None, rotate: bool
+    cli: Cyberauth,
+    report: Report,
+    redirect_uris: list[str],
+    known_secret: str | None,
+    rotate: bool,
+    cli_admin_scope: bool = True,
 ) -> tuple[dict[str, str], str]:
     """Returns ({kind: client_id}, service client secret). Never rotates unless asked."""
     existing: dict[str, dict] = {}
@@ -259,7 +273,7 @@ def ensure_clients(
             existing.setdefault(client["name"], client)
     ids: dict[str, str] = {}
     secret = known_secret
-    for kind, want in desired_clients(redirect_uris).items():
+    for kind, want in desired_clients(redirect_uris, cli_admin_scope).items():
         ids[kind], new_secret = ensure_client(cli, report, want, existing.get(want["name"]))
         if kind == "service" and new_secret:
             secret = new_secret  # public clients get a secret too; with PKCE it stays unused
@@ -390,6 +404,11 @@ def parse_args(argv: list[str]) -> argparse.Namespace:
         ),
     )
     parser.add_argument("--rotate-service-secret", action="store_true", help="issue a new service client secret")
+    parser.add_argument(
+        "--cli-admin-scope",
+        choices=CLI_ADMIN_SCOPE_CHOICES,
+        help=f"whether rustdrive-cli may ask for rustdrive:admin (default: {CLI_ADMIN_SCOPE_KEY} in the env file, then on)",
+    )
     parser.add_argument("--model-file", type=Path, default=rebac.MODEL_FILE, help="the ReBAC model to install or check")
     parser.add_argument(
         "--check",
@@ -397,6 +416,14 @@ def parse_args(argv: list[str]) -> argparse.Namespace:
         help="change nothing; exit 1 when the installed ReBAC model differs from --model-file",
     )
     return parser.parse_args(argv)
+
+
+def cli_admin_scope_choice(flag: str | None, stored: dict[str, str]) -> str:
+    """--cli-admin-scope, else the env file's earlier choice, else "on"."""
+    choice = flag or stored.get(CLI_ADMIN_SCOPE_KEY) or "on"
+    if choice not in CLI_ADMIN_SCOPE_CHOICES:
+        raise SetupError(f"{CLI_ADMIN_SCOPE_KEY} must be on or off, not {choice!r}")
+    return choice
 
 
 def run(args: argparse.Namespace) -> int:
@@ -411,6 +438,7 @@ def run(args: argparse.Namespace) -> int:
     redirect_uris = args.web_redirect_uri or [origin + CALLBACK_PATH for origin in DEFAULT_WEB_ORIGINS]
     if not args.public_url.startswith("https://"):
         raise SetupError("--public-url must be https (Pyloros only accepts https protected resources)")
+    cli_admin_scope = cli_admin_scope_choice(args.cli_admin_scope, stored)
 
     print(f"Pyloros setup against {url}")
     report = Report()
@@ -420,7 +448,8 @@ def run(args: argparse.Namespace) -> int:
         ensure_scopes(cli, report)
         ensure_resources(cli, report, args.public_url.rstrip("/"))
         ids, secret = ensure_clients(
-            cli, report, redirect_uris, stored.get(SERVICE_SECRET_KEY), args.rotate_service_secret
+            cli, report, redirect_uris, stored.get(SERVICE_SECRET_KEY), args.rotate_service_secret,
+            cli_admin_scope == "on",
         )
         # Persist the ids and the one-time secret before anything else can fail.
         outputs = {
@@ -432,6 +461,7 @@ def run(args: argparse.Namespace) -> int:
             "RUSTDRIVE_PYLOROS_CLI_CLIENT_ID": ids["cli"],
             "RUSTDRIVE_PYLOROS_SERVICE_CLIENT_ID": ids["service"],
             SERVICE_SECRET_KEY: secret,
+            CLI_ADMIN_SCOPE_KEY: cli_admin_scope,
         }
         if update_env(args.env_file, outputs):
             report.changed(f"env file {args.env_file} written")

@@ -1714,55 +1714,120 @@ async fn caller_scoped_operations_and_upload_sessions() {
 
 // ---------------------------------------------------------------------------------------------
 // The operator API (tui-console K11): one permission, `drive.operator.read`, held in the
-// operator organization, plus the `rustdrive:admin` scope. No tenant role reaches it.
+// operator organization, plus the `rustdrive:admin` scope. No tenant role reaches it. The table
+// runs through the real `Authenticator`: over identities shaped like Pyloros' tokens in
+// `cargo test`, and over real tokens verified by `PylorosAuth` when
+// `tests/pyloros/authz_matrix.py` provides them.
 
-/// Who calls an operator endpoint.
+/// Who calls an operator endpoint, as `tests/pyloros/authz_matrix.py` creates them in Pyloros:
+/// `acme` stands for any customer organization, `ops` for `operator.org_id`. Every token but
+/// [`Self::OperatorWithoutAdminScope`]'s carries `rustdrive:admin`.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 enum OperatorRole {
     Guest,
     Member,
-    /// A tenant admin with every product permission and scope.
+    /// A tenant admin: every product permission.
     TenantAdmin,
-    /// Holds the install permission, but the token lacks `rustdrive:admin`.
+    /// A tenant admin holding the `operator` role, and so `drive.operator.read`, in their own
+    /// organization.
+    SelfGrantedAdmin,
+    /// An admin of the operator organization without the `operator` role.
+    OpsAdmin,
+    /// The operator, whose token lacks `rustdrive:admin`.
     OperatorWithoutAdminScope,
+    /// A member of `acme` (their primary organization) holding the `operator` role in `ops`.
     Operator,
 }
 
 impl OperatorRole {
-    const ALL: [Self; 5] = [
+    const ALL: [Self; 7] = [
         Self::Guest,
         Self::Member,
         Self::TenantAdmin,
+        Self::SelfGrantedAdmin,
+        Self::OpsAdmin,
         Self::OperatorWithoutAdminScope,
         Self::Operator,
     ];
 
-    fn ctx(self, world: &FakeWorld) -> RequestContext {
-        let operator_read = || BTreeSet::from([rustdrive_domain::InstallPermission::OperatorRead]);
+    /// The caller's name in `RUSTDRIVE_TEST_OPERATOR_TOKENS`, and its fake token.
+    fn token(self) -> &'static str {
         match self {
-            Self::Guest => TokenRole::Guest.ctx(world),
-            Self::Member => TokenRole::Member.ctx(world),
-            Self::TenantAdmin => world.admin_ctx("root"),
-            Self::OperatorWithoutAdminScope => {
-                let mut ctx = world.ctx("op");
-                ctx.install_permissions = operator_read();
-                ctx
-            }
-            Self::Operator => {
-                let mut ctx = world.admin_ctx("op");
-                ctx.install_permissions = operator_read();
-                ctx
-            }
+            Self::Guest => "guest",
+            Self::Member => "member",
+            Self::TenantAdmin => "tenant-admin",
+            Self::SelfGrantedAdmin => "self-granted-admin",
+            Self::OpsAdmin => "ops-admin",
+            Self::OperatorWithoutAdminScope => "operator-without-admin-scope",
+            Self::Operator => "operator",
         }
     }
 
-    /// The answer's status and problem code.
-    fn expected(self) -> (u16, Option<&'static str>) {
-        match self {
-            Self::Operator => (200, None),
-            Self::TenantAdmin => (403, Some("forbidden")),
-            _ => (403, Some("insufficient_scope")),
+    /// What `ClaimMapper` makes of the caller's Pyloros token.
+    fn identity(self) -> rustdrive_application::ports::auth::Identity {
+        use rustdrive_domain::{InstallPermission, OrgId, Scope};
+        let operator_read = || BTreeSet::from([InstallPermission::OperatorRead]);
+        let (primary, held) = match self {
+            Self::Guest => ("acme", vec![("acme", grants(Role::Guest))]),
+            Self::Member => ("acme", vec![("acme", grants(Role::Member))]),
+            Self::TenantAdmin => ("acme", vec![("acme", grants(Role::Admin))]),
+            Self::SelfGrantedAdmin => {
+                let mut admin = grants(Role::Admin);
+                admin.install = operator_read();
+                ("acme", vec![("acme", admin)])
+            }
+            Self::OpsAdmin => ("ops", vec![("ops", grants(Role::Admin))]),
+            Self::OperatorWithoutAdminScope | Self::Operator => {
+                let operator = rustdrive_application::ports::auth::Grants {
+                    install: operator_read(),
+                    ..Default::default()
+                };
+                (
+                    "acme",
+                    vec![("acme", grants(Role::Member)), ("ops", operator)],
+                )
+            }
+        };
+        let mut scopes: BTreeSet<Scope> = Scope::ALL.into_iter().collect();
+        if self == Self::OperatorWithoutAdminScope {
+            scopes.remove(&Scope::Admin);
         }
+        let org_grants: std::collections::BTreeMap<OrgId, _> = held
+            .into_iter()
+            .map(|(org, g)| (OrgId::new(org), g))
+            .collect();
+        rustdrive_application::ports::auth::Identity {
+            subject: SubjectId::new(self.token()),
+            primary_org: Some(OrgId::new(primary)),
+            orgs: org_grants.keys().cloned().collect(),
+            org_grants,
+            global_grants: None,
+            scopes,
+            role_claims_present: true,
+        }
+    }
+
+    /// The answer's status and problem code with the operator API on.
+    fn expected(self) -> (u16, &'static str) {
+        match self {
+            Self::Operator => (200, ""),
+            Self::OperatorWithoutAdminScope => (403, "insufficient_scope"),
+            _ => (403, "forbidden"),
+        }
+    }
+}
+
+/// A role's grants as Pyloros' role table gives them: the role, and its catalog permissions.
+fn grants(role: Role) -> rustdrive_application::ports::auth::Grants {
+    let permissions = match role {
+        Role::Admin => Permission::ALL.into_iter().collect(),
+        Role::Member => BTreeSet::from([Permission::CreateSharedDrive]),
+        _ => BTreeSet::new(),
+    };
+    rustdrive_application::ports::auth::Grants {
+        roles: BTreeSet::from([role]),
+        permissions,
+        ..Default::default()
     }
 }
 
@@ -1816,46 +1881,159 @@ fn operator_services() -> Arc<rustdrive_application::operator::OperatorServices>
     })
 }
 
-/// Only an operator (`drive.operator.read` and `rustdrive:admin`) reads the operator API; a
-/// token without the admin scope is `insufficient_scope`, a tenant admin `forbidden`. An
-/// unknown move answers 404 to the operator alone: nobody else learns whether it exists.
-#[tokio::test]
-async fn operator_operations_answer_to_operators_only() {
-    let mut failures = Vec::new();
-    for (op, path) in operator_rows() {
+/// Resolves every organization to the world's tenant, so a denial is audited there.
+#[derive(Debug)]
+struct OneTenant(rustdrive_domain::TenantId);
+
+#[async_trait]
+impl rustdrive_application::auth::TenantResolver for OneTenant {
+    async fn resolve(
+        &self,
+        _: &rustdrive_application::auth::Caller,
+    ) -> Result<rustdrive_domain::TenantId, rustdrive_application::AppError> {
+        Ok(self.0)
+    }
+}
+
+/// The token verifier, the operator organization, and each caller's token.
+struct OperatorCallers {
+    tokens: Arc<dyn rustdrive_application::ports::auth::AuthPort>,
+    org: rustdrive_domain::OrgId,
+    bearer: std::collections::BTreeMap<String, String>,
+}
+
+impl OperatorCallers {
+    /// Identities shaped like Pyloros' tokens, the operator organization `ops`.
+    fn fake() -> Self {
+        let port = rustdrive_application::fakes::FakeAuthPort::default();
         for role in OperatorRole::ALL {
-            let world = FakeWorld::new();
-            let auth = FakeAuthenticator::default();
-            auth.insert(TOKEN, role.ctx(&world));
-            let state = AppState {
-                auth: Arc::new(auth),
-                router: Arc::new(TenantRouter::single(world.services.clone())),
-            };
-            let health = ApiState {
-                probes: Vec::new(),
-                draining: Arc::new(AtomicBool::new(false)),
-                probe_timeout: Duration::from_secs(1),
-            };
-            let app = rustdrive_http::router_with_operator(
-                health,
-                state,
-                rustdrive_http::PageTokens::ephemeral(),
-                Some(operator_services()),
-            );
-            let reply = send(&app, TOKEN, &Call::get(path)).await;
-            let (mut want, code) = role.expected();
-            if role == OperatorRole::Operator && op == "getOperatorMove" {
-                want = 404;
-            }
-            let code_ok = code.is_none_or(|c| reply.body["code"] == c);
-            if reply.status.as_u16() != want || !code_ok {
-                failures.push(format!("{op} as {role:?}: {} {}", reply.status, reply.body));
-            }
+            port.insert(role.token(), role.identity());
+        }
+        Self {
+            tokens: Arc::new(port),
+            org: rustdrive_domain::OrgId::new("ops"),
+            bearer: OperatorRole::ALL
+                .iter()
+                .map(|r| (r.token().to_owned(), r.token().to_owned()))
+                .collect(),
         }
     }
+
+    /// Real tokens from `tests/pyloros/authz_matrix.py`, verified against its Pyloros with the
+    /// service client as the roles client; `None` (with a notice) when they are not provided.
+    fn pyloros() -> Option<Self> {
+        let required = env("RUSTDRIVE_REQUIRE_PYLOROS").is_some();
+        let (Some(issuer), Some(org), Some(tokens)) = (
+            env("RUSTDRIVE_TEST_PYLOROS_ISSUER"),
+            env("RUSTDRIVE_TEST_OPERATOR_ORG"),
+            env("RUSTDRIVE_TEST_OPERATOR_TOKENS"),
+        ) else {
+            assert!(
+                !required,
+                "RUSTDRIVE_REQUIRE_PYLOROS is set but the operator table's issuer, \
+                 organization or tokens are not"
+            );
+            eprintln!("operator table skipped on Pyloros: its tokens are not provided");
+            return None;
+        };
+        let audience = env("RUSTDRIVE_TEST_PYLOROS_AUDIENCE").expect("the token audience");
+        let roles_client = env("RUSTDRIVE_TEST_PYLOROS_CLIENT_ID").expect("the roles client");
+        let config = rustdrive_auth_pyloros::PylorosConfig::new(&issuer, &audience, &roles_client);
+        Some(Self {
+            tokens: Arc::new(rustdrive_auth_pyloros::PylorosAuth::new(config).unwrap()),
+            org: rustdrive_domain::OrgId::new(org),
+            bearer: serde_json::from_str(&tokens).expect("a JSON object of tokens"),
+        })
+    }
+
+    fn bearer(&self, role: OperatorRole) -> &str {
+        self.bearer
+            .get(role.token())
+            .unwrap_or_else(|| panic!("no token for {role:?}"))
+    }
+
+    /// The router with the operator API on (`operator.org_id` set) or off.
+    fn app(&self, enabled: bool) -> axum::Router {
+        let world = FakeWorld::new();
+        let mut auth = rustdrive_application::auth::Authenticator::new(
+            self.tokens.clone(),
+            Arc::new(OneTenant(world.tenant())),
+        );
+        if enabled {
+            auth = auth.with_operator_org(self.org.clone());
+        }
+        let state = AppState {
+            auth: Arc::new(auth),
+            router: Arc::new(TenantRouter::single(world.services.clone())),
+        };
+        let health = ApiState {
+            probes: Vec::new(),
+            draining: Arc::new(AtomicBool::new(false)),
+            probe_timeout: Duration::from_secs(1),
+        };
+        rustdrive_http::router_with_operator(
+            health,
+            state,
+            rustdrive_http::PageTokens::ephemeral(),
+            enabled.then(operator_services),
+        )
+    }
+
+    /// Every caller on every operator operation, with the API on and off. On: only an operator
+    /// (`drive.operator.read` in the operator organization and `rustdrive:admin`) gets 200; a
+    /// token without the admin scope is `insufficient_scope`, anyone else `forbidden`; an
+    /// unknown move answers 404 to the operator alone, so nobody else learns whether it exists.
+    /// Off: every caller gets 404 `not_found`, as for any unknown path.
+    async fn run(&self) -> Vec<String> {
+        let mut failures = Vec::new();
+        for enabled in [true, false] {
+            let app = self.app(enabled);
+            for (op, path) in operator_rows() {
+                for role in OperatorRole::ALL {
+                    let reply = send(&app, self.bearer(role), &Call::get(path)).await;
+                    let (want, code) = match (enabled, role.expected()) {
+                        (false, _) => (404, "not_found"),
+                        (true, (200, _)) if op == "getOperatorMove" => (404, "not_found"),
+                        (true, expected) => expected,
+                    };
+                    let code_ok = code.is_empty() || reply.body["code"] == code;
+                    if reply.status.as_u16() != want || !code_ok {
+                        failures.push(format!(
+                            "{op} as {role:?} (API {}): {} {}",
+                            if enabled { "on" } else { "off" },
+                            reply.status,
+                            reply.body
+                        ));
+                    }
+                }
+            }
+        }
+        failures
+    }
+}
+
+#[tokio::test]
+async fn operator_operations_answer_to_operators_only() {
+    let failures = OperatorCallers::fake().run().await;
     assert!(
         failures.is_empty(),
         "operator table:\n{}",
+        failures.join("\n")
+    );
+}
+
+/// The same table on real tokens: the `operator` role's `drive.operator.read` reaches
+/// `Grants.install` through Pyloros' claims and `ClaimMapper`, counts in the operator
+/// organization only, and never in a tenant admin's own organization.
+#[tokio::test]
+async fn operator_operations_answer_to_operators_only_on_pyloros() {
+    let Some(callers) = OperatorCallers::pyloros() else {
+        return;
+    };
+    let failures = callers.run().await;
+    assert!(
+        failures.is_empty(),
+        "operator table on Pyloros:\n{}",
         failures.join("\n")
     );
 }

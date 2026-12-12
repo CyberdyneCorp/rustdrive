@@ -380,5 +380,64 @@ class LoginScope(unittest.TestCase):
                 login.parse_args(argv)
 
 
+class CliAdminScope(unittest.TestCase):
+    """setup.sh --cli-admin-scope off keeps rustdrive:admin off rustdrive-cli (docs/pyloros.md,
+    "Who can get rustdrive:admin"); the web client keeps it for the tenant admin screens."""
+
+    def scopes(self, cli_admin_scope: bool) -> dict[str, list[str]]:
+        clients = setup.desired_clients(["http://127.0.0.1:5173/auth/callback"], cli_admin_scope)
+        return {kind: want["allowed_scopes"] for kind, want in clients.items()}
+
+    def test_on_by_default(self) -> None:
+        self.assertIn("rustdrive:admin", self.scopes(True)["cli"])
+        self.assertEqual(setup.desired_clients([])["cli"]["allowed_scopes"], self.scopes(True)["cli"])
+
+    def test_off_drops_only_the_admin_scope_from_the_cli(self) -> None:
+        on, off = self.scopes(True), self.scopes(False)
+        self.assertEqual(off["cli"], [s for s in on["cli"] if s != "rustdrive:admin"])
+        self.assertEqual(off["web"], on["web"])
+        self.assertIn("rustdrive:admin", off["web"])
+        self.assertEqual(off["service"], on["service"])
+
+    def test_the_flag_wins_then_the_env_file_then_on(self) -> None:
+        stored = {setup.CLI_ADMIN_SCOPE_KEY: "off"}
+        self.assertEqual(setup.cli_admin_scope_choice(None, {}), "on")
+        self.assertEqual(setup.cli_admin_scope_choice(None, stored), "off")
+        self.assertEqual(setup.cli_admin_scope_choice("on", stored), "on")
+        with self.assertRaises(SetupError):
+            setup.cli_admin_scope_choice(None, {setup.CLI_ADMIN_SCOPE_KEY: "maybe"})
+
+
+class OperatorTableCallers(unittest.TestCase):
+    """authz_matrix.py's operator callers match OperatorRole in authz_matrix.rs: only the
+    operator holds the `operator` role in the operator organization."""
+
+    def test_only_the_operator_holds_the_operator_role_in_ops(self) -> None:
+        import authz_matrix
+
+        holders = [
+            name
+            for name, memberships in authz_matrix.OPERATOR_CALLERS.items()
+            if any(org == "ops" and "operator" in roles for org, roles in memberships)
+        ]
+        self.assertEqual(holders, ["operator"])
+        self.assertIn("operator", dict(authz_matrix.OPERATOR_CALLERS["self-granted-admin"])["tenant"])
+
+    def test_every_caller_has_a_row_in_the_rust_table(self) -> None:
+        import authz_matrix
+
+        table = (Path(__file__).resolve().parents[2] / "crates/interfaces/http/tests/authz_matrix.rs").read_text()
+        for name in [*authz_matrix.OPERATOR_CALLERS, authz_matrix.NO_ADMIN_SCOPE]:
+            self.assertIn(f'=> "{name}",', table, name)
+
+    def test_the_table_environment_carries_the_tokens_as_json(self) -> None:
+        import authz_matrix
+
+        env = authz_matrix.OperatorTable("ops-id", {"operator": "t"}).env("http://issuer")
+        self.assertEqual(json.loads(env["RUSTDRIVE_TEST_OPERATOR_TOKENS"]), {"operator": "t"})
+        self.assertEqual(env["RUSTDRIVE_TEST_OPERATOR_ORG"], "ops-id")
+        self.assertEqual(env["RUSTDRIVE_TEST_PYLOROS_AUDIENCE"], setup.API_AUDIENCE)
+
+
 if __name__ == "__main__":
     unittest.main()
