@@ -131,6 +131,7 @@ async fn pg() -> Option<Pg> {
         .await
         .unwrap();
     let ctx = rustdrive_application::RequestContext {
+        install_permissions: std::collections::BTreeSet::new(),
         tenant,
         subject: SubjectId::new("alice"),
         permissions: permissions_for(&roles),

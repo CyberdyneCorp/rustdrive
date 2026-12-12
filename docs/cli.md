@@ -42,6 +42,7 @@ $ rustdrive --json whoami
   "tenantId": "0b6c5a0e-3f43-4f4e-9a8e-6d1c1b0f2a11",
   "roles": ["member"],
   "permissions": ["drive.create_shared"],
+  "installPermissions": [],
   "scopes": ["rustdrive:read", "rustdrive:write", "rustdrive:share"]
 }
 $ rustdrive logout

@@ -259,6 +259,7 @@ impl Bench {
         let provisioner = Provisioner::new(&self.services, KmsKeyId("test-master".into()));
         let tenant = provisioner.resolve(&caller).await.unwrap();
         RequestContext {
+            install_permissions: std::collections::BTreeSet::new(),
             tenant,
             subject: SubjectId::new(subject),
             permissions: permissions_for(&roles),

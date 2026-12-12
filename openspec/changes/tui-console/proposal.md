@@ -60,7 +60,7 @@ Two gaps stop this:
   - a new `InstallPermission` type, kept apart from `Permission`, so `Role::Admin => Permission::ALL` never grants it;
   - the authenticator computes the operator grant;
   - new ports `OperatorCatalog` and `ShardReports`, and operator use cases;
-  - the CLI's `admin shard list`, `tenant list|show`, `report *` and `move-status` move onto those use cases, with unchanged output.
+  - the CLI's `admin shard list` and `tenant list|show` move onto those use cases, with unchanged output (`report *` and `move-status` keep their reads: their output carries what the use cases filter out).
 - **Adapters** (`crates/adapters/auth-pyloros`, `crates/adapters/postgres`):
   - claim parsing for `drive.operator.read`;
   - `CatalogAdmin` and `ShardAdmin` implement the new ports, with paged queries and per-tenant route counts.

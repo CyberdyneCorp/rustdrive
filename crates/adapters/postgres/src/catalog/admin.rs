@@ -1,18 +1,19 @@
 //! What the operator commands read and write in the catalog (phase 8, decisions T20, T21): the
-//! installation ID, shard counts, every placement and routing key, move history, and applying
-//! a rebuild derived from the shards.
+//! installation ID, every routing key, and applying a rebuild derived from the shards; and the
+//! catalog's operator reads ([`OperatorCatalog`], tui-console K12): counts, placement and move
+//! pages, and routing-key counts.
 //!
-//! The request paths never call this: they go through [`super::PgTenantDirectory`].
+//! The tenant request paths never call this: they go through [`super::PgTenantDirectory`].
+
+mod operator;
 
 use std::collections::BTreeSet;
 use std::time::Duration;
 
 use rustdrive_application::AppError;
-use rustdrive_domain::shard::{
-    Placement, PlacementEpoch, PlacementState, RouteKey, RoutingKeyKind, Shard, ShardId,
-};
-use rustdrive_domain::{OrgId, TenantId};
-use sqlx::types::time::OffsetDateTime;
+use rustdrive_domain::TenantId;
+use rustdrive_domain::shard::Placement;
+use rustdrive_domain::shard::{RouteKey, RoutingKeyKind, Shard};
 use sqlx::{PgPool, Postgres, Transaction};
 use uuid::Uuid;
 
@@ -21,18 +22,6 @@ use crate::error::db_err;
 
 /// Rows per statement when a rebuild writes placements and routing keys.
 const BATCH: usize = 1000;
-
-/// One recorded tenant move (T16), for `tenant show`.
-#[derive(Debug, Clone, PartialEq, Eq)]
-pub struct MoveRecord {
-    pub id: Uuid,
-    pub from: String,
-    pub to: String,
-    pub step: String,
-    pub started_at: OffsetDateTime,
-    pub finished_at: Option<OffsetDateTime>,
-    pub error: Option<String>,
-}
 
 /// A placement a rebuild writes, and the catalog's placement of the tenant when the rebuild
 /// read it (`None`: it had none). The write happens only if the catalog still holds `seen`, so
@@ -69,12 +58,14 @@ pub struct Applied {
 #[derive(Debug, Clone)]
 pub struct CatalogAdmin {
     pool: PgPool,
+    moves: super::PgMoveStore,
 }
 
 impl CatalogAdmin {
     pub fn new(catalog: &CatalogDb) -> Self {
         Self {
             pool: catalog.pool().clone(),
+            moves: super::PgMoveStore::new(catalog),
         }
     }
 
@@ -123,43 +114,9 @@ impl CatalogAdmin {
         Ok(done.rows_affected() == 1)
     }
 
-    /// Placements per shard; shards without any are left out.
-    pub async fn tenant_counts(&self) -> Result<Vec<(String, u64)>, AppError> {
-        let rows: Vec<(String, i64)> = sqlx::query_as(
-            "SELECT shard_id, count(*) FROM tenant_placements GROUP BY shard_id ORDER BY shard_id",
-        )
-        .fetch_all(&self.pool)
-        .await
-        .map_err(db_err)?;
-        Ok(rows
-            .into_iter()
-            .map(|(shard, n)| (shard, u64::try_from(n).unwrap_or(0)))
-            .collect())
-    }
-
-    /// Every placement, by organization.
+    /// Every placement, by organization (a rebuild compares them with the shards).
     pub async fn placements(&self) -> Result<Vec<Placement>, AppError> {
-        type Row = (Uuid, String, String, String, i64, String);
-        let rows: Vec<Row> = sqlx::query_as(
-            "SELECT tenant_id, org_id, short_id, shard_id, epoch, state
-             FROM tenant_placements ORDER BY org_id",
-        )
-        .fetch_all(&self.pool)
-        .await
-        .map_err(db_err)?;
-        rows.into_iter()
-            .map(|(tenant, org, short_id, shard, epoch, state)| {
-                let corrupt = || AppError::internal(format!("invalid placement of {tenant}"));
-                Ok(Placement {
-                    tenant: TenantId::from_uuid(tenant),
-                    org: OrgId::new(org),
-                    short_id,
-                    shard: ShardId::parse(&shard).map_err(|_| corrupt())?,
-                    epoch: PlacementEpoch(epoch),
-                    state: PlacementState::parse(&state).ok_or_else(corrupt)?,
-                })
-            })
-            .collect()
+        operator::all_placements(&self.pool).await
     }
 
     /// How many tenant moves are not finished.
@@ -193,41 +150,6 @@ impl CatalogAdmin {
                 .await
                 .map_err(db_err)?;
         rows.into_iter().map(route_key).collect()
-    }
-
-    /// The tenant's moves, newest first.
-    pub async fn moves_of(&self, tenant: TenantId) -> Result<Vec<MoveRecord>, AppError> {
-        type Row = (
-            Uuid,
-            String,
-            String,
-            String,
-            OffsetDateTime,
-            Option<OffsetDateTime>,
-            Option<String>,
-        );
-        let rows: Vec<Row> = sqlx::query_as(
-            "SELECT id, from_shard, to_shard, step, started_at, finished_at, error
-             FROM tenant_moves WHERE tenant_id = $1 ORDER BY started_at DESC",
-        )
-        .bind(tenant.as_uuid())
-        .fetch_all(&self.pool)
-        .await
-        .map_err(db_err)?;
-        Ok(rows
-            .into_iter()
-            .map(
-                |(id, from, to, step, started_at, finished_at, error)| MoveRecord {
-                    id,
-                    from,
-                    to,
-                    step,
-                    started_at,
-                    finished_at,
-                    error,
-                },
-            )
-            .collect())
     }
 
     /// Writes `rebuild` in one transaction: every change commits together or not at all.

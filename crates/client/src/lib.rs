@@ -31,6 +31,7 @@ mod links;
 mod local_files;
 mod me;
 mod metadata;
+mod operator;
 mod pagination;
 pub mod resume;
 mod search;

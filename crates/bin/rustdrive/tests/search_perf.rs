@@ -368,6 +368,7 @@ async fn sign_in(services: &Services, org: &OrgId, subject: &str) -> RequestCont
     let provisioner = Provisioner::new(services, KmsKeyId("test-master".into()));
     let tenant = provisioner.resolve(&caller).await.unwrap();
     RequestContext {
+        install_permissions: std::collections::BTreeSet::new(),
         tenant,
         subject: SubjectId::new(subject),
         permissions: permissions_for(&roles),

@@ -19,6 +19,8 @@ How to run the `rustdrive` binary: commands, roles, configuration, health checks
 
 The `admin` commands are part of the command line already; this build answers "not implemented" until their phase-1 tasks land.
 
+`rustdrive admin shard list` and `rustdrive admin tenant list|show` read through the same application use cases as the operator API (`crates/application/src/operator/`), with the command line's 10 s shard timeout and no cache or rate limit; their output is unchanged. They run on the server's configuration and need no token. The API is described in [ops/operator-api.md](ops/operator-api.md).
+
 `--config <file>` (or `RUSTDRIVE_CONFIG`) names a TOML config file for any command.
 
 ## Roles
@@ -255,6 +257,10 @@ A secret written into the TOML file stops the process with an error. Secrets are
 | `move.online.max_per_source_shard` | `1` | | Online moves running out of one shard at a time (each decodes the shard's whole WAL); others wait. From `1` to `16` |
 | `move.online.max_per_destination_shard` | `1` | | Online moves running into one shard at a time. From `1` to `16` |
 | `move.online.allow_insecure_transport` | `false` | | Accepts a `replication_url` without `sslmode=verify-full`, with a warning at startup. For kind and CI only; never in production |
+| `operator.enabled` | `false` | | Serves the read-only operator API `/v1/operator/*` on the api role ([operator API](ops/operator-api.md)). Off, its routes answer 404 and nobody holds `drive.operator.read` |
+| `operator.org_id` | | `operator.enabled` | The operator organization: the one organization in which `drive.operator.read` counts. A tenant admin who grants it in another organization gets 403 |
+| `operator.cache_seconds` | `5` | | How long each api node reuses an operator answer for the same query; concurrent identical queries share one computation. `0` turns the cache off; at most `60` |
+| `operator.rate_per_minute` | `120` | | Operator requests per subject per minute, counted in the catalog database for every api node (429 past it). From `1` to `10000` |
 
 ## Health and readiness
 

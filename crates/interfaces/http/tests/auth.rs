@@ -34,6 +34,7 @@ const ORG_B: &str = "org-b";
 
 fn grants(roles: &[Role], permissions: &[Permission]) -> Grants {
     Grants {
+        install: std::collections::BTreeSet::new(),
         roles: roles.iter().copied().collect(),
         permissions: permissions.iter().copied().collect(),
     }
@@ -767,11 +768,18 @@ const PUBLIC_OPERATIONS: [&str; 4] = [
 ];
 
 /// Every documented operation (`OPTIONS` excluded): its ID and whether it requires a bearer
-/// token, i.e. names a security requirement and no empty (optional) one.
+/// token, i.e. names a security requirement and no empty (optional) one. The operator API
+/// (`/v1/operator/*`, mounted only with `operator.enabled`) has its own suite,
+/// `operator_api.rs`, and the operator table of `authz_matrix.rs`.
 fn documented_operations() -> Vec<(String, bool)> {
     let doc = rustdrive_http::openapi();
     let mut out = Vec::new();
-    for item in doc.paths.paths.values() {
+    let tenant_paths = doc
+        .paths
+        .paths
+        .iter()
+        .filter(|(path, _)| !path.starts_with("/v1/operator/"));
+    for (_, item) in tenant_paths {
         let ops = [
             &item.get,
             &item.put,

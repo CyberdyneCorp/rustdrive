@@ -344,6 +344,27 @@ pub(super) fn unreachable(
     Ok(Outcome::Defer(ctx.settings.online.recheck))
 }
 
+/// The counts the operator API shows of an online move's replication record (tui-console
+/// K12), read by [`Replication::of`] so they follow its format. Nothing else of the record
+/// leaves the move: it names slots, and pass 1's checkpoints hold key values of tenant rows.
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
+pub struct ReplicationCounts {
+    /// How often `syncing` restarted a stopped table sync.
+    pub sync_restarts: u32,
+    /// Chunks verification pass 1 has compared.
+    pub pass1_chunks: u64,
+}
+
+impl ReplicationCounts {
+    pub fn of(m: &TenantMove) -> Self {
+        let replication = Replication::of(m);
+        Self {
+            sync_restarts: replication.sync_restarts,
+            pass1_chunks: replication.pass1.chunks,
+        }
+    }
+}
+
 /// What an online move's steps remember across nodes (`tenant_moves.replication`).
 #[derive(Debug, Clone, Default, PartialEq)]
 pub(super) struct Replication {

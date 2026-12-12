@@ -4,7 +4,9 @@
 //! Queries are checked at run time: these commands also run against databases that are not
 //! (yet) migrated, where a compile-time query would not describe the schema.
 
+use async_trait::async_trait;
 use rustdrive_application::AppError;
+use rustdrive_application::ports::shard_reports::ShardReports;
 use rustdrive_application::tenancy::reports::{AuditState, JobBacklog, TenantUsage};
 use rustdrive_domain::shard::{PlacementEpoch, Residency, RouteKey, RoutingKeyKind, ShardId};
 use rustdrive_domain::{OrgId, TenantId};
@@ -187,6 +189,11 @@ impl ShardAdmin {
 
     /// `report usage`: each served tenant's live blobs and bytes.
     pub async fn usage(&self) -> Result<Vec<TenantUsage>, AppError> {
+        self.usage_among(None).await
+    }
+
+    /// [`Self::usage`] of the served tenants, or of those among `tenants`.
+    async fn usage_among(&self, tenants: Option<Vec<Uuid>>) -> Result<Vec<TenantUsage>, AppError> {
         type Row = (Uuid, String, String, Option<i64>, i64, i64);
         let rows: Vec<Row> = sqlx::query_as(
             "SELECT t.id, t.org_id, r.state, t.quota_bytes,
@@ -196,9 +203,11 @@ impl ShardAdmin {
              JOIN tenants t ON t.id = r.tenant_id
              LEFT JOIN blobs b ON b.tenant_id = t.id
              WHERE r.state IN ('active', 'fenced')
+               AND ($1::uuid[] IS NULL OR t.id = ANY($1))
              GROUP BY t.id, t.org_id, r.state, t.quota_bytes
              ORDER BY t.org_id",
         )
+        .bind(tenants)
         .fetch_all(&self.pool)
         .await
         .map_err(db_err)?;
@@ -249,6 +258,14 @@ impl ShardAdmin {
 
     /// `report audit`: each served tenant's chain head and its last periodic verification.
     pub async fn audit_states(&self) -> Result<Vec<AuditState>, AppError> {
+        self.audit_states_among(None).await
+    }
+
+    /// [`Self::audit_states`] of the served tenants, or of those among `tenants`.
+    async fn audit_states_among(
+        &self,
+        tenants: Option<Vec<Uuid>>,
+    ) -> Result<Vec<AuditState>, AppError> {
         type Row = (
             Uuid,
             String,
@@ -267,8 +284,10 @@ impl ShardAdmin {
              JOIN tenants t ON t.id = r.tenant_id
              LEFT JOIN audit_verify_progress p ON p.tenant_id = t.id
              WHERE r.state IN ('active', 'fenced')
+               AND ($1::uuid[] IS NULL OR t.id = ANY($1))
              ORDER BY t.org_id",
         )
+        .bind(tenants)
         .fetch_all(&self.pool)
         .await
         .map_err(db_err)?;
@@ -288,6 +307,35 @@ impl ShardAdmin {
             )
             .collect())
     }
+}
+
+/// The operator API's view of the shard (tui-console K13): the same reports, read through the
+/// application port.
+#[async_trait]
+impl ShardReports for ShardAdmin {
+    async fn usage(&self) -> Result<Vec<TenantUsage>, AppError> {
+        self.usage_among(None).await
+    }
+
+    async fn usage_of(&self, tenants: &[TenantId]) -> Result<Vec<TenantUsage>, AppError> {
+        self.usage_among(Some(uuids(tenants))).await
+    }
+
+    async fn job_backlog(&self) -> Result<Vec<JobBacklog>, AppError> {
+        ShardAdmin::job_backlog(self).await
+    }
+
+    async fn audit_states(&self) -> Result<Vec<AuditState>, AppError> {
+        self.audit_states_among(None).await
+    }
+
+    async fn audit_states_of(&self, tenants: &[TenantId]) -> Result<Vec<AuditState>, AppError> {
+        self.audit_states_among(Some(uuids(tenants))).await
+    }
+}
+
+fn uuids(tenants: &[TenantId]) -> Vec<Uuid> {
+    tenants.iter().map(TenantId::as_uuid).collect()
 }
 
 fn residency(state: &str) -> Result<Residency, AppError> {

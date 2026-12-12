@@ -132,6 +132,7 @@ pub(crate) async fn sign_in(
         _ => BTreeSet::from([Scope::Read, Scope::Write]),
     };
     RequestContext {
+        install_permissions: std::collections::BTreeSet::new(),
         tenant,
         subject: SubjectId::new(subject),
         permissions: permissions_for(&roles),

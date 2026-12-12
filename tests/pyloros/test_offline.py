@@ -139,8 +139,15 @@ class RoleCatalog(unittest.TestCase):
     def test_roles_grant_only_catalog_permissions_in_sorted_order(self) -> None:
         self.assertEqual(set(setup.ROLE_PERMISSIONS), set(setup.ROLES))
         for role, granted in setup.ROLE_PERMISSIONS.items():
-            self.assertTrue(set(granted) <= set(setup.PRODUCT_PERMISSIONS), role)
+            self.assertTrue(set(granted) <= set(setup.PERMISSION_CATALOG), role)
             self.assertEqual(granted, sorted(granted), role)  # compared with Pyloros' sorted listing
+
+    def test_only_the_operator_role_grants_the_install_permission(self) -> None:
+        self.assertEqual(sorted(setup.INSTALL_PERMISSIONS), ["drive.operator.read"])
+        self.assertEqual(setup.ROLE_PERMISSIONS["operator"], ["drive.operator.read"])
+        for role, granted in setup.ROLE_PERMISSIONS.items():
+            if role != "operator":
+                self.assertFalse(set(granted) & set(setup.INSTALL_PERMISSIONS), role)
 
     def test_listing_keys_accepts_objects_and_strings(self) -> None:
         self.assertEqual(setup.keys([{"key": "b"}, "a"]), ["a", "b"])
@@ -161,7 +168,7 @@ class FakeCli:
 
 
 class PermissionCatalog(unittest.TestCase):
-    """setup.sh makes the client's permission catalog equal PRODUCT_PERMISSIONS."""
+    """setup.sh makes the client's permission catalog equal PERMISSION_CATALOG."""
 
     def ensure(self, catalog: dict[str, str]) -> tuple[FakeCli, setup.Report]:
         cli, report = FakeCli(catalog), setup.Report()
@@ -170,21 +177,21 @@ class PermissionCatalog(unittest.TestCase):
         return cli, report
 
     def test_an_exact_catalog_changes_nothing(self) -> None:
-        cli, report = self.ensure(setup.PRODUCT_PERMISSIONS)
+        cli, report = self.ensure(setup.PERMISSION_CATALOG)
         self.assertEqual(cli.calls, [])
         self.assertEqual(report.changes, [])
 
     def test_missing_keys_are_created(self) -> None:
         cli, _ = self.ensure({})
-        self.assertEqual(cli.calls, [("create", "svc", key) for key in setup.PRODUCT_PERMISSIONS])
+        self.assertEqual(cli.calls, [("create", "svc", key) for key in setup.PERMISSION_CATALOG])
 
     def test_unknown_keys_are_deleted(self) -> None:
-        cli, report = self.ensure({**setup.PRODUCT_PERMISSIONS, "drive.retired": "Gone"})
+        cli, report = self.ensure({**setup.PERMISSION_CATALOG, "drive.retired": "Gone"})
         self.assertEqual(cli.calls, [("delete", "svc", "drive.retired")])
         self.assertEqual(len(report.changes), 1)
 
     def test_a_changed_description_is_recreated(self) -> None:
-        cli, _ = self.ensure({**setup.PRODUCT_PERMISSIONS, "drive.admin.keys": "Old text"})
+        cli, _ = self.ensure({**setup.PERMISSION_CATALOG, "drive.admin.keys": "Old text"})
         self.assertEqual(cli.calls, [("delete", "svc", "drive.admin.keys"), ("create", "svc", "drive.admin.keys")])
 
 
@@ -371,6 +378,65 @@ class LoginScope(unittest.TestCase):
         for argv in (["member", "--read-only"], ["member", *mcp, "--read-only", "--admin-scope"]):
             with self.subTest(argv=argv), self.assertRaises(SystemExit), contextlib.redirect_stderr(io.StringIO()):
                 login.parse_args(argv)
+
+
+class CliAdminScope(unittest.TestCase):
+    """setup.sh --cli-admin-scope off keeps rustdrive:admin off rustdrive-cli (docs/pyloros.md,
+    "Who can get rustdrive:admin"); the web client keeps it for the tenant admin screens."""
+
+    def scopes(self, cli_admin_scope: bool) -> dict[str, list[str]]:
+        clients = setup.desired_clients(["http://127.0.0.1:5173/auth/callback"], cli_admin_scope)
+        return {kind: want["allowed_scopes"] for kind, want in clients.items()}
+
+    def test_on_by_default(self) -> None:
+        self.assertIn("rustdrive:admin", self.scopes(True)["cli"])
+        self.assertEqual(setup.desired_clients([])["cli"]["allowed_scopes"], self.scopes(True)["cli"])
+
+    def test_off_drops_only_the_admin_scope_from_the_cli(self) -> None:
+        on, off = self.scopes(True), self.scopes(False)
+        self.assertEqual(off["cli"], [s for s in on["cli"] if s != "rustdrive:admin"])
+        self.assertEqual(off["web"], on["web"])
+        self.assertIn("rustdrive:admin", off["web"])
+        self.assertEqual(off["service"], on["service"])
+
+    def test_the_flag_wins_then_the_env_file_then_on(self) -> None:
+        stored = {setup.CLI_ADMIN_SCOPE_KEY: "off"}
+        self.assertEqual(setup.cli_admin_scope_choice(None, {}), "on")
+        self.assertEqual(setup.cli_admin_scope_choice(None, stored), "off")
+        self.assertEqual(setup.cli_admin_scope_choice("on", stored), "on")
+        with self.assertRaises(SetupError):
+            setup.cli_admin_scope_choice(None, {setup.CLI_ADMIN_SCOPE_KEY: "maybe"})
+
+
+class OperatorTableCallers(unittest.TestCase):
+    """authz_matrix.py's operator callers match OperatorRole in authz_matrix.rs: only the
+    operator holds the `operator` role in the operator organization."""
+
+    def test_only_the_operator_holds_the_operator_role_in_ops(self) -> None:
+        import authz_matrix
+
+        holders = [
+            name
+            for name, memberships in authz_matrix.OPERATOR_CALLERS.items()
+            if any(org == "ops" and "operator" in roles for org, roles in memberships)
+        ]
+        self.assertEqual(holders, ["operator"])
+        self.assertIn("operator", dict(authz_matrix.OPERATOR_CALLERS["self-granted-admin"])["tenant"])
+
+    def test_every_caller_has_a_row_in_the_rust_table(self) -> None:
+        import authz_matrix
+
+        table = (Path(__file__).resolve().parents[2] / "crates/interfaces/http/tests/authz_matrix.rs").read_text()
+        for name in [*authz_matrix.OPERATOR_CALLERS, authz_matrix.NO_ADMIN_SCOPE]:
+            self.assertIn(f'=> "{name}",', table, name)
+
+    def test_the_table_environment_carries_the_tokens_as_json(self) -> None:
+        import authz_matrix
+
+        env = authz_matrix.OperatorTable("ops-id", {"operator": "t"}).env("http://issuer")
+        self.assertEqual(json.loads(env["RUSTDRIVE_TEST_OPERATOR_TOKENS"]), {"operator": "t"})
+        self.assertEqual(env["RUSTDRIVE_TEST_OPERATOR_ORG"], "ops-id")
+        self.assertEqual(env["RUSTDRIVE_TEST_PYLOROS_AUDIENCE"], setup.API_AUDIENCE)
 
 
 if __name__ == "__main__":

@@ -64,6 +64,9 @@ pub mod tenant_mover;
 // Phase 8 (tenant moves, decision T16).
 pub mod shard_move_control;
 pub mod tenant_moves;
+// tui-console: the read-only operator API (K13).
+pub mod operator_catalog;
+pub mod shard_reports;
 // Phase 9 (online tenant moves, decisions L1–L13).
 pub mod tenant_replicator;
 // Phase 9 (online tenant moves, decision L15).

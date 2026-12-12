@@ -17,6 +17,7 @@ pub mod links;
 pub mod me;
 pub mod metadata;
 pub mod oauth;
+pub mod operator;
 pub mod problem;
 pub mod sharing;
 pub mod versions;

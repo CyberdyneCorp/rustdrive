@@ -81,7 +81,7 @@ impl fmt::Debug for ShardId {
 macro_rules! text_enum {
     ($(#[$doc:meta])* $name:ident { $($variant:ident => $text:literal),+ $(,)? }) => {
         $(#[$doc])*
-        #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
+        #[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord, Hash)]
         pub enum $name {
             $($variant),+
         }
@@ -290,6 +290,19 @@ impl MoveStep {
     /// Whether a move of `mode` passes through this step (`Aborted` belongs to both).
     pub fn belongs_to(self, mode: MoveMode) -> bool {
         self == Self::Aborted || mode.steps().contains(&self)
+    }
+
+    /// The steps a move of `mode` passes through when it does not abort, in order: what the
+    /// operator API answers as `steps` and the CLI renders, so no client hard-codes the phase
+    /// lists. `Aborted` is a terminal state outside both sequences.
+    pub fn sequence(mode: MoveMode) -> &'static [MoveStep] {
+        mode.steps()
+    }
+
+    /// This step's position in `mode`'s [`sequence`](Self::sequence); `None` for `Aborted`
+    /// and for a step of the other mode.
+    pub fn index_in(self, mode: MoveMode) -> Option<usize> {
+        Self::sequence(mode).iter().position(|s| *s == self)
     }
 }
 
@@ -532,6 +545,52 @@ mod tests {
         }
         assert!(!MoveStep::PostVerifying.can_abort());
         assert!(MoveStep::Aborted.belongs_to(MoveMode::Online));
+    }
+
+    #[test]
+    fn each_mode_has_its_step_sequence() {
+        let names = |mode| -> Vec<&str> {
+            MoveStep::sequence(mode)
+                .iter()
+                .map(|s| s.as_str())
+                .collect()
+        };
+        assert_eq!(
+            names(MoveMode::Fenced),
+            [
+                "planned",
+                "preparing",
+                "fencing",
+                "draining",
+                "copying",
+                "verifying",
+                "cutting_over",
+                "cleanup_pending",
+                "done"
+            ]
+        );
+        assert_eq!(
+            names(MoveMode::Online),
+            [
+                "planned",
+                "preparing",
+                "syncing",
+                "catching_up",
+                "quiescing",
+                "fencing",
+                "draining",
+                "final_sync",
+                "verifying",
+                "cutting_over",
+                "post_verifying",
+                "cleanup_pending",
+                "done"
+            ]
+        );
+        assert_eq!(MoveStep::CatchingUp.index_in(MoveMode::Online), Some(3));
+        assert_eq!(MoveStep::Copying.index_in(MoveMode::Fenced), Some(4));
+        assert_eq!(MoveStep::Copying.index_in(MoveMode::Online), None);
+        assert_eq!(MoveStep::Aborted.index_in(MoveMode::Fenced), None);
     }
 
     #[test]

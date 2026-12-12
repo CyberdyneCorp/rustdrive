@@ -20,4 +20,35 @@ pub struct Me {
     pub permissions: Vec<String>,
     /// The token's Rustdrive scopes, such as `rustdrive:read`.
     pub scopes: Vec<String>,
+    /// Installation-wide permissions: `drive.operator.read` when the operator API is enabled
+    /// and the caller holds it in the operator organization; empty otherwise (tui-console K11).
+    #[serde(default)]
+    pub install_permissions: Vec<String>,
+}
+
+#[cfg(test)]
+mod tests {
+    use serde_json::json;
+
+    use super::*;
+
+    #[test]
+    fn install_permissions_are_camel_case_and_absent_from_older_servers() {
+        let me = Me {
+            subject: "op".into(),
+            tenant_id: Uuid::nil(),
+            roles: vec!["member".into()],
+            permissions: Vec::new(),
+            scopes: vec!["rustdrive:admin".into()],
+            install_permissions: vec!["drive.operator.read".into()],
+        };
+        let wire = serde_json::to_value(&me).unwrap();
+        assert_eq!(wire["installPermissions"], json!(["drive.operator.read"]));
+        assert_eq!(serde_json::from_value::<Me>(wire).unwrap(), me);
+        let older: Me = serde_json::from_value(json!({
+            "subject": "op", "tenantId": Uuid::nil(), "roles": [], "permissions": [], "scopes": []
+        }))
+        .unwrap();
+        assert_eq!(older.install_permissions, Vec::<String>::new());
+    }
 }

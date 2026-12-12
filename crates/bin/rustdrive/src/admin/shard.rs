@@ -12,6 +12,7 @@ use std::sync::Arc;
 
 use anyhow::{Context as _, anyhow, bail};
 use clap::Subcommand;
+use rustdrive_application::operator;
 use rustdrive_application::ports::id_gen::UuidV7Ids;
 use rustdrive_application::ports::tenant_directory::TenantDirectory as _;
 use rustdrive_application::ports::tenant_replicator::ProbeReport;
@@ -106,24 +107,23 @@ pub(super) fn parse_id(id: &str) -> anyhow::Result<ShardId> {
     ShardId::parse(id).map_err(|e| anyhow!("{id:?}: {e}"))
 }
 
+/// The registry through the operator use case (tui-console K13), without readiness: the
+/// command probes nothing.
 async fn list(catalog: &CatalogDb) -> anyhow::Result<()> {
-    let shards = directory(catalog).shards().await?;
-    let counts = CatalogAdmin::new(catalog).tenant_counts().await?;
+    let services = crate::wiring::operator::cli_services(catalog, Vec::new());
+    let list = operator::shards(&services, &crate::wiring::operator::cli_operator()).await?;
     say(&format!(
         "{:<16}  {:<8}  {:<7}  {:>7}  {:>7}",
         "SHARD", "STATE", "ACCEPTS", "WEIGHT", "TENANTS"
     ));
-    for shard in shards {
-        let tenants = counts
-            .iter()
-            .find(|(id, _)| id == shard.id.as_str())
-            .map_or(0, |c| c.1);
+    for shard in list.shards {
         let accepts = if shard.accepts_tenants { "yes" } else { "no" };
         say(&format!(
-            "{:<16}  {:<8}  {accepts:<7}  {:>7}  {tenants:>7}",
+            "{:<16}  {:<8}  {accepts:<7}  {:>7}  {:>7}",
             shard.id.as_str(),
             shard.state.as_str(),
-            shard.weight
+            shard.weight,
+            shard.tenants
         ));
     }
     Ok(())

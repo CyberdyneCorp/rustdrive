@@ -35,6 +35,18 @@ mod tests {
         assert!(permissions_for(&[Role::Guest]).is_empty());
     }
 
+    /// `drive.operator.read` is an install permission (K11.1): no role's table names it.
+    #[test]
+    fn no_role_implies_an_install_permission() {
+        for role in Role::ALL {
+            for permission in role_permissions(role) {
+                for install in rustdrive_domain::InstallPermission::ALL {
+                    assert_ne!(permission.as_str(), install.as_str(), "{role:?}");
+                }
+            }
+        }
+    }
+
     #[test]
     fn members_may_create_shared_drives_but_not_administer() {
         let p = permissions_for(&[Role::Member]);

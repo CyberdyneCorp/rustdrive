@@ -57,11 +57,24 @@ def get_token(
 ) -> dict:
     """`resource` (RFC 8707) asks for a token for that protected resource, such as the /mcp one
     (audience rustdrive-mcp); without it the token is for the client's own audience."""
+    opener = sign_in(base_url, email, password)
+    return authorize(opener, base_url, client_id, redirect_uri, scope, resource)
+
+
+def sign_in(base_url: str, email: str, password: str) -> urllib.request.OpenerDirector:
+    """A first-party password sign-in; the returned opener holds the session cookie, so one
+    sign-in can buy several tokens (Pyloros limits sign-ins per address)."""
     opener = urllib.request.build_opener(
         urllib.request.HTTPCookieProcessor(http.cookiejar.CookieJar()), _NoRedirect
     )
     _post(opener, f"{base_url}/api/v1/auth/login", json.dumps({"email": email, "password": password}).encode(), "application/json")
+    return opener
 
+
+def authorize(
+    opener: urllib.request.OpenerDirector, base_url: str, client_id: str, redirect_uri: str, scope: str, resource: str | None = None
+) -> dict:
+    """The authorization-code flow with PKCE for a trusted client, in the session of `opener`."""
     verifier = secrets.token_urlsafe(48)
     challenge = base64.urlsafe_b64encode(hashlib.sha256(verifier.encode()).digest()).rstrip(b"=").decode()
     state = secrets.token_urlsafe(16)

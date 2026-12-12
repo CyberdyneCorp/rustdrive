@@ -34,7 +34,7 @@ Every operator endpoint SHALL require the `rustdrive:admin` scope in addition to
 - **THEN** the system SHALL respond 403 `insufficient_scope`
 
 ### Requirement: Operator authorization fails closed
-When the system cannot decide whether the caller is an operator, an operator endpoint SHALL respond 503 with `Retry-After`. This covers a token without role claims, an unreachable identity provider, and an unreachable catalog. It SHALL never answer 200 with partial authorization, and never 403 for an undecided caller.
+When the system cannot decide whether the caller is an operator, an operator endpoint SHALL respond 503 with `Retry-After`. This covers a token without role claims and an unreachable identity provider. It SHALL never answer 200 with partial authorization, and never 403 for an undecided caller. When an operator's answer cannot be computed because the catalog is unreachable, the endpoint SHALL also respond 503 with `Retry-After`, never a 200 with less data.
 
 #### Scenario: Role claims missing
 - **WHEN** a token without role claims calls an operator endpoint

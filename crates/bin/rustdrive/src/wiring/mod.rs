@@ -39,6 +39,8 @@ pub mod replica;
 pub mod routing;
 // Phase 8: each wave-2 stream fills its own file (streams.md section 2.1).
 pub mod moves;
+// tui-console: the read-only operator API (K13).
+pub mod operator;
 
 use std::sync::Arc;
 

@@ -677,6 +677,54 @@ async fn hook_calls(admin: &Client) -> Vec<(&'static str, Result<()>)> {
     ]
 }
 
+/// Calls the operator operations. No token here holds `drive.operator.read`, so each answers
+/// 403; `tests/operator.rs` reads them as an operator.
+async fn operator_calls(admin: &Client) -> Vec<(&'static str, Result<()>)> {
+    use rustdrive_client::types::operator::{
+        OperatorMovesQuery, OperatorTenantsQuery, OperatorUsageQuery,
+    };
+    vec![
+        (
+            "getOperatorOverview",
+            admin.operator_overview().await.map(drop),
+        ),
+        (
+            "listOperatorShards",
+            admin.operator_shards().await.map(drop),
+        ),
+        (
+            "listOperatorTenants",
+            admin
+                .operator_tenants(&OperatorTenantsQuery::default())
+                .await
+                .map(drop),
+        ),
+        (
+            "getOperatorTenant",
+            admin.operator_tenant("acme").await.map(drop),
+        ),
+        (
+            "listOperatorMoves",
+            admin
+                .operator_moves(&OperatorMovesQuery::default())
+                .await
+                .map(drop),
+        ),
+        (
+            "getOperatorMove",
+            admin.operator_move(id(1)).await.map(drop),
+        ),
+        (
+            "getOperatorUsage",
+            admin
+                .operator_usage(&OperatorUsageQuery::default())
+                .await
+                .map(drop),
+        ),
+        ("getOperatorJobs", admin.operator_jobs().await.map(drop)),
+    ]
+}
+
 /// Calls the phase-6 storage, publishing and settings operations (contract stubs until their
 /// wave-2 streams land).
 async fn phase_six_calls(admin: &Client) -> Vec<(&'static str, Result<()>)> {
@@ -796,6 +844,7 @@ async fn every_documented_operation_reaches_its_route() {
     calls.extend(protocol_calls(&member, &admin).await);
     calls.extend(phase_five_calls(&admin).await);
     calls.extend(phase_six_calls(&admin).await);
+    calls.extend(operator_calls(&admin).await);
     calls.push(("getMe", member.get_me().await.map(drop)));
 
     for (operation, result) in &calls {

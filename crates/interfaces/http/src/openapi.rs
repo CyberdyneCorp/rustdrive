@@ -51,6 +51,9 @@ use crate::routes;
         (name = "hooks", description = "WebAssembly upload hook components and bindings"),
         (name = "storage", description = "IPFS pins, Arweave archives and per-file storage state"),
         (name = "sites", description = "Folders published as static websites"),
+        (name = "operator", description = "Read-only installation view for operators \
+                                           (`drive.operator.read` in the operator organization; \
+                                           served only with `operator.enabled`)"),
     ),
 )]
 pub(crate) struct ApiDoc;
@@ -119,7 +122,7 @@ fn field_json(spec: &FieldSpec) -> Value {
 /// The complete document. The version field is fixed so the committed file does not change on
 /// every release.
 pub fn openapi() -> utoipa::openapi::OpenApi {
-    let (_, mut doc) = routes::api().split_for_parts();
+    let (_, mut doc) = routes::api().merge(routes::operator()).split_for_parts();
     doc.info.version = "1".into();
     doc
 }

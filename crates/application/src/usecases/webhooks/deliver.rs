@@ -378,6 +378,7 @@ impl DeliverJob {
             return Ok(false);
         }
         let ctx = RequestContext {
+            install_permissions: std::collections::BTreeSet::new(),
             tenant: ready.tenant,
             subject: ready.owner.clone(),
             roles: grant.roles,

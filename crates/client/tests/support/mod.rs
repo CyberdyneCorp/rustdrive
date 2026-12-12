@@ -8,10 +8,15 @@ use std::time::Duration;
 
 use rustdrive_application::Services;
 use rustdrive_application::auth::RequestAuthenticator;
-use rustdrive_application::fakes::{FakeAuthenticator, FakeEgress, FakeEventBus};
+use rustdrive_application::fakes::tenant_directory::FakeTenantDirectory;
+use rustdrive_application::fakes::{
+    FakeAuthenticator, FakeClock, FakeEgress, FakeEventBus, FakeIds, FakeOperatorCatalog,
+};
+use rustdrive_application::operator::{AnswerCache, NodeInfo, OperatorServices};
+use rustdrive_application::ports::Clock;
 use rustdrive_application::tenancy::TenantRouter;
 use rustdrive_http::watch::{WatchHub, WatchSettings};
-use rustdrive_http::{ApiState, AppState, router};
+use rustdrive_http::{ApiState, AppState, PageTokens, router_with_operator};
 
 /// Serves the api router over `services`, with `auth`'s tokens and a watch hub, on a loopback
 /// port; returns its base URL.
@@ -20,7 +25,8 @@ pub async fn serve(services: Services, auth: FakeAuthenticator) -> String {
     serve_app(app(tenants, Arc::new(auth))).await
 }
 
-/// The api router over `tenants` (one shard or several), with `auth`'s tokens and a watch hub.
+/// The api router over `tenants` (one shard or several), with `auth`'s tokens, a watch hub and
+/// the operator API on (over an empty catalog), so every documented operation reaches a route.
 pub fn app(tenants: Arc<TenantRouter>, auth: Arc<dyn RequestAuthenticator>) -> axum::Router {
     let health = ApiState {
         probes: Vec::new(),
@@ -33,10 +39,37 @@ pub fn app(tenants: Arc<TenantRouter>, auth: Arc<dyn RequestAuthenticator>) -> a
     };
     // The change stream needs the api role's watch hub (phase 5, decision C4).
     let hub = WatchHub::new(Arc::new(FakeEventBus::default()), WatchSettings::default());
-    let app = rustdrive_http::watch::layer(router(health, state), hub);
+    let routes = router_with_operator(
+        health,
+        state,
+        PageTokens::ephemeral(),
+        Some(operator_services()),
+    );
+    let app = rustdrive_http::watch::layer(routes, hub);
     // Targets (webhooks, remote pinning) are checked by a scripted egress guard that blocks
     // nothing, so a request that passes authorization is answered rather than 503.
     rustdrive_http::egress::layer(app, Arc::new(FakeEgress::default()))
+}
+
+/// Operator services over an empty catalog and no shards: no test token holds
+/// `drive.operator.read`, so every operator call stops at authorization.
+fn operator_services() -> Arc<OperatorServices> {
+    let clock: Arc<dyn Clock> = Arc::new(FakeClock::default());
+    Arc::new(OperatorServices {
+        catalog: Arc::new(FakeOperatorCatalog::default()),
+        directory: Arc::new(FakeTenantDirectory::new(Arc::new(FakeIds::default()))),
+        shards: Vec::new(),
+        shard_timeout: Duration::from_secs(5),
+        probe_timeout: Duration::from_secs(1),
+        node: NodeInfo {
+            version: "test".into(),
+            roles: vec!["api".into()],
+            started_at: clock.now(),
+        },
+        clock,
+        cache: AnswerCache::disabled(),
+        limit: None,
+    })
 }
 
 /// Serves `app` on a loopback port; returns its base URL.

@@ -1,6 +1,10 @@
 //! From a bearer token to a [`RequestContext`]: verify the token ([`AuthPort`]), pick the
 //! tenant, compute roles and permissions, and resolve (lazily provision) the tenant.
 //!
+//! Install permissions (tui-console K11) are computed apart from the tenant's grants: only in
+//! the configured operator organization, only for its members, and never from a role
+//! ([`install_permissions`]).
+//!
 //! The HTTP extractor calls a [`RequestAuthenticator`]; [`Authenticator`] is the production one.
 
 pub mod permissions;
@@ -12,7 +16,7 @@ use std::sync::Arc;
 use std::time::Duration;
 
 use async_trait::async_trait;
-use rustdrive_domain::{OrgId, Role, SubjectId, TenantId};
+use rustdrive_domain::{InstallPermission, OrgId, Role, SubjectId, TenantId};
 
 use crate::context::RequestContext;
 use crate::error::{AppError, ErrorCode};
@@ -63,6 +67,9 @@ pub trait TenantResolver: Send + Sync + fmt::Debug {
 pub struct Authenticator {
     tokens: Arc<dyn AuthPort>,
     tenants: Arc<dyn TenantResolver>,
+    /// `operator.org_id` when the operator API is enabled; `None` grants no install
+    /// permission to anyone.
+    operator_org: Option<OrgId>,
 }
 
 /// How long a client should wait before retrying with a refreshed token.
@@ -70,7 +77,19 @@ const ROLE_CLAIMS_RETRY: Duration = Duration::from_secs(1);
 
 impl Authenticator {
     pub fn new(tokens: Arc<dyn AuthPort>, tenants: Arc<dyn TenantResolver>) -> Self {
-        Self { tokens, tenants }
+        Self {
+            tokens,
+            tenants,
+            operator_org: None,
+        }
+    }
+
+    /// Grants install permissions held in `org`, the operator organization (K11.3). Only an
+    /// enabled operator API calls this.
+    #[must_use]
+    pub fn with_operator_org(mut self, org: OrgId) -> Self {
+        self.operator_org = Some(org);
+        self
     }
 }
 
@@ -96,6 +115,7 @@ impl RequestAuthenticator for Authenticator {
             roles: grants.roles.clone(),
         };
         let tenant = self.tenants.resolve(&caller).await?;
+        let install_permissions = install_permissions(&identity, self.operator_org.as_ref());
         let mut permissions = roles::permissions_for(&grants.roles);
         permissions.extend(grants.permissions);
         Ok(RequestContext {
@@ -103,6 +123,7 @@ impl RequestAuthenticator for Authenticator {
             subject: identity.subject,
             roles: grants.roles,
             permissions,
+            install_permissions,
             scopes: identity.scopes,
             request_id: request.request_id.clone(),
         })
@@ -135,6 +156,25 @@ pub fn select_org(identity: &Identity, requested: Option<&str>) -> Result<OrgId,
     }
 }
 
+/// The install permissions `identity` holds in `operator_org` (K11.3): none without an
+/// operator organization, none unless the subject is a member of it (`orgs` or the primary
+/// organization), and otherwise those its permission claims name for that organization
+/// ([`effective_grants`]). The organization the request selected plays no part, and no role
+/// ever contributes one.
+pub fn install_permissions(
+    identity: &Identity,
+    operator_org: Option<&OrgId>,
+) -> BTreeSet<InstallPermission> {
+    let Some(org) = operator_org else {
+        return BTreeSet::new();
+    };
+    let member = identity.orgs.contains(org) || identity.primary_org.as_ref() == Some(org);
+    if !member {
+        return BTreeSet::new();
+    }
+    effective_grants(identity, org).install
+}
+
 /// `org_roles` / `org_permissions` for `org`, falling back to the global claims for the
 /// primary organization only.
 pub fn effective_grants(identity: &Identity, org: &OrgId) -> Grants {
@@ -163,12 +203,13 @@ mod tests {
                 OrgId::new("B"),
                 Grants {
                     roles: [Role::Admin].into(),
-                    permissions: BTreeSet::new(),
+                    ..Grants::default()
                 },
             )]),
             global_grants: Some(Grants {
                 roles: [Role::Member].into(),
                 permissions: [Permission::AdminJobs].into(),
+                ..Grants::default()
             }),
             scopes: [Scope::Read].into(),
             role_claims_present: true,
@@ -210,5 +251,119 @@ mod tests {
         assert_eq!(primary.roles, [Role::Member].into());
         assert!(primary.permissions.contains(&Permission::AdminJobs));
         assert_eq!(effective_grants(&id, &OrgId::new("Z")), Grants::default());
+    }
+
+    fn operator_identity() -> Identity {
+        let mut id = identity();
+        id.org_grants.insert(
+            OrgId::new("ops"),
+            Grants {
+                install: [InstallPermission::OperatorRead].into(),
+                ..Grants::default()
+            },
+        );
+        id.orgs.insert(OrgId::new("ops"));
+        id
+    }
+
+    #[test]
+    fn install_permissions_count_only_in_the_operator_org_for_its_members() {
+        let ops = OrgId::new("ops");
+        let id = operator_identity();
+        assert_eq!(
+            install_permissions(&id, Some(&ops)),
+            [InstallPermission::OperatorRead].into()
+        );
+        assert!(
+            install_permissions(&id, None).is_empty(),
+            "no operator organization configured"
+        );
+        assert!(
+            install_permissions(&id, Some(&OrgId::new("A"))).is_empty(),
+            "another organization is not the operator organization"
+        );
+        let mut outsider = id.clone();
+        outsider.orgs.remove(&ops);
+        assert!(
+            install_permissions(&outsider, Some(&ops)).is_empty(),
+            "a claim keyed by the operator organization does not count for a non-member"
+        );
+    }
+
+    #[test]
+    fn a_holder_in_another_org_gets_no_install_permission() {
+        let mut id = identity();
+        id.org_grants.insert(
+            OrgId::new("B"),
+            Grants {
+                roles: [Role::Admin].into(),
+                install: [InstallPermission::OperatorRead].into(),
+                ..Grants::default()
+            },
+        );
+        assert!(install_permissions(&id, Some(&OrgId::new("ops"))).is_empty());
+    }
+
+    fn authenticator(id: Identity, operator: Option<&str>) -> Authenticator {
+        let port = Arc::new(crate::fakes::FakeAuthPort::default());
+        port.insert("t", id);
+        let tenants = Arc::new(crate::fakes::FakeTenantResolver::default());
+        let auth = Authenticator::new(port, tenants);
+        match operator {
+            Some(org) => auth.with_operator_org(OrgId::new(org)),
+            None => auth,
+        }
+    }
+
+    fn request(tenant: Option<&str>) -> AuthRequest {
+        AuthRequest {
+            bearer: Some("t".into()),
+            tenant: tenant.map(str::to_owned),
+            request_id: None,
+        }
+    }
+
+    #[tokio::test]
+    async fn the_context_carries_the_operator_grant_whatever_tenant_is_selected() {
+        let auth = authenticator(operator_identity(), Some("ops"));
+        for tenant in [None, Some("B"), Some("ops")] {
+            let ctx = auth.authenticate(&request(tenant)).await.unwrap();
+            assert!(
+                ctx.has_install_permission(InstallPermission::OperatorRead),
+                "{tenant:?}"
+            );
+        }
+    }
+
+    #[tokio::test]
+    async fn a_disabled_operator_api_never_grants_the_permission() {
+        let auth = authenticator(operator_identity(), None);
+        let ctx = auth.authenticate(&request(Some("ops"))).await.unwrap();
+        assert!(ctx.install_permissions.is_empty());
+    }
+
+    #[tokio::test]
+    async fn missing_role_claims_stay_503_for_an_operator() {
+        let mut id = operator_identity();
+        id.role_claims_present = false;
+        let auth = authenticator(id, Some("ops"));
+        let err = auth.authenticate(&request(None)).await.unwrap_err();
+        assert_eq!(err.code(), ErrorCode::RoleClaimsMissing);
+        assert!(err.retry_after().is_some());
+    }
+
+    #[test]
+    fn the_global_claims_count_for_a_primary_operator_org() {
+        let mut id = identity();
+        id.primary_org = Some(OrgId::new("ops"));
+        id.org_grants.clear();
+        id.global_grants = Some(Grants {
+            install: [InstallPermission::OperatorRead].into(),
+            ..Grants::default()
+        });
+        assert_eq!(
+            install_permissions(&id, Some(&OrgId::new("ops"))),
+            [InstallPermission::OperatorRead].into()
+        );
     }
 }

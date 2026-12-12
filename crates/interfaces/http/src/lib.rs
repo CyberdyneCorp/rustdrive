@@ -53,7 +53,28 @@ pub fn router(health: ApiState, app: AppState) -> Router {
 /// The api role's router, signing page tokens with `page_tokens` (built from
 /// `api.signing_key`, shared by every api node).
 pub fn router_with_page_tokens(health: ApiState, app: AppState, page_tokens: PageTokens) -> Router {
-    let (api, _) = routes::api().split_for_parts();
+    router_with_operator(health, app, page_tokens, None)
+}
+
+/// [`router_with_page_tokens`], with `/v1/operator/*` served by `operator` when given
+/// (`operator.enabled`, tui-console K11.5). Without it those paths answer 404 like any unknown
+/// path. The operator services are a layer of the operator routes alone: no tenant route can
+/// reach them.
+pub fn router_with_operator(
+    health: ApiState,
+    app: AppState,
+    page_tokens: PageTokens,
+    operator: Option<Arc<rustdrive_application::operator::OperatorServices>>,
+) -> Router {
+    let (mut api, _) = routes::api().split_for_parts();
+    if let Some(services) = operator {
+        let (operator_routes, _) = routes::operator().split_for_parts();
+        api = api.merge(
+            operator_routes
+                .layer(axum::middleware::from_fn(auth::operator::observe))
+                .layer(axum::Extension(services)),
+        );
+    }
     let spec = Arc::new(openapi_json());
     let docs = Router::new().route(
         "/openapi.json",
