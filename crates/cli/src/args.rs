@@ -111,6 +111,10 @@ pub struct LoginArgs {
     /// The OAuth client to sign in as; by default the one `--server` names.
     #[arg(long, value_name = "ID")]
     pub client_id: Option<String>,
+    /// Also ask for the `rustdrive:admin` scope, which tenant administration and the operator
+    /// API need. The issuer may withhold it: `whoami` lists the scopes issued.
+    #[arg(long)]
+    pub admin: bool,
 }
 
 #[derive(Debug, Clone, Args)]
@@ -582,6 +586,16 @@ mod tests {
                 "login"
             ]
         );
+    }
+
+    #[test]
+    fn login_asks_for_the_admin_scope_only_with_admin() {
+        let admin = |args: &[&str]| match parse(args).unwrap().command {
+            ClientCommand::Login(login) => login.admin,
+            other => panic!("not a login: {other:?}"),
+        };
+        assert!(!admin(&["login"]));
+        assert!(admin(&["login", "--admin"]));
     }
 
     #[test]

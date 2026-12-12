@@ -49,7 +49,7 @@ pub async fn login(args: LoginArgs, ctx: Context<'_>, io: &mut Io<'_>) -> Result
         server: server.clone(),
         issuer: args.issuer,
         client_id: args.client_id,
-        scope: None,
+        scope: LoginOptions::login_scope(args.admin),
     };
     let pending = start_login(&ctx.env.http, &options).await?;
     let authorization = pending.authorization();
