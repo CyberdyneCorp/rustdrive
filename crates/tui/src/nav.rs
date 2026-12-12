@@ -210,7 +210,25 @@ mod tests {
     }
 
     #[test]
-    fn a_member_enters_no_admin_or_operator_section() {
+    fn a_signed_in_member_sees_admin_only_for_their_access_keys() {
+        // K8: a section shows when one of its screens is usable, and access keys need only the
+        // read scope every session carries.
+        let mut caps = member();
+        caps.grant(crate::caps::Need::Scope("rustdrive:read"));
+        caps.grant(crate::caps::Need::Scope("rustdrive:write"));
+        let usable: Vec<&str> = Section::Admin
+            .usable(&caps)
+            .into_iter()
+            .map(|tab| Section::Admin.tabs()[tab].title)
+            .collect();
+        assert_eq!(usable, ["Access keys"]);
+        let entered = Route::enter(Section::Admin, &caps).and_then(Route::screen);
+        assert_eq!(entered.map(ScreenId::title), Some("Access keys"));
+        assert_eq!(Route::enter(Section::Operator, &caps), None);
+    }
+
+    #[test]
+    fn a_caller_without_grants_enters_no_admin_or_operator_section() {
         assert_eq!(Section::Files.usable(&member()), [0, 1]);
         for section in [Section::Admin, Section::Operator] {
             assert_eq!(Route::enter(section, &member()), None, "{section:?}");
