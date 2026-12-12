@@ -87,6 +87,12 @@ The preview shows a text or Markdown file's content up to 256 KiB (decision D-4c
 
 The share modal lists the node's grants (inherited ones marked), share links and, on folders, file requests, above one form. The form's first row picks what it does: add a user, group or org grant (subject type, subject, role), remove a direct grant, create a share link (role, expiry in days, password, download cap), revoke a link, create a file request (title, expiry in days) or close one; the last two only on folders. `Tab` and `Shift+Tab` move between rows, `Space` changes a choice, characters type into text fields (the password masked) and `Enter` submits. A field the form refuses (a missing subject, a count that is not a whole number above 0, an expiry over 36500 days) and every server error are shown inline under the form, which keeps what was typed; a denied share (403) changes nothing. A created link or file request shows its URL once, the only time the server returns it; `Enter` copies it to the clipboard (OSC 52, so it reaches the local clipboard over SSH too, where the terminal allows it) and `Tab` returns to the form. Copying is a `Cmd::Copy` the runtime carries out on the UI thread, since only the Termite session can write the clipboard.
 
+## Admin (`4`)
+
+Twelve sub-tabs, each offered only to callers holding what it needs (K9): Jobs, Keys, Groups, Audit, Egress, Webhooks, Hooks, Credits, IPFS, Buckets, Access keys and Sites. Egress, Credits, IPFS and Buckets need the tenant admin role; a member who manages webhooks sees Webhooks but not those. Tables sort with `s` and filter with `f`; the end of a table loads the next page. Jobs refresh every 5 s, Keys every 10 s during a rotation (60 s otherwise) and webhook deliveries every 15 s, only while visible; failures back off up to 5 minutes and a 403 stops the refresh until `r`.
+
+Changes go through a dialog (K10): a confirmation naming the target, or a form whose inline errors keep the input. Shredding the tenant's key or a blob needs the ID typed exactly; pasting is refused, 60 s without input cancel, and the typed tenant ID is what is sent as `confirmTenantId`. Webhook signing secrets and access-key secrets are shown once with `c` to copy; closing the dialog drops them, and the pinning token is never shown. The audit export writes a new local file (never replacing one), the only admin data the console writes to disk.
+
 ## Key bindings
 
 Every action, its keys and where it applies, in the order of `src/keys.rs`. This table is the command palette's full listing (an admin's: members do not see audit verify) and `tests/keys_doc.rs` checks that the two are equal. An action with `(palette)` has no key: run it from the palette. On search, the palette and the share form, plain characters are text, so only their non-character keys (`Down`, `Home`, `Ctrl+c`, ...) fire there.
@@ -107,10 +113,10 @@ Every action, its keys and where it applies, in the order of `src/keys.rs`. This
 | `/` | Search | everywhere |  |
 | `:` | Command palette | everywhere |  |
 | `(palette)` | Verify the audit log | everywhere | `drive.admin.audit` |
-| `j, Down` | Move down | Browser, Transfers, Activity, Search, Commands |  |
-| `k, Up` | Move up | Browser, Transfers, Activity, Search, Commands |  |
-| `g g, Home` | Go to the first row | Browser, Transfers, Activity, Search, Commands |  |
-| `G, End` | Go to the last row | Browser, Transfers, Activity, Search, Commands |  |
+| `j, Down` | Move down | Browser, Transfers, Activity, Search, Commands, Jobs, Groups, Audit, Egress, Webhooks, Hooks, Credits, Buckets, Access keys, Sites |  |
+| `k, Up` | Move up | Browser, Transfers, Activity, Search, Commands, Jobs, Groups, Audit, Egress, Webhooks, Hooks, Credits, Buckets, Access keys, Sites |  |
+| `g g, Home` | Go to the first row | Browser, Transfers, Activity, Search, Commands, Jobs, Groups, Audit, Egress, Webhooks, Hooks, Credits, Buckets, Access keys, Sites |  |
+| `G, End` | Go to the last row | Browser, Transfers, Activity, Search, Commands, Jobs, Groups, Audit, Egress, Webhooks, Hooks, Credits, Buckets, Access keys, Sites |  |
 | `l, Enter, Right` | Open the selected folder | Browser |  |
 | `h, Left, Backspace` | Go to the parent folder | Browser |  |
 | `Tab` | Switch pane | Browser |  |
@@ -121,10 +127,54 @@ Every action, its keys and where it applies, in the order of `src/keys.rs`. This
 | `c` | Copy to the other pane | Browser |  |
 | `Space` | Pause or resume a transfer | Transfers |  |
 | `x` | Cancel a transfer | Transfers |  |
-| `Enter` | Submit | Sign in, Search, Commands, Share |  |
-| `Tab` | Next field | Sign in, Search, Commands, Share |  |
-| `Shift+Tab` | Previous field | Sign in, Search, Commands, Share |  |
-| `Backspace` | Delete a character | Sign in, Search, Commands, Share |  |
+| `Enter` | Submit | Sign in, Search, Commands, Share, Edit |  |
+| `Tab` | Next field | Sign in, Search, Commands, Share, Edit |  |
+| `Shift+Tab` | Previous field | Sign in, Search, Commands, Share, Edit |  |
+| `Backspace` | Delete a character | Sign in, Search, Commands, Share, Edit |  |
+| `r` | Reload | Jobs, Keys, Groups, Audit, Egress, Webhooks, Hooks, Credits, IPFS, Buckets, Access keys, Sites |  |
+| `s` | Sort by the next column | Groups, Audit, Egress, Webhooks, Hooks, Credits, Buckets, Access keys, Sites |  |
+| `f` | Filter the rows | Groups, Audit, Egress, Webhooks, Hooks, Credits, Buckets, Access keys, Sites |  |
+| `y` | Confirm | Confirm |  |
+| `Esc, n` | Cancel or close | Confirm |  |
+| `Esc` | Cancel or close | Edit, Details |  |
+| `c` | Copy the secret | Details |  |
+| `R` | Requeue a dead job | Jobs | `drive.admin.jobs` |
+| `Enter` | Show the job's last error | Jobs | `drive.admin.jobs` |
+| `f` | Next state filter | Jobs | `drive.admin.jobs` |
+| `F` | Filter by kind | Jobs | `drive.admin.jobs` |
+| `(palette)` | Show dead jobs | Jobs | `drive.admin.jobs` |
+| `o` | Rotate the tenant key | Keys | `drive.admin.keys` |
+| `S` | Shred the tenant (typed confirmation) | Keys | `drive.admin.keys` |
+| `B` | Shred one blob (typed confirmation) | Keys | `drive.admin.keys` |
+| `Tab` | Groups or members | Groups | `drive.admin.groups` |
+| `a` | Add a group or member | Groups | `drive.admin.groups` |
+| `x` | Delete the group or remove the member | Groups | `drive.admin.groups` |
+| `v` | Verify the whole log | Audit | `drive.admin.audit` |
+| `V` | Verify from the selected entry | Audit | `drive.admin.audit` |
+| `J` | Jump to a sequence | Audit | `drive.admin.audit` |
+| `E` | Export the log to a file | Audit | `drive.admin.audit` |
+| `A` | Change anchoring | Audit | `role admin` |
+| `a` | Add a host | Egress | `role admin` |
+| `x` | Remove or restore a host | Egress | `role admin` |
+| `w` | Review and save the changes | Egress | `role admin` |
+| `Tab` | Webhooks or deliveries | Webhooks | `drive.webhooks.manage` |
+| `a` | Create a webhook | Webhooks | `drive.webhooks.manage` |
+| `e` | Edit the webhook | Webhooks | `drive.webhooks.manage` |
+| `x` | Delete the webhook | Webhooks | `drive.webhooks.manage` |
+| `p` | Replay from the selected delivery | Webhooks | `drive.webhooks.manage` |
+| `Enter` | Show the delivery | Webhooks | `drive.webhooks.manage` |
+| `Tab` | Components or bindings | Hooks | `drive.admin.hooks` |
+| `t` | Test-run the component | Hooks | `drive.admin.hooks` |
+| `u` | Upload a component (.wasm) | Hooks | `drive.admin.hooks` |
+| `e` | Turn the binding on or off | Hooks | `drive.admin.hooks` |
+| `o` | Flip the binding's fail-open | Hooks | `drive.admin.hooks` |
+| `x` | Delete the binding | Hooks | `drive.admin.hooks` |
+| `e` | Edit the pinning service | IPFS | `role admin` |
+| `a` | Add a bucket alias | Buckets | `role admin` |
+| `x` | Delete the bucket alias | Buckets | `role admin` |
+| `a` | Create an access key | Access keys | `scope rustdrive:write` |
+| `x` | Revoke the access key | Access keys | `scope rustdrive:write` |
+| `Enter` | Show the site | Sites | `drive.site.publish` |
 <!-- bindings:end -->
 
 ## Search, palette, activity and audit verify
