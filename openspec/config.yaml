@@ -19,8 +19,9 @@ context: |
   All nodes are stateless; any node can serve any request.
   The web frontend is a SvelteKit 2 / Svelte 5 SPA in web/ using MVVM: views only bind,
   view models hold screen logic and are tested without a browser.
-  The TUI is built on Termite and stays out of release builds until Termite has a license.
-  The plain CLI depends on clap only, never on Termite.
+  The TUI is built on Termite (pinned tag and commit, license recorded) and is in every
+  build; the CLI styles its output with Termite too. Termite stays out of the server crates
+  and rustdrive-client.
 
 rules:
   proposal:
