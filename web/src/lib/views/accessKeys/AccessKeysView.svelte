@@ -4,6 +4,8 @@
 	import { formatDate } from '../drive/driveFormat';
 	import { expiryText, KIND_LABELS, lastUsedText, scopeText } from './accessKeysText';
 	import CreateAccessKeyDialog from './CreateAccessKeyDialog.svelte';
+	import Button from '../ui/Button.svelte';
+	import EmptyState from '../ui/EmptyState.svelte';
 
 	/** Settings → Access keys: the caller's credentials, create (secret shown once) and revoke. */
 	let { vm }: { vm: AccessKeysVM } = $props();
@@ -21,27 +23,33 @@
 	}
 </script>
 
-<h1>Access keys</h1>
-<p class="intro">S3 access keys and WebDAV app passwords let other apps reach your files as you. Revoke any you no longer use.</p>
+<header class="page-header">
+	<div>
+		<h1>Access keys</h1>
+		<p class="intro">S3 access keys and WebDAV app passwords let other apps reach your files as you. Revoke any you no longer use.</p>
+	</div>
+	{#if vm.canCreate}
+		<Button variant="primary" icon="plus" onclick={() => vm.openCreate()}>New credential</Button>
+	{/if}
+</header>
 {#if !vm.dialogOpen}
 	<ErrorPanel presenter={vm.errors} />
 {/if}
 
-{#if vm.canCreate}
-	<button type="button" onclick={() => vm.openCreate()}>New credential</button>
-{/if}
-
 {#if vm.confirming}
-	<div class="confirm" role="alertdialog" aria-label="Revoke credential" tabindex="-1" onkeydown={onConfirmKeydown}>
+	<div class="confirm callout callout-danger" role="alertdialog" aria-label="Revoke credential" tabindex="-1" onkeydown={onConfirmKeydown}>
 		<p>Revoke “{vm.confirming.label}”? Apps using it stop working at once.</p>
-		<button type="button" disabled={vm.errors.busy} onclick={() => void vm.confirmRevoke()}>Revoke</button>
+		<button type="button" class="button-danger" disabled={vm.errors.busy} onclick={() => void vm.confirmRevoke()}>Revoke</button>
 		<button type="button" bind:this={cancelButton} onclick={() => vm.cancelRevoke()}>Cancel</button>
 	</div>
 {/if}
 
 {#if vm.loaded && vm.keys.length === 0}
-	<p class="empty">You have no access keys or app passwords.</p>
+	<div class="table-card">
+		<EmptyState icon="key" title="You have no access keys or app passwords." hint="Create one to reach your files from aws-cli, rclone or a WebDAV client." />
+	</div>
 {:else if vm.keys.length > 0}
+	<div class="table-card">
 	<table class="keys">
 		<thead>
 			<tr>
@@ -65,11 +73,12 @@
 					<td>{formatDate(key.createdAt)}</td>
 					<td>{expiryText(key)}</td>
 					<td>{lastUsedText(key)}</td>
-					<td><button type="button" aria-label={`Revoke ${key.label}`} onclick={() => vm.askRevoke(key)}>Revoke</button></td>
+					<td class="end"><button type="button" class="button-sm button-danger" aria-label={`Revoke ${key.label}`} onclick={() => vm.askRevoke(key)}>Revoke</button></td>
 				</tr>
 			{/each}
 		</tbody>
 	</table>
+	</div>
 {/if}
 
 {#if vm.dialogOpen}
@@ -77,41 +86,7 @@
 {/if}
 
 <style>
-	.intro,
-	.empty {
-		color: #555;
-	}
-	.confirm {
-		display: flex;
-		gap: 0.5rem;
-		align-items: center;
-		flex-wrap: wrap;
-		border: 1px solid #c62828;
-		border-radius: 4px;
-		padding: 0.5rem 0.75rem;
-		margin: 0.75rem 0;
-	}
-	.confirm p {
-		margin: 0;
-		flex-basis: 100%;
-	}
-	.keys {
-		width: 100%;
-		border-collapse: collapse;
-		margin-top: 0.75rem;
-	}
-	.keys th,
-	.keys td {
-		text-align: left;
-		padding: 0.25rem 0.5rem;
-		border-bottom: 1px solid #eee;
-		overflow-wrap: anywhere;
-	}
-	.visually-hidden {
-		position: absolute;
-		width: 1px;
-		height: 1px;
-		overflow: hidden;
-		clip-path: inset(50%);
+	.intro {
+		color: var(--color-text-muted);
 	}
 </style>

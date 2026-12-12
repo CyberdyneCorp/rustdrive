@@ -78,7 +78,7 @@
 	}
 	.hint,
 	.author {
-		color: #666;
+		color: var(--color-text-muted);
 		font-size: 0.875rem;
 	}
 	ul {
@@ -86,14 +86,14 @@
 		padding: 0;
 	}
 	li {
-		border-bottom: 1px solid #eee;
+		border-bottom: 1px solid var(--color-border);
 		padding: 0.5rem 0;
 	}
 	li.selected {
-		background: #fff7d6;
+		background: var(--color-highlight);
 	}
 	li.resolved .note {
-		color: #666;
+		color: var(--color-text-muted);
 	}
 	.pick {
 		border: none;
@@ -105,7 +105,7 @@
 	.badge {
 		margin-left: 0.5rem;
 		padding: 0 0.25rem;
-		border: 1px solid #888;
+		border: 1px solid var(--color-text-muted);
 		border-radius: 0.25rem;
 		font-size: 0.75rem;
 	}

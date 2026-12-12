@@ -2,7 +2,7 @@
 	import type { SiteTarget } from '$lib/models/sites/types';
 	import type { PublishDialogVM } from '$lib/viewmodels/sites/PublishDialogVM.svelte';
 	import ErrorPanel from '../ErrorPanel.svelte';
-	import ShareModal from '../share/ShareModal.svelte';
+	import Dialog from '../ui/Dialog.svelte';
 	import PublishPreview from './PublishPreview.svelte';
 	import PublishResult from './PublishResult.svelte';
 	import { TARGETS, targetHint, targetLabel } from './sitesText';
@@ -20,7 +20,7 @@
 	}
 </script>
 
-<ShareModal title={`Publish ${folderName}`} {onClose}>
+<Dialog title={`Publish ${folderName}`} {onClose}>
 	<ErrorPanel presenter={vm.errors} />
 	{#if vm.published}
 		<PublishResult site={vm.published} {onClose} />
@@ -69,7 +69,7 @@
 			<PublishPreview {vm} preview={vm.preview} />
 		{/if}
 	{/if}
-</ShareModal>
+</Dialog>
 
 <style>
 	form {
@@ -82,8 +82,8 @@
 		display: flex;
 		flex-wrap: wrap;
 		gap: 0.25rem 1rem;
-		border: 1px solid #ddd;
-		border-radius: 4px;
+		border: 1px solid var(--color-border);
+		border-radius: var(--radius-md);
 	}
 	label {
 		display: flex;
@@ -98,10 +98,10 @@
 	.hint {
 		flex-basis: 100%;
 		margin: 0;
-		color: #555;
+		color: var(--color-text-muted);
 	}
 	.form-error {
-		color: #c62828;
+		color: var(--color-danger);
 		margin: 0;
 	}
 </style>

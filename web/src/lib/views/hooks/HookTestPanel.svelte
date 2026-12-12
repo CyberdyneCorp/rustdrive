@@ -75,8 +75,8 @@
 
 <style>
 	.panel {
-		border: 1px solid #ddd;
-		border-radius: 4px;
+		border: 1px solid var(--color-border);
+		border-radius: var(--radius-md);
 		padding: 0.5rem 1rem;
 		margin: 1rem 0;
 	}
@@ -102,7 +102,7 @@
 		margin: 0.75rem 0;
 	}
 	.empty {
-		color: #555;
+		color: var(--color-text-muted);
 	}
 	table {
 		width: 100%;
@@ -112,7 +112,7 @@
 	td {
 		text-align: left;
 		padding: 0.25rem 0.5rem;
-		border-bottom: 1px solid #eee;
+		border-bottom: 1px solid var(--color-border);
 		overflow-wrap: anywhere;
 	}
 </style>

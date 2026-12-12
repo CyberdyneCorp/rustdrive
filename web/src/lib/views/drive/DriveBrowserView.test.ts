@@ -74,7 +74,8 @@ describe('DriveBrowserView', () => {
 		await setup();
 		const row = screen.getByText(/a\.txt/).closest('tr')!;
 
-		await userEvent.click(within(row).getByRole('button', { name: 'Rename' }));
+		await userEvent.click(within(row).getByRole('button', { name: 'More actions for a.txt' }));
+		await userEvent.click(within(row).getByRole('menuitem', { name: 'Rename' }));
 		const input = within(row).getByLabelText('New name');
 		await userEvent.clear(input);
 		await userEvent.type(input, 'b.txt');
@@ -139,7 +140,8 @@ describe('DriveBrowserView', () => {
 		const onOpenStorage = vi.fn();
 		const onOpenPublish = vi.fn();
 		await setup({ onOpenStorage, onOpenPublish });
-		await userEvent.click(screen.getByRole('button', { name: 'Storage of a.txt' }));
+		await userEvent.click(screen.getByRole('button', { name: 'More actions for a.txt' }));
+		await userEvent.click(screen.getByRole('menuitem', { name: 'Storage of a.txt' }));
 		expect(onOpenStorage).toHaveBeenCalledWith(expect.objectContaining({ name: 'a.txt' }));
 		await userEvent.click(screen.getByRole('button', { name: 'Publish site' }));
 		expect(onOpenPublish).toHaveBeenCalledOnce();
@@ -153,7 +155,9 @@ describe('DriveBrowserView', () => {
 
 	it('has no storage or publish actions without them', async () => {
 		await setup();
-		expect(screen.queryByRole('button', { name: 'Storage of a.txt' })).toBeNull();
+		await userEvent.click(screen.getByRole('button', { name: 'More actions for a.txt' }));
+		expect(screen.getByRole('menuitem', { name: 'Rename' })).toBeInTheDocument();
+		expect(screen.queryByRole('menuitem', { name: 'Storage of a.txt' })).toBeNull();
 		expect(screen.queryByRole('button', { name: 'Publish site' })).toBeNull();
 	});
 });

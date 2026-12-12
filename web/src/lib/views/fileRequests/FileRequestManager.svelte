@@ -7,7 +7,8 @@
 	import ErrorPanel from '../ErrorPanel.svelte';
 	import { formatDate, formatSize } from '../drive/driveFormat';
 	import CreatedUrl from '../share/CreatedUrl.svelte';
-	import ShareModal from '../share/ShareModal.svelte';
+	import Dialog from '../ui/Dialog.svelte';
+	import Badge from '../ui/Badge.svelte';
 	import { optionalNumber } from '../share/shareText';
 
 	/** The file requests of a folder: create one (its link shown once), list with uploads, close, delete. */
@@ -36,7 +37,7 @@
 	}
 </script>
 
-<ShareModal title={`File requests for “${folderName}”`} {onClose}>
+<Dialog title={`File requests for “${folderName}”`} {onClose}>
 	<ErrorPanel presenter={vm.errors} />
 
 	{#if vm.createdUrl}
@@ -70,13 +71,13 @@
 				{@const status = vm.status(request)}
 				<li data-testid="file-request">
 					<strong>{request.title}</strong>
-					<span>{STATUS_LABELS[status]}</span>
+					<Badge tone={status === 'open' ? 'success' : 'neutral'}>{STATUS_LABELS[status]}</Badge>
 					<span>{request.uploadCount} uploads, {formatSize(request.totalBytes)}</span>
 					{#if request.expiresAt}<span>expires {formatDate(request.expiresAt)}</span>{/if}
 					{#if status === 'open'}
-						<button type="button" aria-label={`Close ${request.title}`} onclick={() => void vm.close(request)}>Close</button>
+						<button type="button" class="button-sm" aria-label={`Close ${request.title}`} onclick={() => void vm.close(request)}>Close</button>
 					{/if}
-					<button type="button" aria-label={`Delete ${request.title}`} onclick={() => void vm.remove(request)}>Delete</button>
+					<button type="button" class="button-sm button-danger" aria-label={`Delete ${request.title}`} onclick={() => void vm.remove(request)}>Delete</button>
 				</li>
 			{/each}
 		</ul>
@@ -84,7 +85,7 @@
 			<button type="button" onclick={() => void vm.loadMore()}>Load more</button>
 		{/if}
 	{/if}
-</ShareModal>
+</Dialog>
 
 <style>
 	form {
@@ -123,12 +124,12 @@
 		gap: 0.75rem;
 		align-items: center;
 		padding: 0.25rem 0;
-		border-bottom: 1px solid #eee;
+		border-bottom: 1px solid var(--color-border);
 	}
 	.empty {
-		color: #555;
+		color: var(--color-text-muted);
 	}
 	.form-error {
-		color: #c62828;
+		color: var(--color-danger);
 	}
 </style>

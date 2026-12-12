@@ -32,6 +32,7 @@
 		if (item.status === 'done' && item.receipt) return `Received ${formatDate(item.receipt.receivedAt)}, receipt ${item.receipt.id}`;
 		return item.status === 'uploading' ? 'Uploading…' : 'Waiting…';
 	}
+	import Icon from '../ui/Icon.svelte';
 </script>
 
 {#if vm.signingIn}
@@ -39,7 +40,7 @@
 {:else if vm.request}
 	{@const request = vm.request}
 	{@const limits = describeLimits(request)}
-	<section data-testid="file-request">
+	<section class="request card" data-testid="file-request">
 		<h1>{request.title}</h1>
 		{#if request.instructions}<p class="instructions">{request.instructions}</p>{/if}
 		{#if limits.length > 0}
@@ -75,10 +76,11 @@
 			ondragleave={() => (dragging = false)}
 			ondrop={(event) => void drop(event)}
 		>
+			<span class="art"><Icon name="upload" size={24} /></span>
 			<p>Drop files here, or</p>
-			<label class="pick">
+			<label class="pick button button-primary">
 				Choose files
-				<input type="file" multiple onchange={(event) => choose(event.currentTarget)} />
+				<input class="visually-hidden" type="file" multiple onchange={(event) => choose(event.currentTarget)} />
 			</label>
 		</div>
 
@@ -93,7 +95,7 @@
 						{/if}
 						<span class:error={item.status === 'failed' || item.status === 'rejected'}>{statusText(item)}</span>
 						{#if item.status === 'failed'}
-							<button type="button" aria-label={`Retry ${item.name}`} onclick={() => vm.retry(item)}>Retry</button>
+							<button type="button" class="button-sm" aria-label={`Retry ${item.name}`} onclick={() => vm.retry(item)}>Retry</button>
 						{/if}
 					</li>
 				{/each}
@@ -103,44 +105,97 @@
 {/if}
 
 <style>
+	.request {
+		padding: var(--space-6) var(--space-7);
+	}
+	h1 {
+		margin-bottom: var(--space-2);
+	}
 	.instructions {
 		white-space: pre-wrap;
+		color: var(--color-text-muted);
 	}
 	.limits {
-		color: #555;
+		margin: var(--space-3) 0;
+		padding-left: var(--space-5);
+		font-size: var(--text-sm);
+		color: var(--color-text-muted);
 	}
 	.name {
 		display: flex;
 		flex-direction: column;
+		gap: var(--space-1);
 		max-width: 22rem;
-		margin: 0.75rem 0;
+		margin: var(--space-4) 0;
+		font-size: var(--text-sm);
+		font-weight: 550;
+		color: var(--color-text-muted);
 	}
 	.drop {
-		border: 2px dashed #bbb;
-		border-radius: 6px;
-		padding: 1rem;
-		margin: 0.75rem 0;
+		display: flex;
+		flex-direction: column;
+		align-items: center;
+		gap: var(--space-2);
+		margin: var(--space-4) 0;
+		padding: var(--space-7) var(--space-4);
+		text-align: center;
+		border: 2px dashed var(--color-border-strong);
+		border-radius: var(--radius-lg);
+		background: var(--color-bg);
+		transition:
+			border-color var(--duration) ease,
+			background-color var(--duration) ease;
+	}
+	.drop p {
+		margin: 0;
+		color: var(--color-text-muted);
 	}
 	.drop.dragging {
-		border-color: #1a73e8;
-		background: #e8f0fe;
+		border-color: var(--color-accent);
+		background: var(--color-accent-soft);
+	}
+	.art {
+		display: grid;
+		place-items: center;
+		width: 3rem;
+		height: 3rem;
+		border-radius: 50%;
+		color: var(--color-accent);
+		background: var(--color-accent-soft);
+	}
+	.pick {
+		position: relative;
+	}
+	.pick:focus-within {
+		outline: 2px solid var(--color-accent);
+		outline-offset: 2px;
+	}
+	h2 {
+		margin: var(--space-5) 0 var(--space-2);
+		font-size: var(--text-md);
 	}
 	.uploads {
 		list-style: none;
 		padding: 0;
+		margin: 0;
 	}
 	.uploads li {
 		display: flex;
 		flex-wrap: wrap;
-		gap: 0.75rem;
+		gap: var(--space-3);
 		align-items: center;
-		padding: 0.25rem 0;
-		border-bottom: 1px solid #eee;
+		padding: var(--space-2) 0;
+		border-bottom: 1px solid var(--color-border);
 	}
 	.file {
+		flex: 1;
+		font-weight: 550;
 		overflow-wrap: anywhere;
 	}
+	progress {
+		accent-color: var(--color-accent);
+	}
 	.error {
-		color: #c62828;
+		color: var(--color-danger);
 	}
 </style>

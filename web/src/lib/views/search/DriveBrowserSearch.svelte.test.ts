@@ -58,6 +58,12 @@ async function setup() {
 	return { drive, report, finance, browser, search, searchApi, labelsApi };
 }
 
+/** Labels is an item of the row's "More actions" menu. */
+async function openLabels(name: string) {
+	await userEvent.click(screen.getByRole('button', { name: `More actions for ${name}` }));
+	await userEvent.click(screen.getByRole('menuitem', { name: `Labels of ${name}` }));
+}
+
 async function searchFor(query: string) {
 	await userEvent.type(screen.getByRole('combobox', { name: 'Search files' }), `${query}{Enter}`);
 }
@@ -78,7 +84,7 @@ describe('drive browser search and labels', () => {
 
 		const results = screen.getByRole('region', { name: 'Search results' });
 		const rows = within(results).getAllByRole('row').slice(1);
-		expect(rows.map((r) => within(r).getByRole('link').textContent)).toEqual(['📄 Q4 budget.xlsx', '📄 Q4 report.pdf']);
+		expect(rows.map((r) => within(r).getByRole('link').textContent)).toEqual(['Q4 budget.xlsx', 'Q4 report.pdf']);
 		expect(within(results).getByRole('link', { name: /Q4 budget/ }).getAttribute('href')).toBe('/drives/drive-other/files/elsewhere');
 		expect(within(results).getByRole('link', { name: /Q4 report/ }).getAttribute('href')).toBe(`/drives/${drive.id}/files/${report.id}`);
 		expect(within(rows[1]!).getByText('finance')).toBeInTheDocument();
@@ -94,7 +100,7 @@ describe('drive browser search and labels', () => {
 
 		const results = screen.getByRole('region', { name: 'Search results' });
 		expect(within(results).getAllByRole('listitem').map((li) => li.querySelector('.item-name')?.textContent)).toEqual([
-			'📄 Q4 budget.xlsx'
+			'Q4 budget.xlsx'
 		]);
 		await userEvent.click(screen.getByRole('button', { name: 'Back to folder' }));
 		expect(screen.queryByRole('region', { name: 'Search results' })).toBeNull();
@@ -132,13 +138,13 @@ describe('drive browser search and labels', () => {
 		const { labelsApi, report } = await setup();
 		await labelsApi.createLabel({ name: 'legal', color: '#000000' });
 
-		await userEvent.click(screen.getByRole('button', { name: 'Labels of notes.txt' }));
+		await openLabels('notes.txt');
 		const panel = screen.getByRole('complementary', { name: 'Labels of notes.txt' });
 		expect(await within(panel).findByText('No labels')).toBeInTheDocument();
 		expect(within(panel).queryByRole('alert')).toBeNull();
 		await userEvent.click(within(panel).getByRole('button', { name: 'Close' }));
 
-		await userEvent.click(screen.getByRole('button', { name: 'Labels of Q4 report.pdf' }));
+		await openLabels('Q4 report.pdf');
 		const reportPanel = await screen.findByRole('complementary', { name: 'Labels of Q4 report.pdf' });
 		await within(reportPanel).findByText('finance');
 		await userEvent.type(within(reportPanel).getByLabelText('Add label'), 'legal');
@@ -154,7 +160,7 @@ describe('drive browser search and labels', () => {
 		const { labelsApi, report } = await setup();
 		labelsApi.readOnly.add(report.id);
 
-		await userEvent.click(screen.getByRole('button', { name: 'Labels of Q4 report.pdf' }));
+		await openLabels('Q4 report.pdf');
 		const panel = await screen.findByRole('complementary', { name: 'Labels of Q4 report.pdf' });
 		await userEvent.click(await within(panel).findByRole('button', { name: 'Remove label finance' }));
 

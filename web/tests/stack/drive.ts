@@ -5,6 +5,12 @@ import { expect, type Locator, type Page } from '@playwright/test';
 export const contents = (page: Page) => page.getByRole('region', { name: 'Folder contents' });
 export const row = (page: Page, name: string | RegExp) => contents(page).getByRole('row', { name });
 
+/** Chooses `action` in the row's "More actions" menu (Rename, Versions, Labels of …, Storage of …). */
+export async function rowAction(page: Page, name: string, action: string): Promise<void> {
+	await row(page, name).getByRole('button', { name: `More actions for ${name}` }).click();
+	await page.getByRole('menu', { name: `More actions for ${name}` }).getByRole('menuitem', { name: action }).click();
+}
+
 export async function openFolder(page: Page, name: string | RegExp): Promise<void> {
 	await contents(page).getByRole('link', { name }).click();
 	await expect(page.getByRole('navigation', { name: 'Breadcrumbs' })).toContainText(name);

@@ -76,7 +76,7 @@
 	.timeline {
 		position: relative;
 		height: 0.75rem;
-		background: #eee;
+		background: var(--color-border);
 		border-radius: 0.25rem;
 	}
 	.range {
@@ -86,17 +86,17 @@
 		min-width: 0.25rem;
 		padding: 0;
 		border: none;
-		background: #e0a800;
+		background: var(--color-highlight-strong);
 		cursor: pointer;
 	}
 	.range.older {
-		background: repeating-linear-gradient(45deg, #aaa, #aaa 4px, #ccc 4px, #ccc 8px);
+		background: repeating-linear-gradient(45deg, var(--color-border-strong), var(--color-border-strong) 4px, var(--color-border-strong) 4px, var(--color-border-strong) 8px);
 	}
 	.range.selected {
-		background: #c25e00;
+		background: var(--color-warning);
 	}
 	.range.drafting {
-		background: #0b66d6;
+		background: var(--color-accent);
 		pointer-events: none;
 	}
 </style>

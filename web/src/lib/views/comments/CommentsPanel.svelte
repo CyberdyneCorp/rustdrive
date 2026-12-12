@@ -89,7 +89,7 @@
 		padding: 0;
 	}
 	.thread {
-		border-bottom: 1px solid #eee;
+		border-bottom: 1px solid var(--color-border);
 		padding: 0.5rem 0;
 	}
 	.thread.resolved {
@@ -100,6 +100,6 @@
 	}
 	.resolution {
 		font-size: 0.875rem;
-		color: #555;
+		color: var(--color-text-muted);
 	}
 </style>

@@ -5,7 +5,11 @@
 	import { formatDate } from '../drive/driveFormat';
 	import PublishDialogView from './PublishDialogView.svelte';
 	import SiteUrl from './SiteUrl.svelte';
+	import Badge from '../ui/Badge.svelte';
+	import EmptyState from '../ui/EmptyState.svelte';
 	import { stateLabel, targetLabel, unpublishWarning } from './sitesText';
+
+	const STATE_TONES = { building: 'warning', published: 'success', failed: 'danger', unpublished: 'neutral' } as const;
 
 	/** Route `/sites`: published sites with target, address, snapshot date and publisher; republish and unpublish. */
 	let { vm }: { vm: SitesListVM } = $props();
@@ -42,29 +46,37 @@
 	}
 </script>
 
-<h1>Published sites</h1>
+<header class="page-header">
+	<div>
+		<h1>Published sites</h1>
+		<p>Static sites served from drive folders. Publish a folder from its drive.</p>
+	</div>
+</header>
 {#if !vm.publishing}
 	<ErrorPanel presenter={vm.errors} />
 {/if}
 
 {#if vm.notice}
-	<div class="notice" role="status" tabindex="-1" bind:this={noticePanel}>
+	<div class="notice callout" role="status" tabindex="-1" bind:this={noticePanel}>
 		<p>{vm.notice.slug} was unpublished. {vm.notice.text}</p>
 		<button type="button" onclick={() => vm.dismissNotice()}>Dismiss</button>
 	</div>
 {/if}
 
 {#if vm.confirming}
-	<div class="confirm" role="alertdialog" aria-label="Unpublish site" tabindex="-1" onkeydown={onConfirmKeydown}>
+	<div class="confirm callout callout-danger" role="alertdialog" aria-label="Unpublish site" tabindex="-1" onkeydown={onConfirmKeydown}>
 		<p>Unpublish {vm.confirming.slug}? {unpublishWarning(vm.confirming)}</p>
-		<button type="button" disabled={vm.errors.busy} onclick={() => void vm.confirmUnpublish()}>Unpublish</button>
+		<button type="button" class="button-danger" disabled={vm.errors.busy} onclick={() => void vm.confirmUnpublish()}>Unpublish</button>
 		<button type="button" bind:this={cancelButton} onclick={cancelUnpublish}>Cancel</button>
 	</div>
 {/if}
 
 {#if vm.loaded && vm.sites.length === 0 && !vm.nextPageToken}
-	<p class="empty">No published sites. Publish a folder from its drive.</p>
+	<div class="table-card">
+		<EmptyState icon="sites" title="No published sites." hint="Publish a folder from its drive." />
+	</div>
 {:else if vm.sites.length > 0}
+	<div class="table-card">
 	<table class="sites">
 		<thead>
 			<tr>
@@ -80,25 +92,26 @@
 		<tbody>
 			{#each vm.sites as site (site.id)}
 				<tr data-testid="site">
-					<td>{site.slug}</td>
+					<td class="slug">{site.slug}</td>
 					<td>{targetLabel(site.target)}</td>
 					<td><SiteUrl url={site.url} /></td>
-					<td>{stateLabel(site.state)}</td>
+					<td><Badge tone={STATE_TONES[site.state]}>{stateLabel(site.state)}</Badge></td>
 					<td>{formatDate(site.publishedAt)}</td>
 					<td>{site.publishedBy}</td>
 					<td class="actions">
 						{#if vm.canPublish}
-							<button type="button" aria-label={`Republish ${site.slug}`} onclick={() => vm.republish(site)}>Republish</button>
-							<button type="button" aria-label={`Unpublish ${site.slug}`} onclick={(event) => askUnpublish(event, site)}>Unpublish</button>
+							<button type="button" class="button-sm" aria-label={`Republish ${site.slug}`} onclick={() => vm.republish(site)}>Republish</button>
+							<button type="button" class="button-sm button-danger" aria-label={`Unpublish ${site.slug}`} onclick={(event) => askUnpublish(event, site)}>Unpublish</button>
 						{/if}
 					</td>
 				</tr>
 			{/each}
 		</tbody>
 	</table>
+	</div>
 {/if}
 {#if vm.nextPageToken}
-	<button type="button" disabled={vm.errors.busy} onclick={() => void vm.loadMore()}>Load more</button>
+	<div class="more"><button type="button" disabled={vm.errors.busy} onclick={() => void vm.loadMore()}>Load more</button></div>
 {/if}
 
 {#if vm.publishing}
@@ -106,50 +119,16 @@
 {/if}
 
 <style>
-	.empty {
-		color: #555;
-	}
-	.notice,
-	.confirm {
-		display: flex;
-		gap: 0.5rem;
-		align-items: center;
-		flex-wrap: wrap;
-		border-radius: 4px;
-		padding: 0.5rem 0.75rem;
-		margin: 0.75rem 0;
-	}
 	.notice {
-		border: 1px solid #2e7d32;
+		border-left-color: var(--color-success);
+		background: var(--color-success-soft);
 	}
-	.confirm {
-		border: 1px solid #c62828;
+	.slug {
+		font-weight: 600;
 	}
-	.notice p,
-	.confirm p {
-		margin: 0;
-		flex-basis: 100%;
-	}
-	.sites {
-		width: 100%;
-		border-collapse: collapse;
-		margin-top: 0.75rem;
-	}
-	.sites th,
-	.sites td {
-		text-align: left;
-		padding: 0.25rem 0.5rem;
-		border-bottom: 1px solid #eee;
-		overflow-wrap: anywhere;
-	}
-	.actions {
-		white-space: nowrap;
-	}
-	.visually-hidden {
-		position: absolute;
-		width: 1px;
-		height: 1px;
-		overflow: hidden;
-		clip-path: inset(50%);
+	.more {
+		display: flex;
+		justify-content: center;
+		margin-top: var(--space-4);
 	}
 </style>

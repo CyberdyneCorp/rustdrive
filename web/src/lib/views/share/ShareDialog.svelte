@@ -5,7 +5,7 @@
 	import LinkManager from '../links/LinkManager.svelte';
 	import ShareAddForm from './ShareAddForm.svelte';
 	import ShareGrantList from './ShareGrantList.svelte';
-	import ShareModal from './ShareModal.svelte';
+	import Dialog from '../ui/Dialog.svelte';
 	import ShareTransferForm from './ShareTransferForm.svelte';
 
 	/**
@@ -23,7 +23,7 @@
 	const title = $derived(vm.file ? `Share “${vm.file.name}”` : 'Share');
 </script>
 
-<ShareModal {title} {onClose}>
+<Dialog {title} {onClose}>
 	<ErrorPanel presenter={vm.errors} />
 	{#if vm.conflict}
 		<div class="conflict" role="alert">
@@ -47,13 +47,13 @@
 	{:else}
 		<p role="status">Loading…</p>
 	{/if}
-</ShareModal>
+</Dialog>
 
 <style>
 	.conflict {
-		border: 1px solid #b26a00;
-		background: #fff8e1;
-		border-radius: 4px;
+		border: 1px solid var(--color-warning);
+		background: var(--color-warning-soft);
+		border-radius: var(--radius-md);
 		padding: 0.5rem 0.75rem;
 		margin: 0.75rem 0;
 	}
@@ -61,7 +61,7 @@
 		margin: 0 0 0.5rem;
 	}
 	.read-only {
-		color: #555;
+		color: var(--color-text-muted);
 		font-size: 0.875rem;
 	}
 </style>

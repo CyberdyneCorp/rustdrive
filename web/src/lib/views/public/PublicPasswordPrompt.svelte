@@ -46,15 +46,25 @@
 	.password {
 		display: flex;
 		flex-direction: column;
-		gap: 0.5rem;
-		max-width: 22rem;
+		gap: var(--space-3);
+		max-width: 24rem;
+		margin: var(--space-7) auto 0;
+		padding: var(--space-6);
+		background: var(--color-surface);
+		border: 1px solid var(--color-border);
+		border-radius: var(--radius-lg);
+		box-shadow: var(--shadow-sm);
+	}
+	.password > p:first-child {
+		margin: 0;
+		font-weight: 600;
 	}
 	label {
 		display: flex;
 		flex-direction: column;
 	}
 	.rejected {
-		color: #c62828;
+		color: var(--color-danger);
 		margin: 0;
 	}
 </style>

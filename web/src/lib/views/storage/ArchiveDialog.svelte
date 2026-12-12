@@ -4,7 +4,7 @@
 	import type { ArchiveDialogVM } from '$lib/viewmodels/storage/ArchiveDialogVM.svelte';
 	import ErrorPanel from '../ErrorPanel.svelte';
 	import { formatSize } from '../drive/driveFormat';
-	import ShareModal from '../share/ShareModal.svelte';
+	import Dialog from '../ui/Dialog.svelte';
 
 	/**
 	 * The Arweave archive dialog: the server's estimate (mode, size, cost, balance, permanence
@@ -19,7 +19,7 @@
 	const ar = (winston: string) => `${formatAr(winston)} AR`;
 </script>
 
-<ShareModal title="Archive to Arweave" {onClose}>
+<Dialog title="Archive to Arweave" {onClose}>
 	{#if vm.archived}
 		<p role="status">Archive requested. It stays pending until the network confirms it.</p>
 	{:else}
@@ -73,7 +73,7 @@
 			<button type="button" disabled={!vm.canConfirm} onclick={() => void vm.confirm()}>Archive permanently</button>
 		{/if}
 	</div>
-</ShareModal>
+</Dialog>
 
 <style>
 	fieldset {
@@ -92,11 +92,11 @@
 		margin: 0;
 	}
 	.notice {
-		border-left: 3px solid #b26a00;
+		border-left: 3px solid var(--color-warning);
 		padding-left: 0.75rem;
 	}
 	.shortfall {
-		color: #c62828;
+		color: var(--color-danger);
 	}
 	.actions {
 		display: flex;

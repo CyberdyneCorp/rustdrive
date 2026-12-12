@@ -35,13 +35,13 @@
 
 <style>
 	:global(::highlight(rustdrive-annotation)) {
-		background-color: #fff3a3;
+		background-color: var(--color-highlight);
 	}
 	:global(::highlight(rustdrive-annotation-older)) {
-		background-color: #e6e6e6;
-		text-decoration: underline dashed #888;
+		background-color: var(--color-highlight-muted);
+		text-decoration: underline dashed var(--color-text-muted);
 	}
 	:global(::highlight(rustdrive-annotation-selected)) {
-		background-color: #ffd24d;
+		background-color: var(--color-highlight-strong);
 	}
 </style>

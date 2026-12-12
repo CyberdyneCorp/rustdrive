@@ -23,7 +23,10 @@
 
 {#if queue.entries.length > 0}
 	<section class="uploads" aria-label="Uploads">
-		<h2>Uploads</h2>
+		<header>
+			<h2>Uploads</h2>
+			<button type="button" class="button-sm button-ghost" onclick={() => queue.clearFinished()}>Clear finished</button>
+		</header>
 		<ul>
 			{#each queue.entries as entry (entry.id)}
 				<li data-testid="upload-entry">
@@ -38,51 +41,72 @@
 						{/if}
 					</span>
 					{#if entry.status === 'uploading'}
-						<button type="button" onclick={() => void queue.pause(entry)}>Pause</button>
+						<button type="button" class="button-sm" onclick={() => void queue.pause(entry)}>Pause</button>
 					{/if}
 					{#if entry.status === 'paused' || entry.status === 'failed'}
-						<button type="button" onclick={() => queue.resume(entry)}>Resume</button>
+						<button type="button" class="button-sm" onclick={() => queue.resume(entry)}>Resume</button>
 					{/if}
 					{#if entry.status !== 'done' && entry.status !== 'cancelled'}
-						<button type="button" onclick={() => void queue.cancel(entry)}>Cancel</button>
+						<button type="button" class="button-sm button-ghost" onclick={() => void queue.cancel(entry)}>Cancel</button>
 					{/if}
 				</li>
 			{/each}
 		</ul>
-		<button type="button" onclick={() => queue.clearFinished()}>Clear finished</button>
 	</section>
 {/if}
 
 <style>
 	.uploads {
-		border-top: 1px solid #ddd;
-		margin-top: 1rem;
-		padding-top: 0.5rem;
+		margin-top: var(--space-5);
+		background: var(--color-surface);
+		border: 1px solid var(--color-border);
+		border-radius: var(--radius-lg);
+		box-shadow: var(--shadow-sm);
+	}
+	header {
+		display: flex;
+		align-items: center;
+		justify-content: space-between;
+		padding: var(--space-2) var(--space-3) var(--space-2) var(--space-5);
+		border-bottom: 1px solid var(--color-border);
 	}
 	h2 {
-		font-size: 1rem;
+		margin: 0;
+		font-size: var(--text-md);
 	}
 	ul {
 		list-style: none;
-		padding: 0;
+		margin: 0;
+		padding: var(--space-2) var(--space-5);
 	}
 	li {
-		display: flex;
-		flex-wrap: wrap;
-		gap: 0.5rem;
+		display: grid;
+		grid-template-columns: minmax(8rem, 1fr) minmax(6rem, 12rem) auto;
+		gap: var(--space-1) var(--space-4);
 		align-items: center;
-		margin-bottom: 0.25rem;
+		padding: var(--space-2) 0;
 	}
 	.outcome {
 		display: flex;
 		flex-wrap: wrap;
-		gap: 0.5rem;
+		gap: var(--space-2);
+		grid-column: 1 / -1;
+		font-size: var(--text-sm);
+		color: var(--color-text-muted);
+	}
+	li > button {
+		justify-self: end;
 	}
 	.name {
 		font-weight: 600;
 		overflow-wrap: anywhere;
 	}
+	progress {
+		width: 100%;
+		height: 0.375rem;
+		accent-color: var(--color-accent);
+	}
 	.error {
-		color: #c62828;
+		color: var(--color-danger);
 	}
 </style>

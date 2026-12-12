@@ -2,7 +2,7 @@
 	import type { WebhooksVM } from '$lib/viewmodels/webhooks/WebhooksVM.svelte';
 	import ErrorPanel from '../ErrorPanel.svelte';
 	import RootFolderPicker from '../accessKeys/RootFolderPicker.svelte';
-	import ShareModal from '../share/ShareModal.svelte';
+	import Dialog from '../ui/Dialog.svelte';
 	import WebhookSecret from './WebhookSecret.svelte';
 
 	/** The create and edit dialog: the form, then (after a create) the one-time secret. Closing it forgets the secret. */
@@ -16,7 +16,7 @@
 	}
 </script>
 
-<ShareModal {title} onClose={() => vm.closeDialog()}>
+<Dialog {title} onClose={() => vm.closeDialog()}>
 	<ErrorPanel presenter={vm.errors} />
 	{#if vm.created}
 		<WebhookSecret secret={vm.created.secret} copied={vm.copied} onCopy={() => void vm.copy()} onDone={() => vm.closeDialog()} />
@@ -58,7 +58,7 @@
 			<button type="submit" disabled={vm.errors.busy}>{vm.editing ? 'Save' : 'Create'}</button>
 		</form>
 	{/if}
-</ShareModal>
+</Dialog>
 
 <style>
 	form {
@@ -78,16 +78,16 @@
 		flex-wrap: wrap;
 	}
 	.folder {
-		border: 1px solid #ccc;
-		border-radius: 4px;
+		border: 1px solid var(--color-border-strong);
+		border-radius: var(--radius-md);
 		padding: 0 0.25rem;
 	}
 	.hint {
-		color: #555;
+		color: var(--color-text-muted);
 		margin: 0;
 	}
 	.form-error {
-		color: #c62828;
+		color: var(--color-danger);
 		margin: 0;
 	}
 </style>
