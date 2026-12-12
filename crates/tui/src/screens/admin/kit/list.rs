@@ -12,7 +12,7 @@ use std::fmt::Debug;
 
 use termite::{Node, Table, TableColumn, TableOptions, TableRow, TextSpan, TextStyle, Widget};
 
-use super::style::{self, SELECTED, SELECTED_IDLE, Tone};
+use super::style::{self, Tone};
 use crate::keys::Action;
 
 /// Rows a table holds at most; loading more drops the oldest (K19).
@@ -374,7 +374,7 @@ fn cell_spans(cell: &Cell, selected: Option<bool>) -> Vec<TextSpan> {
     };
     if let Some(focused) = selected {
         span.style = TextStyle {
-            background: Some(if focused { SELECTED } else { SELECTED_IDLE }),
+            background: Some(style::selected(focused)),
             bold: Some(true),
             ..span.style
         };

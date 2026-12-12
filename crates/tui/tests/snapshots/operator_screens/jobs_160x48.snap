@@ -1,8 +1,8 @@
 termite snapshot v1 160x48
 -- text
 | ◆ rustdrive  console                                                                                                                   admin   ◐ dark   ? help |
-| 1 Home  2 Files  3 Activity  5 Operator                                                                                                                        |
-|━━━━━━━━━━━━━━━━━━━━━━━━━━━━━╸━━━━━━━━━━╺━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━|
+| 1 Home  2 Files  3 Activity  4 Admin  5 Operator                                                                                                               |
+|━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━╸━━━━━━━━━━╺━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━|
 |                   │ Overview  Shards  Tenants  Moves  Usage  Jobs    [ ] switch                                                                                |
 | SECTIONS          │ Job backlog · as of 09:30:00 UTC                                                                                                           |
 |                   │ Total 152 queued · 7 running · 2 dead · excl. s3                                                                                           |
@@ -11,26 +11,26 @@ termite snapshot v1 160x48
 |     Browser       │  s1     blob.gc             21 ████░░░░░░░░        1     0      1 min                                                                      |
 |     Transfers     │  s1     ipfs.pin            36 ████████░░░░        2     2      2 min                                                                      |
 |  3 Activity       │  s1     site.build          51 ████████████        0     0      3 min                                                                      |
-|  5 Operator       │  s2     audit.anchor         2 ░░░░░░░░░░░░        1     0       15 s                                                                      |
-|     Overview      │  s2     blob.gc              7 █░░░░░░░░░░░        2     0       30 s                                                                      |
-|     Shards        │  s2     ipfs.pin            12 ██░░░░░░░░░░        0     0       45 s                                                                      |
-|     Tenants       │  s2     site.build          17 ████░░░░░░░░        1     0      1 min                                                                      |
-|     Moves         │  s3    no report: did not answer (timeout)                                                                                                 |
+|  4 Admin          │  s2     audit.anchor         2 ░░░░░░░░░░░░        1     0       15 s                                                                      |
+|     Jobs          │  s2     blob.gc              7 █░░░░░░░░░░░        2     0       30 s                                                                      |
+|     Keys          │  s2     ipfs.pin            12 ██░░░░░░░░░░        0     0       45 s                                                                      |
+|     Groups        │  s2     site.build          17 ████░░░░░░░░        1     0      1 min                                                                      |
+|     Audit         │  s3    no report: did not answer (timeout)                                                                                                 |
+|     Egress        │                                                                                                                                            |
+|     Webhooks      │                                                                                                                                            |
+|     Hooks         │                                                                                                                                            |
+|     Credits       │                                                                                                                                            |
+|     IPFS          │                                                                                                                                            |
+|     Buckets       │                                                                                                                                            |
+|     Access keys   │                                                                                                                                            |
+|     Sites         │                                                                                                                                            |
+|  5 Operator       │                                                                                                                                            |
+|     Overview      │                                                                                                                                            |
+|     Shards        │                                                                                                                                            |
+|     Tenants       │                                                                                                                                            |
+|     Moves         │                                                                                                                                            |
 |     Usage         │                                                                                                                                            |
 |   › Jobs          │                                                                                                                                            |
-|                   │                                                                                                                                            |
-|                   │                                                                                                                                            |
-|                   │                                                                                                                                            |
-|                   │                                                                                                                                            |
-|                   │                                                                                                                                            |
-|                   │                                                                                                                                            |
-|                   │                                                                                                                                            |
-|                   │                                                                                                                                            |
-|                   │                                                                                                                                            |
-|                   │                                                                                                                                            |
-|                   │                                                                                                                                            |
-|                   │                                                                                                                                            |
-|                   │                                                                                                                                            |
 |                   │                                                                                                                                            |
 |                   │                                                                                                                                            |
 |                   │                                                                                                                                            |
@@ -50,8 +50,8 @@ termite snapshot v1 160x48
 | j down   k up   g g top   G bottom   q quit   Esc back   / search                                                                                              |
 -- styles
 |ABBBBBBBBBBBCCCCCCCCCAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAADDDDDDDEEEEEEEEEEEEEEEEEA|
-|FFFFFFFFFFFFFFFFFFFFFFFFFFFFFGGGGGGGGGGGGHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHH|
-|IIIIIIIIIIIIIIIIIIIIIIIIIIIIIIJJJJJJJJJJIIIIIIIIIIIIIIIIIIIIIIIIIIIIIIIIIIIIIIIIIIIIIIIIIIIIIIIIIIIIIIIIIIIIIIIIIIIIIIIIIIIIIIIIIIIIIIIIIIIIIIIIIIIIIIIIIIIIIIII|
+|FFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFGGGGGGGGGGGGHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHH|
+|IIIIIIIIIIIIIIIIIIIIIIIIIIIIIIIIIIIIIIIJJJJJJJJJJIIIIIIIIIIIIIIIIIIIIIIIIIIIIIIIIIIIIIIIIIIIIIIIIIIIIIIIIIIIIIIIIIIIIIIIIIIIIIIIIIIIIIIIIIIIIIIIIIIIIIIIIIIIIIII|
 |AAAAAAAAAAAAAAAAAAAKHFFFFFFFFHHFFFFFFHHFFFFFFFHHFFFFFHHFFFFFHLDDDDLHFFFFFFFFFFFFHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHH|
 |ACCCCCCCCAAAAAAAAAAKHMMMMMMMMMMMFFFFFFFFFFFFFFFFFFFFFHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHH|
 |AAAAAAAAAAAAAAAAAAAKHFFFFFFMMMFFFFFFFFFFMFFFFFFFFFFFNFFFFFOOOOOOOOOOOHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHH|
@@ -60,26 +60,26 @@ termite snapshot v1 160x48
 |ABBBBPPPPPPPAAAAAAAKHFMMMMMMMaaaaaaaaaaaaaaaaaaaaaaabbbbccccccccccddddddddQQQQQQFFFFFFFFFFHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHH|
 |ABBBBPPPPPPPPPAAAAAKHFMMMMMMMaaaaaaaaaaaaaaaaaaaaaaabbbbbbbbccccccddddddddNNNNNNFFFFFFFFFFHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHH|
 |AAPPPPPPPPPPAAAAAAAKHFMMMMMMMaaaaaaaaaaaaaaaaaaaaaaabbbbbbbbbbbbccddddddddQQQQQQFFFFFFFFFFHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHH|
-|ALDDDDDDDDDDLLLLLLAKHFMMMMMMMaaaaaaaaaaaaaaaaaaaaaaaccccccccccccccddddddddQQQQQQFFFFFFFFFFHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHH|
-|ABBBBPPPPPPPPAAAAAAKHFMMMMMMMaaaaaaaaaaaaaaaaaaaaaaabcccccccccccccddddddddQQQQQQFFFFFFFFFFHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHH|
-|ABBBBPPPPPPAAAAAAAAKHFMMMMMMMaaaaaaaaaaaaaaaaaaaaaaabbccccccccccccddddddddQQQQQQFFFFFFFFFFHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHH|
-|ABBBBPPPPPPPAAAAAAAKHFMMMMMMMaaaaaaaaaaaaaaaaaaaaaaabbbbccccccccccddddddddQQQQQQFFFFFFFFFFHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHH|
+|AAPPPPPPPAAAAAAAAAAKHFMMMMMMMaaaaaaaaaaaaaaaaaaaaaaaccccccccccccccddddddddQQQQQQFFFFFFFFFFHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHH|
+|ABBBBPPPPAAAAAAAAAAKHFMMMMMMMaaaaaaaaaaaaaaaaaaaaaaabcccccccccccccddddddddQQQQQQFFFFFFFFFFHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHH|
+|ABBBBPPPPAAAAAAAAAAKHFMMMMMMMaaaaaaaaaaaaaaaaaaaaaaabbccccccccccccddddddddQQQQQQFFFFFFFFFFHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHH|
+|ABBBBPPPPPPAAAAAAAAKHFMMMMMMMaaaaaaaaaaaaaaaaaaaaaaabbbbccccccccccddddddddQQQQQQFFFFFFFFFFHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHH|
 |ABBBBPPPPPAAAAAAAAAKHFbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHH|
+|ABBBBPPPPPPAAAAAAAAKHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHH|
+|ABBBBPPPPPPPPAAAAAAKHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHH|
+|ABBBBPPPPPAAAAAAAAAKHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHH|
+|ABBBBPPPPPPPAAAAAAAKHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHH|
+|ABBBBPPPPAAAAAAAAAAKHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHH|
+|ABBBBPPPPPPPAAAAAAAKHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHH|
+|ABBBBPPPPPPPPPPPAAAKHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHH|
+|ABBBBPPPPPAAAAAAAAAKHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHH|
+|ALDDDDDDDDDDLLLLLLAKHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHH|
+|ABBBBPPPPPPPPAAAAAAKHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHH|
+|ABBBBPPPPPPAAAAAAAAKHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHH|
+|ABBBBPPPPPPPAAAAAAAKHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHH|
+|ABBBBPPPPPAAAAAAAAAKHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHH|
 |ABBBBPPPPPAAAAAAAAAKHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHH|
 |ABBBBeeeeAAAAAAAAAAKHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHH|
-|AAAAAAAAAAAAAAAAAAAKHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHH|
-|AAAAAAAAAAAAAAAAAAAKHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHH|
-|AAAAAAAAAAAAAAAAAAAKHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHH|
-|AAAAAAAAAAAAAAAAAAAKHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHH|
-|AAAAAAAAAAAAAAAAAAAKHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHH|
-|AAAAAAAAAAAAAAAAAAAKHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHH|
-|AAAAAAAAAAAAAAAAAAAKHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHH|
-|AAAAAAAAAAAAAAAAAAAKHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHH|
-|AAAAAAAAAAAAAAAAAAAKHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHH|
-|AAAAAAAAAAAAAAAAAAAKHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHH|
-|AAAAAAAAAAAAAAAAAAAKHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHH|
-|AAAAAAAAAAAAAAAAAAAKHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHH|
-|AAAAAAAAAAAAAAAAAAAKHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHH|
 |AAAAAAAAAAAAAAAAAAAKHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHH|
 |AAAAAAAAAAAAAAAAAAAKHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHH|
 |AAAAAAAAAAAAAAAAAAAKHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHH|

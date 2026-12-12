@@ -1,66 +1,75 @@
 termite snapshot v1 80x24
 -- text
-|rustdrive | Webhooks                                                            |
-|Webhooks  3 subscriptions · deliveries refresh every 15 s · Tab switches tables |
+| ◆ rustdrive  console                                   admin   ◐ dark   ? help |
+| 1 Home  2 Files  3 Activity  4 Admin                                           |
+|━━━━━━━━━━━━━━━━━━━━━━━━━━━━━╸━━━━━━━╺━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━|
+| Jobs  Keys  Groups  Audit  Egress  Webhooks  Hooks  Credits  IPFS  Buckets  Acc|
+| Webhooks  3 subscriptions · deliveries refresh every 15 s · Tab switches table |
+| s                                                                              |
 |                                                                                |
-|▸ Subscriptions                                                                 |
-|Target                               Events             Status                  |
-|https://ci.example.net/hook          file.created       ▲ failing 01-01 09:40   |
-|https://audit.partner.example.org/in every event        ● active                |
-|https://hooks.example.com/services/… file_request.uploa ✖ disabled: failures    |
+| ▸ Subscriptions                                                                |
+| Target                               Events             Status                 |
+| https://ci.example.net/hook          file.created       ▲ failing 01-01 09:40  |
+| https://audit.partner.example.org/in every event        ● active               |
+| https://hooks.example.com/services/… file_request.uploa ✖ disabled: failures   |
 |                                                                                |
-|1 of 3                                                                          |
-|  Deliveries to https://ci.example.net/hook, newest first                       |
-|When         Event                  Result             Try  Code  Error         |
-|01-01 10:00  file.created           ✖ failed           3    502   bad gateway   |
-|01-01 09:57  file.created           ✖ failed           2    —     connection ref|
-|01-01 09:54  file.created           ● succeeded        1    200                 |
-|                                                                                |
-|                                                                                |
-|                                                                                |
-|1 of 3                                                                          |
-|                                                                                |
-|                                                                                |
+| 1 of 3                                                                         |
+|   Deliveries to https://ci.example.net/hook, newest first                      |
+| When         Event                  Result             Try  Code  Error        |
+| 01-01 10:00  file.created           ✖ failed           3    502   bad gateway  |
+| 01-01 09:57  file.created           ✖ failed           2    —     connection r |
+| 01-01 09:54  file.created           ● succeeded        1    200                |
 |                                                                                |
 |                                                                                |
-|j, Down Move down | k, Up Move up | g g, Home Go to the first row | G, End Go to|
+|                                                                                |
+|                                                                                |
+| j down   k up   g g top   G bottom   r Reload   s Sort by the next column   f… |
 -- styles
-|AAAAAAAAAAAAAAAAAAAABBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBB|
-|CCCCCCCCDDDDDDDDDDDDDDDDDDDDDDDDDDDDDDDDDDDDDDDDDDDDDDDDDDDDDDDDDDDDDDDDDDDDDDDB|
-|BBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBB|
-|CCCCCCCCCCCCCCCBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBB|
-|AAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAA|
-|EEEEEEEEEEEEEEEEEEEEEEEEEEEFFFFFFFFFFGGGGGGGGGGGGFFFFFFFHHHHHHHHHHHHHHHHHHHHHFFF|
-|CCCCCCCCCCCCCCCCCCCCCCCCCCCCCCCCCCCCFDDDDDDDDDDDFFFFFFFFIIIIIIIIFFFFFFFFFFFFFFFF|
-|CCCCCCCCCCCCCCCCCCCCCCCCCCCCCCCCCCCCFDDDDDDDDDDDDDDDDDDFJJJJJJJJJJJJJJJJJJJJFFFF|
-|BBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBB|
-|DDDDDDBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBB|
-|DDDDDDDDDDDDDDDDDDDDDDDDDDDDDDDDDDDDDDDDDDDDDDDDDDDDDDDDDBBBBBBBBBBBBBBBBBBBBBBB|
-|AAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAA|
-|KKKKKKKKKKKFFLLLLLLLLLLLLFFFFFFFFFFFMMMMMMMMFFFFFFFFFFFLFFFFLLLFFFKKKKKKKKKKKFFF|
-|DDDDDDDDDDDFFFFFFFFFFFFFFFFFFFFFFFFFJJJJJJJJFFFFFFFFFFFFFFFFFFFFFFDDDDDDDDDDDDDD|
-|DDDDDDDDDDDFFFFFFFFFFFFFFFFFFFFFFFFFIIIIIIIIIIIFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFF|
-|BBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBB|
-|BBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBB|
-|BBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBB|
-|DDDDDDBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBB|
-|BBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBB|
-|BBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBB|
-|BBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBB|
-|BBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBB|
-|NNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNN|
+|ABBBBBBBBBBBCCCCCCCCCAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAADDDDDDDEEEEEEEEEEEEEEEEEA|
+|FFFFFFFFFFFFFFFFFFFFFFFFFFFFFGGGGGGGGGHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHH|
+|IIIIIIIIIIIIIIIIIIIIIIIIIIIIIIJJJJJJJIIIIIIIIIIIIIIIIIIIIIIIIIIIIIIIIIIIIIIIIIII|
+|HFFFFHHFFFFHHFFFFFFHHFFFFFHHFFFFFFHKDDDDDDDDKHFFFFFHHFFFFFFFHHFFFFHHFFFFFFFHHFFF|
+|HLLLLLLLLFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFH|
+|HFHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHH|
+|HHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHH|
+|HLLLLLLLLLLLLLLLHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHH|
+|HMMMMMMMMMMMMMMMMMMMMMMMMMMMMMMMMMMMMMMMMMMMMMMMMMMMMMMMMMMMMMMMMMMMMMMMMMMMMMMH|
+|HNNNNNNNNNNNNNNNNNNNNNNNNNNNOOOOOOOOOOPPPPPPPPPPPPOOOOOOOQQQQQQQQQQQQQQQQQQQQQOH|
+|HLLLLLLLLLLLLLLLLLLLLLLLLLLLLLLLLLLLLOFFFFFFFFFFFOOOOOOOORRRRRRRROOOOOOOOOOOOOOH|
+|HLLLLLLLLLLLLLLLLLLLLLLLLLLLLLLLLLLLLOFFFFFFFFFFFFFFFFFFOSSSSSSSSSSSSSSSSSSSSOOH|
+|HHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHH|
+|HFFFFFFHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHH|
+|HFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFHHHHHHHHHHHHHHHHHHHHHH|
+|HMMMMMMMMMMMMMMMMMMMMMMMMMMMMMMMMMMMMMMMMMMMMMMMMMMMMMMMMMMMMMMMMMMMMMMMMMMMMMMH|
+|HTTTTTTTTTTTOOUUUUUUUUUUUUOOOOOOOOOOOVVVVVVVVOOOOOOOOOOOUOOOOUUUOOOTTTTTTTTTTTOH|
+|HFFFFFFFFFFFOOOOOOOOOOOOOOOOOOOOOOOOOSSSSSSSSOOOOOOOOOOOOOOOOOOOOOOFFFFFFFFFFFFH|
+|HFFFFFFFFFFFOOOOOOOOOOOOOOOOOOOOOOOOORRRRRRRRRRROOOOOOOOOOOOOOOOOOOOOOOOOOOOOOOH|
+|HHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHH|
+|HHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHH|
+|HHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHH|
+|HHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHH|
+|ABEEEEEEEEBEEEEEEBBBEEEEEEEBEEEEEEEEEEBEEEEEEEEEEBEEEEEEEEEEEEEEEEEEEEEEEEEEEBWA|
 -- legend
-A fg=white bg=default bold
-B fg=default bg=default
-C fg=#78acff bg=default bold
-D fg=#8c94a0 bg=default
-E fg=#78acff bg=#263a60 bold
-F fg=white bg=default
-G fg=#8c94a0 bg=#263a60 bold
-H fg=#e6b040 bg=#263a60 bold
-I fg=#5ecc8c bg=default
-J fg=#f06262 bg=default bold
-K fg=#8c94a0 bg=#343840 bold
-L fg=white bg=#343840 bold
-M fg=#f06262 bg=#343840 bold
-N fg=white bg=default dim
+A fg=default bg=#12141c
+B fg=#8f97fb bg=#12141c bold
+C fg=#9ba2b4 bg=#12141c bold
+D fg=#0e1016 bg=#8f97fb bold
+E fg=#9ba2b4 bg=#12141c
+F fg=#9ba2b4 bg=#0e1016
+G fg=cyan bg=idx(4) bold
+H fg=default bg=#0e1016
+I fg=idx(8) bg=#0e1016
+J fg=cyan bg=#0e1016
+K fg=default bg=#8f97fb
+L fg=#8f97fb bg=#0e1016 bold
+M fg=#e6e8ef bg=#0e1016 bold
+N fg=#8f97fb bg=#232750 bold
+O fg=#e6e8ef bg=#0e1016
+P fg=#9ba2b4 bg=#232750 bold
+Q fg=#f5b54a bg=#232750 bold
+R fg=#57d38a bg=#0e1016
+S fg=#f47b7b bg=#0e1016 bold
+T fg=#9ba2b4 bg=#2b3040 bold
+U fg=#e6e8ef bg=#2b3040 bold
+V fg=#f47b7b bg=#2b3040 bold
+W fg=#e6e8ef bg=#12141c

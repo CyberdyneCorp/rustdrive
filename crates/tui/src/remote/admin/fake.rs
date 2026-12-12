@@ -19,8 +19,9 @@ use super::AdminRemote;
 use super::types::{
     AccessKey, Anchoring, AuditEntry, BindingChange, BucketAlias, CreatedKey, CreatedWebhook,
     Credits, Delivery, Egress, Exported, Group, HookBinding, HookComponent, HookRun, HookSample,
-    HookTest, Job, JobQuery, JobState, JobsHealth, KeyStatus, KeysHealth, Member, NewAccessKey, Page, Pinning, PinningForm,
-    Rotation, RotationState, Shred, Site, TestPhase, Verdict, Webhook, WebhookForm,
+    HookTest, Job, JobQuery, JobState, JobsHealth, KeyStatus, KeysHealth, Member, NewAccessKey,
+    Page, Pinning, PinningForm, Rotation, RotationState, Shred, Site, TestPhase, Verdict, Webhook,
+    WebhookForm,
 };
 use crate::remote::fake::{Call, FakeRemote, Inner};
 use crate::remote::{RemoteError, RemoteResult};

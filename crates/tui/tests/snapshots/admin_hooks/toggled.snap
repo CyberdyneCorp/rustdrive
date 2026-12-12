@@ -1,82 +1,93 @@
 termite snapshot v1 110x32
 -- text
-|rustdrive | Hooks                                                                                             |
-|Hooks  2 components · 2 bindings · Tab switches tables                                                        |
-|● The binding now fails open.                                                                                 |
-|  Components                                                                                                  |
-|Component          Ver  Size       State      Uploaded                                                        |
-|pii-scanner        4    178.1 KiB  bound      12-25 04:00                                                     |
-|auto-tagger        2    93.8 KiB   staged     12-25 02:00                                                     |
+| ◆ rustdrive  console                                                                 admin   ◐ dark   ? help |
+| 1 Home  2 Files  3 Activity  4 Admin                                                                         |
+|━━━━━━━━━━━━━━━━━━━━━━━━━━━━━╸━━━━━━━╺━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━|
+|                   │ Jobs  Keys  Groups  Audit  Egress  Webhooks  Hooks  Credits  IPFS  Buckets  Access keys  |
+| SECTIONS          │ Hooks  2 components · 2 bindings · Tab switches tables                                   |
+|                   │ ● The binding now fails open.                                                            |
+|  1 Home           │   Components                                                                             |
+|  2 Files          │ Component          Ver  Size       State      Uploaded                                   |
+|     Browser       │ pii-scanner        4    178.1 KiB  bound      12-25 04:00                                |
+|     Transfers     │ auto-tagger        2    93.8 KiB   staged     12-25 02:00                                |
+|  3 Activity       │                                                                                          |
+|  4 Admin          │                                                                                          |
+|     Jobs          │   Recent runs of pii-scanner                                                             |
+|     Keys          │ When         Trigger      Outcome      Time     Fuel       Reason                        |
+|     Groups        │ 01-01 10:00  pre_commit   ● accepted   14 ms    40000                                    |
+|     Audit         │ 01-01 09:55  pre_commit   ▲ rejected   19 ms    41337      contains a card number        |
+|     Egress        │ 01-01 09:50  test         ● accepted   11 ms    42674                                    |
+|     Webhooks      │                                                                                          |
+|   › Hooks         │ ▸ Bindings                                                                               |
+|     Credits       │ Component          Trigger      Priority Enabled  On failure                             |
+|     IPFS          │ pii-scanner        pre_commit   10       ○ off    ▲ fail open                            |
+|     Buckets       │ auto-tagger        post_commit  0        ○ off    ▲ fail open                            |
+|     Access keys   │                                                                                          |
+|     Sites         │ t test · u upload · e on/off · o fail-open · x delete binding                            |
+|                   │                                                                                          |
+|                   │                                                                                          |
+|                   │                                                                                          |
+|                   │                                                                                          |
+|                   │                                                                                          |
+|                   │                                                                                          |
 |                                                                                                              |
-|                                                                                                              |
-|  Recent runs of pii-scanner                                                                                  |
-|When         Trigger      Outcome      Time     Fuel       Reason                                             |
-|01-01 10:00  pre_commit   ● accepted   14 ms    40000                                                         |
-|01-01 09:55  pre_commit   ▲ rejected   19 ms    41337      contains a card number                             |
-|01-01 09:50  test         ● accepted   11 ms    42674                                                         |
-|                                                                                                              |
-|▸ Bindings                                                                                                    |
-|Component          Trigger      Priority Enabled  On failure                                                  |
-|pii-scanner        pre_commit   10       ○ off    ▲ fail open                                                 |
-|auto-tagger        post_commit  0        ○ off    ▲ fail open                                                 |
-|                                                                                                              |
-|t test · u upload · e on/off · o fail-open · x delete binding                                                 |
-|                                                                                                              |
-|                                                                                                              |
-|                                                                                                              |
-|                                                                                                              |
-|                                                                                                              |
-|                                                                                                              |
-|                                                                                                              |
-|                                                                                                              |
-|                                                                                                              |
-|                                                                                                              |
-|j, Down Move down | k, Up Move up | g g, Home Go to the first row | G, End Go to the last row | r Reload | s S|
+| j down   k up   g g top   G bottom   r Reload   s Sort by the next column   f Filter the rows                |
 -- styles
-|AAAAAAAAAAAAAAAAABBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBB|
-|CCCCCDDDDDDDDDDDDDDDDDDDDDDDDDDDDDDDDDDDDDDDDDDDDDDDDDBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBB|
-|EEEEEEEEEEEEEEEEEEEEEEEEEEEEEBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBB|
-|DDDDDDDDDDDDBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBB|
-|AAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAABBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBB|
-|FFFFFFFFFFFGGGGGGGGFGGGGFFFFFFFFFGGHHHHHGGGGGGIIIIIIIIIIIGGBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBB|
-|AAAAAAAAAAAGGGGGGGGGGGGGGGGGGGGGGGGDDDDDDGGGGGDDDDDDDDDDDGGBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBB|
-|BBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBB|
-|BBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBB|
-|DDDDDDDDDDDDDDDDDDDDDDDDDDDDBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBB|
-|AAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAABBBBBBBBBBBBBBBBBBBB|
-|IIIIIIIIIIIGGFFFFFFFFFFGGGHHHHHHHHHHGGGFFFFFGGGGFFFFFGGGGGGGGGGGGGGGGGGGGGGGGGGGGGGGGGGGGGBBBBBBBBBBBBBBBBBBBB|
-|DDDDDDDDDDDGGGGGGGGGGGGGGGJJJJJJJJJJGGGGGGGGGGGGGGGGGGGGGGGDDDDDDDDDDDDDDDDDDDDDDGGGGGGGGGBBBBBBBBBBBBBBBBBBBB|
-|DDDDDDDDDDDGGGGGGGGGGGGGGGEEEEEEEEEEGGGGGGGGGGGGGGGGGGGGGGGGGGGGGGGGGGGGGGGGGGGGGGGGGGGGGGBBBBBBBBBBBBBBBBBBBB|
-|BBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBB|
-|CCCCCCCCCCBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBB|
-|AAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAABBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBB|
-|KKKKKKKKKKKGGGGGGGGKKKKKKKKKKGGGKKGGGGGGGLLLLLGGGGMMMMMMMMMMMGGGGBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBB|
-|AAAAAAAAAAAGGGGGGGGGGGGGGGGGGGGGGGGGGGGGGDDDDDGGGGJJJJJJJJJJJGGGGBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBB|
-|BBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBB|
-|DDDDDDDDDDDDDDDDDDDDDDDDDDDDDDDDDDDDDDDDDDDDDDDDDDDDDDDDDDDDDBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBB|
-|BBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBB|
-|BBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBB|
-|BBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBB|
-|BBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBB|
-|BBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBB|
-|BBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBB|
-|BBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBB|
-|BBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBB|
-|BBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBB|
-|BBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBB|
-|NNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNN|
+|ABBBBBBBBBBBCCCCCCCCCAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAADDDDDDDEEEEEEEEEEEEEEEEEA|
+|FFFFFFFFFFFFFFFFFFFFFFFFFFFFFGGGGGGGGGHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHH|
+|IIIIIIIIIIIIIIIIIIIIIIIIIIIIIIJJJJJJJIIIIIIIIIIIIIIIIIIIIIIIIIIIIIIIIIIIIIIIIIIIIIIIIIIIIIIIIIIIIIIIIIIIIIIIII|
+|AAAAAAAAAAAAAAAAAAAKHFFFFHHFFFFHHFFFFFFHHFFFFFHHFFFFFFHHFFFFFFFFHLDDDDDLHFFFFFFFHHFFFFHHFFFFFFFHHFFFFFFFFFFFHH|
+|ACCCCCCCCAAAAAAAAAAKHMMMMMFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHH|
+|AAAAAAAAAAAAAAAAAAAKHNNNNNNNNNNNNNNNNNNNNNNNNNNNNNHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHH|
+|AAOOOOOOAAAAAAAAAAAKHFFFFFFFFFFFFHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHH|
+|AAOOOOOOOAAAAAAAAAAKHPPPPPPPPPPPPPPPPPPPPPPPPPPPPPPPPPPPPPPPPPPPPPPPPPPPPPPPPPPPHHHHHHHHHHHHHHHHHHHHHHHHHHHHHH|
+|ABBBBOOOOOOOAAAAAAAKHQQQQQQQQQQQRRRRRRRRQRRRRQQQQQQQQQRRSSSSSRRRRRRTTTTTTTTTTTRRHHHHHHHHHHHHHHHHHHHHHHHHHHHHHH|
+|ABBBBOOOOOOOOOAAAAAKHPPPPPPPPPPPRRRRRRRRRRRRRRRRRRRRRRRRFFFFFFRRRRRFFFFFFFFFFFRRHHHHHHHHHHHHHHHHHHHHHHHHHHHHHH|
+|AAOOOOOOOOOOAAAAAAAKHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHH|
+|ALDDDDDDDLLLLLLLLLAKHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHH|
+|ABBBBOOOOAAAAAAAAAAKHFFFFFFFFFFFFFFFFFFFFFFFFFFFFHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHH|
+|ABBBBOOOOAAAAAAAAAAKHPPPPPPPPPPPPPPPPPPPPPPPPPPPPPPPPPPPPPPPPPPPPPPPPPPPPPPPPPPPPPPPPPPPPPPPPPPPPPPPPPPPPPPPPH|
+|ABBBBOOOOOOAAAAAAAAKHTTTTTTTTTTTRRQQQQQQQQQQRRRSSSSSSSSSSRRRQQQQQRRRRQQQQQRRRRRRRRRRRRRRRRRRRRRRRRRRRRRRRRRRRH|
+|ABBBBOOOOOAAAAAAAAAKHFFFFFFFFFFFRRRRRRRRRRRRRRRUUUUUUUUUURRRRRRRRRRRRRRRRRRRRRRRFFFFFFFFFFFFFFFFFFFFFFRRRRRRRH|
+|ABBBBOOOOOOAAAAAAAAKHFFFFFFFFFFFRRRRRRRRRRRRRRRNNNNNNNNNNRRRRRRRRRRRRRRRRRRRRRRRRRRRRRRRRRRRRRRRRRRRRRRRRRRRRH|
+|ABBBBOOOOOOOOAAAAAAKHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHH|
+|ABBBBVVVVVAAAAAAAAAKHMMMMMMMMMMHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHH|
+|ABBBBOOOOOOOAAAAAAAKHPPPPPPPPPPPPPPPPPPPPPPPPPPPPPPPPPPPPPPPPPPPPPPPPPPPPPPPPPPPPPPPPPHHHHHHHHHHHHHHHHHHHHHHHH|
+|ABBBBOOOOAAAAAAAAAAKHWWWWWWWWWWWRRRRRRRRWWWWWWWWWWRRRWWRRRRRRRXXXXXRRRRYYYYYYYYYYYRRRRHHHHHHHHHHHHHHHHHHHHHHHH|
+|ABBBBOOOOOOOAAAAAAAKHPPPPPPPPPPPRRRRRRRRRRRRRRRRRRRRRRRRRRRRRRFFFFFRRRRUUUUUUUUUUURRRRHHHHHHHHHHHHHHHHHHHHHHHH|
+|ABBBBOOOOOOOOOOOAAAKHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHH|
+|ABBBBOOOOOAAAAAAAAAKHFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFHHHHHHHHHHHHHHHHHHHHHHHHHHHH|
+|AAAAAAAAAAAAAAAAAAAKHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHH|
+|AAAAAAAAAAAAAAAAAAAKHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHH|
+|AAAAAAAAAAAAAAAAAAAKHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHH|
+|AAAAAAAAAAAAAAAAAAAKHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHH|
+|AAAAAAAAAAAAAAAAAAAKHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHH|
+|AAAAAAAAAAAAAAAAAAAKHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHH|
+|HHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHH|
+|ABEEEEEEEEBEEEEEEBBBEEEEEEEBEEEEEEEEEEBEEEEEEEEEEBEEEEEEEEEEEEEEEEEEEEEEEEEEEBEEEEEEEEEEEEEEEEEEEAAAAAAAAAAAAA|
 -- legend
-A fg=white bg=default bold
-B fg=default bg=default
-C fg=#78acff bg=default bold
-D fg=#8c94a0 bg=default
-E fg=#5ecc8c bg=default
-F fg=white bg=#343840 bold
-G fg=white bg=default
-H fg=#5ecc8c bg=#343840 bold
-I fg=#8c94a0 bg=#343840 bold
-J fg=#e6b040 bg=default
-K fg=white bg=#263a60 bold
-L fg=#8c94a0 bg=#263a60 bold
-M fg=#e6b040 bg=#263a60 bold
-N fg=white bg=default dim
+A fg=default bg=#12141c
+B fg=#8f97fb bg=#12141c bold
+C fg=#9ba2b4 bg=#12141c bold
+D fg=#0e1016 bg=#8f97fb bold
+E fg=#9ba2b4 bg=#12141c
+F fg=#9ba2b4 bg=#0e1016
+G fg=cyan bg=idx(4) bold
+H fg=default bg=#0e1016
+I fg=idx(8) bg=#0e1016
+J fg=cyan bg=#0e1016
+K fg=#2b3040 bg=#12141c
+L fg=default bg=#8f97fb
+M fg=#8f97fb bg=#0e1016 bold
+N fg=#57d38a bg=#0e1016
+O fg=#e6e8ef bg=#12141c
+P fg=#e6e8ef bg=#0e1016 bold
+Q fg=#e6e8ef bg=#2b3040 bold
+R fg=#e6e8ef bg=#0e1016
+S fg=#57d38a bg=#2b3040 bold
+T fg=#9ba2b4 bg=#2b3040 bold
+U fg=#f5b54a bg=#0e1016
+V fg=#8f97fb bg=#12141c
+W fg=#e6e8ef bg=#232750 bold
+X fg=#9ba2b4 bg=#232750 bold
+Y fg=#f5b54a bg=#232750 bold

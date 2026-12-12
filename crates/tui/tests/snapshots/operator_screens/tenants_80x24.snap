@@ -1,8 +1,8 @@
 termite snapshot v1 80x24
 -- text
 | ◆ rustdrive  console                                   admin   ◐ dark   ? help |
-| 1 Home  2 Files  3 Activity  5 Operator                                        |
-|━━━━━━━━━━━━━━━━━━━━━━━━━━━━━╸━━━━━━━━━━╺━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━|
+| 1 Home  2 Files  3 Activity  4 Admin  5 Operator                               |
+|━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━╸━━━━━━━━━━╺━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━|
 | Overview  Shards  Tenants  Moves  Usage  Jobs    [ ] switch                    |
 | Tenants · as of 09:30:00 UTC                                                   |
 | shard all  state all  order listed  f shard · t state · s order loaded · Ente… |
@@ -26,8 +26,8 @@ termite snapshot v1 80x24
 | j down   k up   g g top   G bottom   Enter Open the tenant's detail   f Filte… |
 -- styles
 |ABBBBBBBBBBBCCCCCCCCCAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAADDDDDDDEEEEEEEEEEEEEEEEEA|
-|FFFFFFFFFFFFFFFFFFFFFFFFFFFFFGGGGGGGGGGGGHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHH|
-|IIIIIIIIIIIIIIIIIIIIIIIIIIIIIIJJJJJJJJJJIIIIIIIIIIIIIIIIIIIIIIIIIIIIIIIIIIIIIIII|
+|FFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFGGGGGGGGGGGGHHHHHHHHHHHHHHHHHHHHHHHHHHHHHH|
+|IIIIIIIIIIIIIIIIIIIIIIIIIIIIIIIIIIIIIIIJJJJJJJJJJIIIIIIIIIIIIIIIIIIIIIIIIIIIIIII|
 |HFFFFFFFFHHFFFFFFHKDDDDDDDKHFFFFFHHFFFFFHHFFFFHHFFFFFFFFFFFFHHHHHHHHHHHHHHHHHHHH|
 |HLLLLLLLFFFFFFFFFFFFFFFFFFFFFHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHH|
 |HFFFFFFMMMMMFFFFFFMMMMMFFFFFFMMMMMMMMFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFNH|

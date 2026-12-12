@@ -2,7 +2,11 @@
 //! [`Tone`], so a theme (K15) maps these few tones, not each screen. A tone always comes with a
 //! glyph or word as well, so state never rests on color alone.
 
+use std::cell::Cell;
+
 use termite::{Color, Node, RichText, TextSpan, TextStyle, TextTarget};
+
+use crate::theme::{Palette, Theme, palette};
 
 /// What a piece of text means.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
@@ -23,25 +27,71 @@ pub enum Tone {
     Strong,
 }
 
-const GREEN: Color = Color::Rgb(94, 204, 140);
-const AMBER: Color = Color::Rgb(230, 176, 64);
-const RED: Color = Color::Rgb(240, 98, 98);
-const GREY: Color = Color::Rgb(140, 148, 160);
-const BLUE: Color = Color::Rgb(120, 172, 255);
-/// The selected row's background.
-pub const SELECTED: Color = Color::Rgb(38, 58, 96);
-/// The selected row of a pane without focus.
-pub const SELECTED_IDLE: Color = Color::Rgb(52, 56, 64);
+/// The colors of the tones and of the selected row, from the active theme's palette (K15).
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+struct Tones {
+    ok: Color,
+    warn: Color,
+    bad: Color,
+    muted: Color,
+    accent: Color,
+    selected: Color,
+    selected_idle: Color,
+}
+
+impl Tones {
+    fn of(palette: &Palette) -> Self {
+        Self {
+            ok: palette.success.color(),
+            warn: palette.warning.color(),
+            bad: palette.danger.color(),
+            muted: palette.muted.color(),
+            accent: palette.accent.color(),
+            selected: palette.selected.color(),
+            selected_idle: palette.border.color(),
+        }
+    }
+}
+
+thread_local! {
+    /// The palette the section is being drawn in; see [`with_palette`].
+    static TONES: Cell<Tones> = Cell::new(Tones::of(&palette(Theme::default())));
+}
+
+/// Draws the Admin section in `palette`: every [`Tone`] and selected row built inside `draw`
+/// takes its colors from it. The root's view calls this around the section's view, so the
+/// screens need no palette argument.
+pub fn with_palette<T>(palette: &Palette, draw: impl FnOnce() -> T) -> T {
+    let previous = TONES.with(|tones| tones.replace(Tones::of(palette)));
+    let drawn = draw();
+    TONES.with(|tones| tones.set(previous));
+    drawn
+}
+
+fn tones() -> Tones {
+    TONES.with(Cell::get)
+}
+
+/// The selected row's background: brighter in the focused pane.
+pub fn selected(focused: bool) -> Color {
+    let tones = tones();
+    if focused {
+        tones.selected
+    } else {
+        tones.selected_idle
+    }
+}
 
 impl Tone {
     pub fn style(self) -> TextStyle {
+        let tones = tones();
         let (foreground, bold) = match self {
             Self::Plain => (None, None),
-            Self::Ok => (Some(GREEN), None),
-            Self::Warn => (Some(AMBER), None),
-            Self::Bad => (Some(RED), Some(true)),
-            Self::Muted => (Some(GREY), None),
-            Self::Accent => (Some(BLUE), Some(true)),
+            Self::Ok => (Some(tones.ok), None),
+            Self::Warn => (Some(tones.warn), None),
+            Self::Bad => (Some(tones.bad), Some(true)),
+            Self::Muted => (Some(tones.muted), None),
+            Self::Accent => (Some(tones.accent), Some(true)),
             Self::Strong => (None, Some(true)),
         };
         TextStyle {

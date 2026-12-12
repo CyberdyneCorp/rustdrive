@@ -1,7 +1,7 @@
 termite snapshot v1 80x16
 -- text
 | ◆ rustdrive  console                                           ◐ dark   ? help |
-| 1 Home  2 Files  3 Activity                                                    |
+| 1 Home  2 Files  3 Activity  4 Admin                                           |
 |━━━━━━━━╸━━━━━━━╺━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━|
 | Browser  Transfers    [ ] switch                                               |
 | :audit_                                                                        |
@@ -18,7 +18,7 @@ termite snapshot v1 80x16
 | Down down   Up up   Home top   End bottom   Enter submit   Tab Next field   C… |
 -- styles
 |ABBBBBBBBBBBCCCCCCCCCAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAADDDDDDDDDDDDDDDA|
-|EEEEEEEEFFFFFFFFFEEEEEEEEEEEEGGGGGGGGGGGGGGGGGGGGGGGGGGGGGGGGGGGGGGGGGGGGGGGGGGG|
+|EEEEEEEEFFFFFFFFFEEEEEEEEEEEEEEEEEEEEEGGGGGGGGGGGGGGGGGGGGGGGGGGGGGGGGGGGGGGGGGG|
 |HHHHHHHHHIIIIIIIHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHH|
 |JKKKKKKKJGEEEEEEEEEGGEEEEEEEEEEEEGGGGGGGGGGGGGGGGGGGGGGGGGGGGGGGGGGGGGGGGGGGGGGG|
 |GLLLLLLLGGGGGGGGGGGGGGGGGGGGGGGGGGGGGGGGGGGGGGGGGGGGGGGGGGGGGGGGGGGGGGGGGGGGGGGG|

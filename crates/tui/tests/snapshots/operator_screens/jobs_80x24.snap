@@ -1,8 +1,8 @@
 termite snapshot v1 80x24
 -- text
 | ◆ rustdrive  console                                   admin   ◐ dark   ? help |
-| 1 Home  2 Files  3 Activity  5 Operator                                        |
-|━━━━━━━━━━━━━━━━━━━━━━━━━━━━━╸━━━━━━━━━━╺━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━|
+| 1 Home  2 Files  3 Activity  4 Admin  5 Operator                               |
+|━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━╸━━━━━━━━━━╺━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━|
 | Overview  Shards  Tenants  Moves  Usage  Jobs    [ ] switch                    |
 | Job backlog · as of 09:30:00 UTC                                               |
 | Total 152 queued · 7 running · 2 dead · excl. s3                               |
@@ -26,8 +26,8 @@ termite snapshot v1 80x24
 | j down   k up   g g top   G bottom   q quit   Esc back   / search              |
 -- styles
 |ABBBBBBBBBBBCCCCCCCCCAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAADDDDDDDEEEEEEEEEEEEEEEEEA|
-|FFFFFFFFFFFFFFFFFFFFFFFFFFFFFGGGGGGGGGGGGHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHH|
-|IIIIIIIIIIIIIIIIIIIIIIIIIIIIIIJJJJJJJJJJIIIIIIIIIIIIIIIIIIIIIIIIIIIIIIIIIIIIIIII|
+|FFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFGGGGGGGGGGGGHHHHHHHHHHHHHHHHHHHHHHHHHHHHHH|
+|IIIIIIIIIIIIIIIIIIIIIIIIIIIIIIIIIIIIIIIJJJJJJJJJJIIIIIIIIIIIIIIIIIIIIIIIIIIIIIII|
 |HFFFFFFFFHHFFFFFFHHFFFFFFFHHFFFFFHHFFFFFHKDDDDKHFFFFFFFFFFFFHHHHHHHHHHHHHHHHHHHH|
 |HLLLLLLLLLLLFFFFFFFFFFFFFFFFFFFFFHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHH|
 |HFFFFFFLLLFFFFFFFFFFLFFFFFFFFFFFMFFFFFNNNNNNNNNNNHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHH|

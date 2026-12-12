@@ -1,11 +1,11 @@
 termite snapshot v1 80x24
 -- text
 | ◆ rustdrive  console                                  admin   ◐ light   ? help |
-| 1 Home  2 Files  3 Activity  5 Operator                                        |
+| 1 Home  2 Files  3 Activity  4 Admin  5 Operator                               |
 |╸━━━━━━╺━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━|
 | ╭  Jobs  ────────────────╮╭  Keys  ────────────────╮╭  Install  ─────────────╮ |
-| │ ! 3 dead               ││ KEK v4 · xchacha20pol… ││ ●●○ 2/3 shards ready   │ |
-| │ 12 queued · oldest 42… ││ ◐ rotating v3→v4 · 18… ││ 38 tenants · 1 moving  │ |
+| │ ! 3 dead               ││ KEK v3 · xchacha20pol… ││ ●●○ 2/3 shards ready   │ |
+| │ 3 queued · oldest 12 … ││ ✓ rotated v2→v3 · 18,… ││ 38 tenants · 1 moving  │ |
 | │                        ││                        ││ 152 queued · 2 dead j… │ |
 | │                        ││                        ││ █████░░░░░░░░░ 38% of… │ |
 | ╰────────────────────────╯╰────────────────────────╯╰────────────────────────╯ |
@@ -26,11 +26,11 @@ termite snapshot v1 80x24
 | j down   k up   g g top   G bottom   l open   q quit   Esc back                |
 -- styles
 |ABBBBBBBBBBBCCCCCCCCCAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAADDDDDDDEEEEEEEEEEEEEEEEEEA|
-|FFFFFFFFGGGGGGGGGGGGGGGGGGGGGGGGGGGGGGGGGHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHH|
+|FFFFFFFFGGGGGGGGGGGGGGGGGGGGGGGGGGGGGGGGGGGGGGGGGGHHHHHHHHHHHHHHHHHHHHHHHHHHHHHH|
 |IJJJJJJIIIIIIIIIIIIIIIIIIIIIIIIIIIIIIIIIIIIIIIIIIIIIIIIIIIIIIIIIIIIIIIIIIIIIIIII|
 |HKLLLLLLLLKKKKKKKKKKKKKKKKKKLLLLLLLLKKKKKKKKKKKKKKKKKKLLLLLLLLLLLKKKKKKKKKKKKKKH|
 |HKMNNNOOOOOMMMMMMMMMMMMMMMKKMLLLLLLOOOOOOOOOOOOOOOPMKKMQQROOOOOOOOOOOOOOOOOMMMKH|
-|HKMLLOOOOOOOOOOOOOOOOOOOPMKKMSSSSSSSSSSOOOOOOOOOOOPMKKMLLOOOOOOOOOOOOOOOOOOOMMKH|
+|HKMLOOOOOOOOOOOOOOOOOOOOPMKKMSSSSSSSSSOOOOOOOOOOOOPMKKMLLOOOOOOOOOOOOOOOOOOOMMKH|
 |HKMMMMMMMMMMMMMMMMMMMMMMMMKKMMMMMMMMMMMMMMMMMMMMMMMMKKMLLLOOOOOOOOOONOOOOOOOPMKH|
 |HKMMMMMMMMMMMMMMMMMMMMMMMMKKMMMMMMMMMMMMMMMMMMMMMMMMKKMTTTTTKKKKKKKKKOOOOOOOPMKH|
 |HKKKKKKKKKKKKKKKKKKKKKKKKKKKKKKKKKKKKKKKKKKKKKKKKKKKKKKKKKKKKKKKKKKKKKKKKKKKKKKH|
@@ -68,7 +68,7 @@ O fg=#535a6e bg=#ffffff
 P fg=#1a1e29 bg=#ffffff
 Q fg=#157a3a bg=#ffffff
 R fg=#c42b2b bg=#ffffff
-S fg=#1d4ed8 bg=#ffffff bold
+S fg=#157a3a bg=#ffffff bold
 T fg=#4f46e5 bg=#ffffff
 U fg=#8f4507 bg=#ffffff
 V fg=#8f4507 bg=#ffffff bold

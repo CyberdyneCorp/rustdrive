@@ -39,11 +39,16 @@ pub const SECTION_PANES: u64 = 20;
 const BODY: u64 = 30;
 const SIDEBAR: u64 = 31;
 const SIDE_TITLE: u64 = 32;
-/// Sidebar entries: + section × 10 (the section's row) + 1 + sub-tab.
-const SIDE_ENTRIES: u64 = 40;
+/// Sidebar entries: + section × [`SIDE_STRIDE`] (the section's row) + 1 + sub-tab. After the
+/// help overlay's keys, so Admin's twelve sub-tabs fit.
+const SIDE_ENTRIES: u64 = 700;
+/// Keys per section in the sidebar: its row and up to [`MAX_TABS`] sub-tabs.
+const SIDE_STRIDE: u64 = 20;
+/// The most sub-tabs a section may have; `tests::every_section_fits_its_key_ranges` checks it.
+const MAX_TABS: usize = 19;
 const PAGE_COLUMN: u64 = 100;
 const SUBTABS: u64 = 101;
-/// Sub-tab labels: + sub-tab index.
+/// Sub-tab labels: + sub-tab index (below [`PAGE_SLIDE`]).
 const SUBTAB_ENTRIES: u64 = 110;
 /// The page, inside the node that slides it in.
 pub const PAGE_SLIDE: u64 = 130;
@@ -190,7 +195,7 @@ fn body(state: &State, p: &Palette) -> Node {
 fn sidebar(state: &State, p: &Palette) -> Node {
     let mut rows = vec![line(SIDE_TITLE, vec![strong("SECTIONS", p.muted)]).class("side-title")];
     for section in shown_sections(state) {
-        let base = SIDE_ENTRIES + (number(section) as u64 - 1) * 10;
+        let base = SIDE_ENTRIES + (number(section) as u64 - 1) * SIDE_STRIDE;
         let active_section = section == state.route.section;
         let entry = Node::label(base, format!("{} {}", number(section), section.title()));
         rows.push(entry.class(if active_section {
@@ -257,16 +262,16 @@ fn subtabs(state: &State, p: &Palette) -> Option<Node> {
 /// What a click on node `key` asks for: a sidebar entry, a sub-tab or a Home alert.
 pub fn clicked(state: &State, key: u64) -> Option<Action> {
     if let Some(offset) = key.checked_sub(SIDE_ENTRIES)
-        && offset < 50
+        && offset < SIDE_STRIDE * Section::ALL.len() as u64
     {
-        let section = *Section::ALL.get(usize::try_from(offset / 10).ok()?)?;
-        return Some(match offset % 10 {
+        let section = *Section::ALL.get(usize::try_from(offset / SIDE_STRIDE).ok()?)?;
+        return Some(match offset % SIDE_STRIDE {
             0 => Action::Section(section),
             tab => Action::Show(section.tabs().get(usize::try_from(tab - 1).ok()?)?.screen),
         });
     }
     if let Some(index) = key.checked_sub(SUBTAB_ENTRIES)
-        && index < 10
+        && index < MAX_TABS as u64
     {
         let tab = state
             .route
@@ -377,7 +382,9 @@ fn screen(state: &State, screen: ScreenId, p: &Palette) -> Node {
         ScreenId::Search => search::view(&state.search),
         ScreenId::Palette => palette::view(&state.palette),
         ScreenId::Audit => audit::view(&state.audit),
-        ScreenId::Admin(screen) => admin::view(&state.admin, screen),
+        ScreenId::Admin(screen) => {
+            admin::kit::style::with_palette(p, || admin::view(&state.admin, screen))
+        }
         ScreenId::Operator(screen) => {
             let frame = operator::Frame {
                 p,
@@ -561,4 +568,34 @@ pub fn unavailable(state: &State) -> Vec<(&'static Binding, String)> {
             }
         })
         .collect()
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn every_section_fits_its_key_ranges() {
+        for section in Section::ALL {
+            assert!(
+                section.tabs().len() <= MAX_TABS,
+                "{section:?} has too many sub-tabs"
+            );
+        }
+        assert!(SUBTAB_ENTRIES + MAX_TABS as u64 <= PAGE_SLIDE);
+        assert!((MAX_TABS as u64) < SIDE_STRIDE);
+        // The first page's keys start at 1 000 (`ScreenId::key_base`).
+        assert!(SIDE_ENTRIES + SIDE_STRIDE * Section::ALL.len() as u64 <= 1_000);
+    }
+
+    #[test]
+    fn a_click_on_the_last_admin_sub_tab_in_the_sidebar_opens_it() {
+        let admin = Section::ALL.iter().position(|s| *s == Section::Admin);
+        let tabs = Section::Admin.tabs();
+        let key = SIDE_ENTRIES + admin.unwrap_or_default() as u64 * SIDE_STRIDE + tabs.len() as u64;
+        let last = tabs.last().map(|tab| Action::Show(tab.screen));
+        assert!(last.is_some());
+        let state = State::at(Route::to(ScreenId::Home).expect("Home has a route"));
+        assert_eq!(clicked(&state, key), last);
+    }
 }

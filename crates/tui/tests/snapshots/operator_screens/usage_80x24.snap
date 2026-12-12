@@ -1,8 +1,8 @@
 termite snapshot v1 80x24
 -- text
 | ◆ rustdrive  console                                   admin   ◐ dark   ? help |
-| 1 Home  2 Files  3 Activity  5 Operator                                        |
-|━━━━━━━━━━━━━━━━━━━━━━━━━━━━━╸━━━━━━━━━━╺━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━|
+| 1 Home  2 Files  3 Activity  4 Admin  5 Operator                               |
+|━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━╸━━━━━━━━━━╺━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━|
 | Overview  Shards  Tenants  Moves  Usage  Jobs    [ ] switch                    |
 | Usage · as of 09:30:00 UTC                                                     |
 | ◌ partial: s3 did not answer (timeout) · left out of every total, not counted… |
@@ -26,8 +26,8 @@ termite snapshot v1 80x24
 | q quit   Esc back   / search   : commands                                      |
 -- styles
 |ABBBBBBBBBBBCCCCCCCCCAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAADDDDDDDEEEEEEEEEEEEEEEEEA|
-|FFFFFFFFFFFFFFFFFFFFFFFFFFFFFGGGGGGGGGGGGHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHH|
-|IIIIIIIIIIIIIIIIIIIIIIIIIIIIIIJJJJJJJJJJIIIIIIIIIIIIIIIIIIIIIIIIIIIIIIIIIIIIIIII|
+|FFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFGGGGGGGGGGGGHHHHHHHHHHHHHHHHHHHHHHHHHHHHHH|
+|IIIIIIIIIIIIIIIIIIIIIIIIIIIIIIIIIIIIIIIJJJJJJJJJJIIIIIIIIIIIIIIIIIIIIIIIIIIIIIII|
 |HFFFFFFFFHHFFFFFFHHFFFFFFFHHFFFFFHKDDDDDKHFFFFHHFFFFFFFFFFFFHHHHHHHHHHHHHHHHHHHH|
 |HLLLLLFFFFFFFFFFFFFFFFFFFFFHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHH|
 |HMMMMMMMMMMMNNFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFOH|

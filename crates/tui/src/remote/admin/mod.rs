@@ -23,8 +23,8 @@ use uuid::Uuid;
 use self::types::{
     AccessKey, Anchoring, AuditEntry, BindingChange, BucketAlias, CreatedKey, CreatedWebhook,
     Credits, Delivery, Egress, Exported, Group, HookBinding, HookComponent, HookRun, HookSample,
-    HookTest, Job, JobQuery, JobsHealth, KeyStatus, KeysHealth, Member, NewAccessKey, Page, Pinning, PinningForm, Rotation,
-    Shred, Site, Verdict, Webhook, WebhookForm,
+    HookTest, Job, JobQuery, JobsHealth, KeyStatus, KeysHealth, Member, NewAccessKey, Page,
+    Pinning, PinningForm, Rotation, Shred, Site, Verdict, Webhook, WebhookForm,
 };
 use super::{RemoteResult, unsupported};
 

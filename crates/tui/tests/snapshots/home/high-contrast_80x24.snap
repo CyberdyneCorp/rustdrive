@@ -1,11 +1,11 @@
 termite snapshot v1 80x24
 -- text
 | ◆ rustdrive  console                          admin   ◐ high-contrast   ? help |
-| 1 Home  2 Files  3 Activity  5 Operator                                        |
+| 1 Home  2 Files  3 Activity  4 Admin  5 Operator                               |
 |╸━━━━━━╺━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━|
 | ╭  Jobs  ────────────────╮╭  Keys  ────────────────╮╭  Install  ─────────────╮ |
-| │ ! 3 dead               ││ KEK v4 · xchacha20pol… ││ ●●○ 2/3 shards ready   │ |
-| │ 12 queued · oldest 42… ││ ◐ rotating v3→v4 · 18… ││ 38 tenants · 1 moving  │ |
+| │ ! 3 dead               ││ KEK v3 · xchacha20pol… ││ ●●○ 2/3 shards ready   │ |
+| │ 3 queued · oldest 12 … ││ ✓ rotated v2→v3 · 18,… ││ 38 tenants · 1 moving  │ |
 | │                        ││                        ││ 152 queued · 2 dead j… │ |
 | │                        ││                        ││ █████░░░░░░░░░ 38% of… │ |
 | ╰────────────────────────╯╰────────────────────────╯╰────────────────────────╯ |
@@ -26,11 +26,11 @@ termite snapshot v1 80x24
 | j down   k up   g g top   G bottom   l open   q quit   Esc back                |
 -- styles
 |ABBBBBBBBBBBCCCCCCCCCAAAAAAAAAAAAAAAAAAAAAAAAADDDDDDDEEEEEEEEEEEEEEEEEEEEEEEEEEA|
-|FFFFFFFFEEEEEEEEEEEEEEEEEEEEEEEEEEEEEEEEEAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAA|
+|FFFFFFFFEEEEEEEEEEEEEEEEEEEEEEEEEEEEEEEEEEEEEEEEEEAAAAAAAAAAAAAAAAAAAAAAAAAAAAAA|
 |GHHHHHHGGGGGGGGGGGGGGGGGGGGGGGGGGGGGGGGGGGGGGGGGGGGGGGGGGGGGGGGGGGGGGGGGGGGGGGGG|
 |AECCCCCCCCEEEEEEEEEEEEEEEEEECCCCCCCCEEEEEEEEEEEEEEEEEECCCCCCCCCCCEEEEEEEEEEEEEEA|
 |AEAIIIEEEEEAAAAAAAAAAAAAAAEEACCCCCCEEEEEEEEEEEEEEEEAEEAJJKEEEEEEEEEEEEEEEEEAAAEA|
-|AEACCEEEEEEEEEEEEEEEEEEEEAEEALLLLLLLLLLEEEEEEEEEEEEAEEACCEEEEEEEEEEEEEEEEEEEAAEA|
+|AEACEEEEEEEEEEEEEEEEEEEEEAEEALLLLLLLLLEEEEEEEEEEEEEAEEACCEEEEEEEEEEEEEEEEEEEAAEA|
 |AEAAAAAAAAAAAAAAAAAAAAAAAAEEAAAAAAAAAAAAAAAAAAAAAAAAEEACCCEEEEEEEEEEIEEEEEEEEAEA|
 |AEAAAAAAAAAAAAAAAAAAAAAAAAEEAAAAAAAAAAAAAAAAAAAAAAAAEEAMMMMMEEEEEEEEEEEEEEEEEAEA|
 |AEEEEEEEEEEEEEEEEEEEEEEEEEEEEEEEEEEEEEEEEEEEEEEEEEEEEEEEEEEEEEEEEEEEEEEEEEEEEEEA|
@@ -61,7 +61,7 @@ H fg=cyan bg=#000000
 I fg=#ff7070 bg=#000000 bold
 J fg=#00ff7f bg=#000000
 K fg=#ff7070 bg=#000000
-L fg=#00ffff bg=#000000 bold
+L fg=#00ff7f bg=#000000 bold
 M fg=#ffff00 bg=#000000
 N fg=#ffff00 bg=#3a3a00 bold
 O fg=#ff7070 bg=#3a3a00 bold

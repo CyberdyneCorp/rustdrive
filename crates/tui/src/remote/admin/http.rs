@@ -13,7 +13,8 @@ use async_trait::async_trait;
 use rustdrive_client::types::PageQuery;
 use rustdrive_client::types::access_keys::CreateAccessKeyRequest;
 use rustdrive_client::types::admin::{
-    AuditQuery, JobState as ApiJobState, ListJobsQuery, ShredRequest, ShredTarget, VerifyAuditRequest,
+    AuditQuery, JobState as ApiJobState, ListJobsQuery, ShredRequest, ShredTarget,
+    VerifyAuditRequest,
 };
 use rustdrive_client::types::anchoring::PutAnchoring;
 use rustdrive_client::types::bucket_aliases::CreateBucketAliasRequest;
@@ -31,8 +32,8 @@ use super::export::NewFile;
 use super::types::{
     AccessKey, Anchoring, AuditEntry, BindingChange, BucketAlias, CreatedKey, CreatedWebhook,
     Credits, Delivery, Egress, Exported, Group, HookBinding, HookComponent, HookRun, HookSample,
-    HookTest, Job, JobQuery, JobsHealth, KeyStatus, KeysHealth, Member, NewAccessKey, Page, Pinning, PinningForm, Rotation,
-    Shred, Site, Verdict, Webhook, WebhookForm,
+    HookTest, Job, JobQuery, JobsHealth, KeyStatus, KeysHealth, Member, NewAccessKey, Page,
+    Pinning, PinningForm, Rotation, Shred, Site, Verdict, Webhook, WebhookForm,
 };
 use super::{AdminRemote, local};
 use crate::remote::RemoteResult;
@@ -75,7 +76,11 @@ impl AdminRemote for HttpRemote {
         };
         let dead = client.list_jobs(&first(ApiJobState::Dead)).await?;
         let queued = client.list_jobs(&first(ApiJobState::Queued)).await?;
-        Ok(convert::jobs_health(&dead, &queued, OffsetDateTime::now_utc()))
+        Ok(convert::jobs_health(
+            &dead,
+            &queued,
+            OffsetDateTime::now_utc(),
+        ))
     }
 
     async fn keys_health(&self) -> RemoteResult<KeysHealth> {

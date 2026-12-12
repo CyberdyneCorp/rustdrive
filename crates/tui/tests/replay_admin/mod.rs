@@ -4,7 +4,7 @@
 //! The capabilities are set on the state directly: until `GET /v1/me` reports roles and scopes
 //! (B.3), signing in through the fake would fill only permissions.
 //!
-//! Set `RUSTDRIVE_CONSOLE_SHOTS` to a directory to also write each snapshot there as SVG.
+//! Set `RUSTDRIVE_TUI_SHOTS` to a directory to also write each snapshot there as SVG.
 
 #![allow(dead_code, reason = "each test file uses a part of this")]
 
@@ -192,7 +192,7 @@ pub fn snapshot(runtime: &mut Runtime, group: &str, name: &str) {
         env!("CARGO_MANIFEST_DIR")
     );
     Snapshots::new(dir).assert(&mut runtime.draw().unwrap(), name);
-    if let Ok(shots) = std::env::var("RUSTDRIVE_CONSOLE_SHOTS") {
+    if let Ok(shots) = std::env::var("RUSTDRIVE_TUI_SHOTS") {
         let shots = Snapshots::new(shots).svg(true).update(UpdateMode::Always);
         shots.assert(&mut runtime.draw().unwrap(), &format!("{group}-{name}"));
     }

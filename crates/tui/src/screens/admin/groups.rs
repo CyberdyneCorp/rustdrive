@@ -47,9 +47,9 @@ pub const BINDINGS: &[Binding] = &[
 
 /// Both tables fit half of an 80-column terminal (the panes are side by side).
 const GROUP_COLUMNS: &[Column] = &[
-    column("Group", 13),
+    column("Group", 12),
     column("Members", 7),
-    column("By", 9),
+    column("By", 8),
     column("Created", 7),
 ];
 const MEMBER_COLUMNS: &[Column] = &[
