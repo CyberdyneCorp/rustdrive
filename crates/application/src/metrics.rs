@@ -8,6 +8,7 @@
 //! Throughput counts **plaintext** bytes through the encrypting and decrypting streams, per
 //! node and per [`Interface`]: what a 1 GB download moves.
 
+use std::sync::atomic::{AtomicU64, Ordering};
 use std::time::Duration;
 
 use futures::TryStreamExt as _;
@@ -60,14 +61,29 @@ impl Interface {
     }
 }
 
+/// This process's plaintext bytes received and sent, every interface together: the operator
+/// overview's node figures (tui-console K13), readable without a metrics recorder.
+static NODE_UPLOADED: AtomicU64 = AtomicU64::new(0);
+static NODE_DOWNLOADED: AtomicU64 = AtomicU64::new(0);
+
 /// Counts `bytes` received by an upload through `interface`.
 pub fn record_upload(interface: Interface, bytes: usize) {
+    NODE_UPLOADED.fetch_add(bytes as u64, Ordering::Relaxed);
     metrics::counter!(UPLOAD_BYTES, "interface" => interface.as_str()).increment(bytes as u64);
 }
 
 /// Counts `bytes` sent by a download through `interface`.
 pub fn record_download(interface: Interface, bytes: usize) {
+    NODE_DOWNLOADED.fetch_add(bytes as u64, Ordering::Relaxed);
     metrics::counter!(DOWNLOAD_BYTES, "interface" => interface.as_str()).increment(bytes as u64);
+}
+
+/// Plaintext bytes `(received, sent)` by this process since it started.
+pub fn node_transfer_totals() -> (u64, u64) {
+    (
+        NODE_UPLOADED.load(Ordering::Relaxed),
+        NODE_DOWNLOADED.load(Ordering::Relaxed),
+    )
 }
 
 /// `body` counting every plaintext chunk it yields as sent through `interface`.

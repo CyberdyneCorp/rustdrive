@@ -48,6 +48,8 @@ mod star_repo;
 pub mod tenant_directory;
 pub mod tenant_mover;
 pub mod tenant_replicator;
+// tui-console: the operator API (K13).
+pub mod operator;
 mod tenant_repo;
 mod tree_repo;
 mod upload_repo;
@@ -125,6 +127,7 @@ pub use label_repo::LabelTable;
 pub use member_directory::MemberTable;
 pub use metadata_repo::MetadataTable;
 pub use metadata_schema_repo::SchemaTable;
+pub use operator::{FakeOperatorCatalog, FakeShardReports, ShardMode};
 pub use permission_repo::PermissionTable;
 pub use rate_limiter::FakeRateLimiter;
 pub use rebac::FakeRebac;
@@ -695,6 +698,7 @@ impl FakeWorld {
     pub fn ctx(&self, subject: &str) -> RequestContext {
         let roles = BTreeSet::from([Role::Member]);
         RequestContext {
+            install_permissions: Default::default(),
             tenant: self.tenant,
             subject: SubjectId::new(subject),
             permissions: crate::auth::roles::permissions_for(&roles),
