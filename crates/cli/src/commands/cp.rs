@@ -21,7 +21,7 @@ use crate::args::CpArgs;
 use crate::exit::{Exit, Failure};
 use crate::output::Io;
 use crate::paths::{Location, RemotePath};
-use crate::pretty::Progress;
+use crate::pretty::{self, Progress, Span, Tone, human_size};
 use crate::remote::{Lookup, NodeView};
 use crate::session::{Connection, Context, Environment};
 
@@ -54,7 +54,7 @@ pub async fn run(args: CpArgs, ctx: Context<'_>, io: &mut Io<'_>) -> Result<(), 
             let mut connection = ctx.connect().await?;
             let done = download(&mut connection, &source, &destination).await?;
             ctx.output
-                .print(io, &done, |d| format!("{}", d.path.display()))
+                .show(io, &done, |d| format!("{}", d.path.display()), downloaded)
         }
         (Location::Remote(source), Location::Remote(destination)) => {
             let mut connection = ctx.connect().await?;
@@ -69,8 +69,20 @@ pub async fn run(args: CpArgs, ctx: Context<'_>, io: &mut Io<'_>) -> Result<(), 
 }
 
 fn print_node(ctx: Context<'_>, io: &mut Io<'_>, file: &File) -> Result<(), Failure> {
-    ctx.output
-        .print(io, &NodeView::from(file), NodeView::display_name)
+    ctx.output.show(
+        io,
+        &NodeView::from(file),
+        NodeView::display_name,
+        NodeView::styled_name,
+    )
+}
+
+/// The local path, bold, and its size.
+fn downloaded(done: &Downloaded) -> Option<String> {
+    pretty::line(vec![
+        Span::new(done.path.display().to_string(), Tone::Strong),
+        Span::muted(format!("  {}", human_size(done.size))),
+    ])
 }
 
 /// Where an upload of `local` to `destination` goes: into a folder under the local name, as a
@@ -462,6 +474,18 @@ fn resume_failure(err: ResumeError) -> Failure {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn a_download_names_the_path_and_its_size() {
+        let done = Downloaded {
+            path: PathBuf::from("./report.pdf"),
+            size: 2048,
+        };
+        assert_eq!(
+            crate::pretty::visible(&downloaded(&done).unwrap()),
+            "[1]./report.pdf[2]  2.0 KiB[/]"
+        );
+    }
 
     #[test]
     fn mime_types_follow_the_extension() {

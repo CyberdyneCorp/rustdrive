@@ -11,6 +11,7 @@ use crate::args::RmArgs;
 use crate::exit::{Exit, Failure};
 use crate::output::Io;
 use crate::paths::RemotePath;
+use crate::pretty::{self, Line, Span};
 use crate::session::Context;
 
 /// One removed node, as `--json` prints it.
@@ -50,18 +51,37 @@ pub async fn run(args: RmArgs, ctx: Context<'_>, io: &mut Io<'_>) -> Result<(), 
             permanent: args.permanent,
         });
     }
-    ctx.output.print(io, &removed, |removed| render(removed))
+    ctx.output.show(
+        io,
+        &removed,
+        |removed| render(removed),
+        |removed| styled(removed),
+    )
 }
 
 fn render(removed: &[Removed]) -> String {
     let lines: Vec<String> = removed
         .iter()
-        .map(|r| {
-            let verb = if r.permanent { "deleted" } else { "trashed" };
-            format!("{verb} {}", r.path)
-        })
+        .map(|r| format!("{} {}", verb(r), r.path))
         .collect();
     lines.join("\n")
+}
+
+/// `trashed` in yellow (it can come back), `deleted` in red.
+fn styled(removed: &[Removed]) -> Option<String> {
+    let lines: Vec<Line> = removed
+        .iter()
+        .map(|r| vec![Span::status(verb(r)), Span::plain(format!(" {}", r.path))])
+        .collect();
+    pretty::lines(&lines)
+}
+
+fn verb(removed: &Removed) -> &'static str {
+    if removed.permanent {
+        "deleted"
+    } else {
+        "trashed"
+    }
 }
 
 /// Asks on stderr and reads the answer from stdin; only `y` or `yes` goes on. Without a
@@ -106,6 +126,27 @@ mod tests {
         };
         let result = confirm(&mut io, 2);
         (result, String::from_utf8_lossy(&err).into_owned())
+    }
+
+    #[test]
+    fn removals_are_colored_by_how_final_they_are() {
+        let removed = [
+            Removed {
+                path: "drive:/a".into(),
+                id: Uuid::nil(),
+                permanent: false,
+            },
+            Removed {
+                path: "drive:/b".into(),
+                id: Uuid::nil(),
+                permanent: true,
+            },
+        ];
+        assert_eq!(render(&removed), "trashed drive:/a\ndeleted drive:/b");
+        assert_eq!(
+            crate::pretty::visible(&styled(&removed).unwrap()),
+            "[1;33]trashed[/] drive:/a\n[1;31]deleted[/] drive:/b"
+        );
     }
 
     #[test]

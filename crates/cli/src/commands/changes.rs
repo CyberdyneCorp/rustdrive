@@ -21,6 +21,7 @@ use super::when;
 use crate::args::ChangesArgs;
 use crate::exit::{Exit, Failure};
 use crate::output::{Io, Output};
+use crate::pretty::{self, Span, Tone};
 use crate::session::{Connection, Context, Environment};
 
 /// What a one-shot run prints with `--json`.
@@ -146,7 +147,7 @@ async fn once(
         output.print(io, &page, |_| String::new())?;
     } else {
         for change in &page.changes {
-            write_line(io, &line(change))?;
+            write_line(io, &human(change, output))?;
         }
     }
     if saved {
@@ -221,11 +222,49 @@ fn print_batch(batch: &[Change], output: Output, io: &mut Io<'_>) -> Result<(), 
             serde_json::to_string(change)
                 .map_err(|e| Failure::new(Exit::Failure, format!("cannot encode JSON: {e}")))?
         } else {
-            line(change)
+            human(change, output)
         };
         write_line(io, &text)?;
     }
     Ok(())
+}
+
+/// [`line`], styled when stdout is.
+fn human(change: &Change, output: Output) -> String {
+    let styled = output.styling.stdout.then(|| styled_line(change)).flatten();
+    styled.unwrap_or_else(|| line(change))
+}
+
+/// [`line`] with the time and IDs dim, the kind colored and the name bold.
+fn styled_line(change: &Change) -> Option<String> {
+    let file = change
+        .file_id
+        .map_or_else(|| "-".to_owned(), |id| id.to_string());
+    let kind = change.kind.clone();
+    let tone = kind_tone(&kind);
+    let mut spans = vec![
+        Span::muted(when(Some(change.at))),
+        Span::plain("  "),
+        Span::new(kind, tone),
+        Span::plain("  "),
+        Span::muted(file),
+        Span::plain(format!("  {}", change.actor.as_deref().unwrap_or("-"))),
+    ];
+    if let Some(name) = change.fields.get("name").and_then(|n| n.as_str()) {
+        spans.push(Span::plain("  "));
+        spans.push(Span::new(name, Tone::Strong));
+    }
+    pretty::line(spans)
+}
+
+/// Green for what appeared, red for what went away, cyan for the rest.
+fn kind_tone(kind: &str) -> Tone {
+    let verb = kind.rsplit('.').next().unwrap_or(kind);
+    match verb {
+        "created" | "restored" | "uploaded" => Tone::Good,
+        "deleted" | "trashed" | "revoked" | "purged" => Tone::Bad,
+        _ => Tone::Key,
+    }
 }
 
 /// `<at>  <kind>  <file ID>  <actor>`, and the node's name when the change carries one.
@@ -299,6 +338,23 @@ mod tests {
             "2026-12-05T10:00:00Z  file.created  00000000-0000-0000-0000-000000000001  alice  q3.pdf"
         );
         assert!(line(&change(&serde_json::json!({}))).ends_with("alice"));
+    }
+
+    #[test]
+    fn a_styled_change_line_colors_the_kind() {
+        let text = styled_line(&change(&serde_json::json!({"name": "q3.pdf"}))).unwrap();
+        assert_eq!(
+            crate::pretty::visible(&text),
+            "[2]2026-12-05T10:00:00Z[/]  [1;32]file.created[/]  \
+             [2]00000000-0000-0000-0000-000000000001[/]  alice  [1]q3.pdf[/]"
+        );
+        assert_eq!(kind_tone("file.trashed"), Tone::Bad);
+        assert_eq!(kind_tone("file.moved"), Tone::Key);
+        let plain = Output::default();
+        assert_eq!(
+            human(&change(&serde_json::json!({})), plain),
+            line(&change(&serde_json::json!({})))
+        );
     }
 
     #[test]
