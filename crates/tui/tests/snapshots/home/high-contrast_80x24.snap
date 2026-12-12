@@ -3,10 +3,10 @@ termite snapshot v1 80x24
 | ◆ rustdrive  console                          admin   ◐ high-contrast   ? help |
 | 1 Home  2 Files  3 Activity  4 Admin  5 Operator                               |
 |╸━━━━━━╺━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━|
-| ╭  Jobs  ────────────────╮╭  Keys  ────────────────╮╭  Install  ─────────────╮ |
+| ╭  Jobs · this organiza… ╮╭  Keys  ────────────────╮╭  Install  ─────────────╮ |
 | │ ! 3 dead               ││ KEK v3 · xchacha20pol… ││ ●●○ 2/3 shards ready   │ |
 | │ 3 queued · oldest 12 … ││ ✓ rotated v2→v3 · 18,… ││ 38 tenants · 1 moving  │ |
-| │                        ││                        ││ 152 queued · 2 dead j… │ |
+| │                        ││                        ││ 152 queued · 2 dead (… │ |
 | │                        ││                        ││ █████░░░░░░░░░ 38% of… │ |
 | ╰────────────────────────╯╰────────────────────────╯╰────────────────────────╯ |
 | ╭  Alerts · 3  ──────────────────────────────────────────────────────────────╮ |
@@ -28,7 +28,7 @@ termite snapshot v1 80x24
 |ABBBBBBBBBBBCCCCCCCCCAAAAAAAAAAAAAAAAAAAAAAAAADDDDDDDEEEEEEEEEEEEEEEEEEEEEEEEEEA|
 |FFFFFFFFEEEEEEEEEEEEEEEEEEEEEEEEEEEEEEEEEEEEEEEEEEAAAAAAAAAAAAAAAAAAAAAAAAAAAAAA|
 |GHHHHHHGGGGGGGGGGGGGGGGGGGGGGGGGGGGGGGGGGGGGGGGGGGGGGGGGGGGGGGGGGGGGGGGGGGGGGGGG|
-|AECCCCCCCCEEEEEEEEEEEEEEEEEECCCCCCCCEEEEEEEEEEEEEEEEEECCCCCCCCCCCEEEEEEEEEEEEEEA|
+|AECCCCCCCCCCCCCCCCCCCCCCCCEECCCCCCCCEEEEEEEEEEEEEEEEEECCCCCCCCCCCEEEEEEEEEEEEEEA|
 |AEAIIIEEEEEAAAAAAAAAAAAAAAEEACCCCCCEEEEEEEEEEEEEEEEAEEAJJKEEEEEEEEEEEEEEEEEAAAEA|
 |AEACEEEEEEEEEEEEEEEEEEEEEAEEALLLLLLLLLEEEEEEEEEEEEEAEEACCEEEEEEEEEEEEEEEEEEEAAEA|
 |AEAAAAAAAAAAAAAAAAAAAAAAAAEEAAAAAAAAAAAAAAAAAAAAAAAAEEACCCEEEEEEEEEEIEEEEEEEEAEA|

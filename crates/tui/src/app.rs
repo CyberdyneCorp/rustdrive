@@ -15,7 +15,7 @@ use crate::remote::Remote;
 use crate::remote::fake::FakeRemote;
 use crate::remote::http::{HttpConfig, HttpRemote};
 use crate::runtime::Runtime;
-use crate::screens::{browser, login, queue};
+use crate::screens::{browser, home, login, queue};
 use crate::settings::{self, Settings};
 use crate::state::{Display, Images, State};
 use crate::theme::Theme;
@@ -148,7 +148,7 @@ pub fn launch(args: &TuiArgs, server: Option<&str>, org: Option<&str>) -> Result
         // The demo grants every permission and installation permission (K6).
         let fake = FakeRemote::demo();
         fake.grant_everything();
-        let (mut state, start) = signed_in(args.start);
+        let (mut state, start) = demo(args.start);
         state.display = display;
         return run(Arc::new(fake), (state, start), None);
     }
@@ -184,6 +184,14 @@ pub fn signed_in(start: StartAt) -> Start {
             Msg::Action(Action::Section(start.route().section)),
         ],
     )
+}
+
+/// The `--demo` start: [`signed_in`], with Home's charts holding a few minutes of transfers and
+/// an hour of activity from before the console started ([`home::demo::seed`]).
+pub fn demo(start: StartAt) -> Start {
+    let (mut state, msgs) = signed_in(start);
+    home::demo::seed(&mut state.home);
+    (state, msgs)
 }
 
 /// A start without a session: the login page, already asking for a device code; a sign-in

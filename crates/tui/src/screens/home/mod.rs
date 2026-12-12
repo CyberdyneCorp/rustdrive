@@ -58,6 +58,9 @@ const THROUGHPUT_BUCKET: Duration = Duration::from_secs(5);
 /// Activity buckets: 60 of a minute, the last hour.
 const ACTIVITY_BUCKET: Duration = Duration::from_secs(60);
 const BUCKETS: usize = 60;
+/// How many buckets before the newest a series keeps.
+#[expect(clippy::cast_possible_wrap, reason = "BUCKETS is 60")]
+const WINDOW: i64 = BUCKETS as i64 - 1;
 
 /// The dashboard's tiles that load from the server.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
@@ -115,11 +118,12 @@ impl<T> Tile<T> {
     }
 }
 
-/// Amounts added up per time bucket, the newest last.
+/// Amounts added up per time bucket, the newest last. Bucket indexes count from the console's
+/// start; history from before it (the demo's, [`demo::seed`]) has negative ones.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct Series {
     bucket: Duration,
-    buckets: VecDeque<(u64, u64)>,
+    buckets: VecDeque<(i64, u64)>,
 }
 
 impl Series {
@@ -130,8 +134,8 @@ impl Series {
         }
     }
 
-    fn index(&self, now: Duration) -> u64 {
-        u64::try_from(now.as_millis() / self.bucket.as_millis().max(1)).unwrap_or(u64::MAX)
+    fn index(&self, now: Duration) -> i64 {
+        i64::try_from(now.as_millis() / self.bucket.as_millis().max(1)).unwrap_or(i64::MAX)
     }
 
     /// Adds `amount` to the bucket of `now`. Nothing is stored for 0, since [`Self::samples`]
@@ -145,22 +149,34 @@ impl Series {
             Some((last, value)) if *last == index => *value += amount,
             _ => self.buckets.push_back((index, amount)),
         }
-        let oldest = index.saturating_sub(BUCKETS as u64 - 1);
+        let oldest = index - WINDOW;
         while self.buckets.front().is_some_and(|(i, _)| *i < oldest) {
             self.buckets.pop_front();
         }
     }
 
+    /// Replaces the series with `history`, oldest first, its last value in the bucket of `now`.
+    /// Only the last [`BUCKETS`] values are kept.
+    fn seed(&mut self, now: Duration, history: &[u64]) {
+        let kept = &history[history.len().saturating_sub(BUCKETS)..];
+        let first = self.index(now) + 1 - i64::try_from(kept.len()).unwrap_or(0);
+        self.buckets = (first..)
+            .zip(kept.iter().copied())
+            .filter(|(_, value)| *value > 0)
+            .collect();
+    }
+
     /// The last [`BUCKETS`] buckets up to `now`, oldest first; empty ones (and those before
     /// the console started) are 0.
     pub fn samples(&self, now: Duration) -> Vec<u64> {
-        let last = self.index(now) + BUCKETS as u64 - 1;
-        let first = last - (BUCKETS as u64 - 1);
+        let first = self.index(now) - WINDOW;
         let mut out = vec![0; BUCKETS];
         for (index, value) in &self.buckets {
-            let shifted = index + BUCKETS as u64 - 1;
-            if (first..=last).contains(&shifted) {
-                out[usize::try_from(shifted - first).unwrap_or(0)] = *value;
+            let slot = usize::try_from(index - first)
+                .ok()
+                .and_then(|i| out.get_mut(i));
+            if let Some(slot) = slot {
+                *slot = *value;
             }
         }
         out
@@ -418,6 +434,7 @@ pub async fn run(cmd: Cmd, remote: &dyn Remote) -> RootMsg {
 }
 
 mod alerts;
+pub mod demo;
 mod view;
 
 pub use alerts::{Alert, alerts};

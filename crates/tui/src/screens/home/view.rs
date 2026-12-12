@@ -29,6 +29,9 @@ mod keys {
     pub const ALERT_ROWS: u64 = 400;
 }
 
+/// The Jobs tile's title: it counts this organization's jobs, the Install tile the install's.
+const JOBS_TITLE: &str = "Jobs · this organization";
+
 /// The action a click on node `key` asks for, if it is an alert row.
 pub fn clicked(state: &crate::State, key: u64) -> Option<Action> {
     let base = ScreenId::Home.key_base() + keys::ALERT_ROWS;
@@ -91,7 +94,7 @@ type TileView = fn(&State, &Palette, u64) -> Node;
 
 fn locked(need: Need, p: &Palette, base: u64) -> Node {
     let (title, key) = match need {
-        n if n == JOBS => ("Jobs", keys::JOBS),
+        n if n == JOBS => (JOBS_TITLE, keys::JOBS),
         n if n == KEYS => ("Keys", keys::KEYS),
         _ => ("Install", keys::INSTALL),
     };
@@ -199,6 +202,15 @@ fn clip(text: &str, width: usize) -> String {
     out
 }
 
+/// Throughput buckets drawn per sparkline column: 20 columns of 15 s show the whole 5 minutes
+/// in a quarter-width tile, where 60 columns would show only the newest.
+const THROUGHPUT_PER_COLUMN: usize = 3;
+
+/// `values` summed `per` at a time, oldest first.
+fn coarser(values: &[u64], per: usize) -> Vec<u64> {
+    values.chunks(per.max(1)).map(|c| c.iter().sum()).collect()
+}
+
 fn sparkline(key: u64, values: &[u64], color: Rgb, rows: u16) -> Node {
     let style = TextStyle {
         foreground: Some(color.color()),
@@ -217,7 +229,7 @@ fn sparkline(key: u64, values: &[u64], color: Rgb, rows: u16) -> Node {
         key,
         Sparkline {
             samples,
-            columns: u16::try_from(BUCKETS).unwrap_or(u16::MAX),
+            columns: u16::try_from(values.len()).unwrap_or(u16::MAX),
             rows,
             bounds: Some((0, i64::try_from(max).unwrap_or(i64::MAX))),
             absent_symbol: ' ',
@@ -304,8 +316,8 @@ fn event_label(kind: &str) -> String {
 
 fn throughput(home: &State, p: &Palette, base: u64) -> Node {
     let key = base + keys::THROUGHPUT;
-    let up = home.up.samples(home.now);
-    let down = home.down.samples(home.now);
+    let up = coarser(&home.up.samples(home.now), THROUGHPUT_PER_COLUMN);
+    let down = coarser(&home.down.samples(home.now), THROUGHPUT_PER_COLUMN);
     let per_second =
         |series: &Series| series.recent(home.now, 1) / THROUGHPUT_BUCKET.as_secs().max(1);
     let body = vec![
@@ -365,7 +377,8 @@ fn jobs_tile(home: &State, p: &Palette, base: u64) -> Node {
         ));
         lines
     });
-    panel(key, "Jobs", body, p)
+    // The tenant's own queue; the Install tile counts the whole install's.
+    panel(key, JOBS_TITLE, body, p)
 }
 
 fn keys_tile(home: &State, p: &Palette, base: u64) -> Node {
@@ -440,7 +453,7 @@ fn install(home: &State, p: &Palette, base: u64) -> Node {
                         count(o.jobs.dead),
                         if o.jobs.dead > 0 { p.danger } else { p.text },
                     ),
-                    span(" dead jobs", p.muted),
+                    span(" dead (install)", p.muted),
                 ],
             ),
         ];
@@ -518,5 +531,19 @@ fn alert_row(alert: &Alert, selected: bool, p: &Palette, key: u64) -> Node {
         node.class("selected")
     } else {
         node
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn throughput_columns_cover_the_whole_window() {
+        let values: Vec<u64> = (1..=BUCKETS as u64).collect();
+        let columns = coarser(&values, THROUGHPUT_PER_COLUMN);
+        assert_eq!(columns.len(), BUCKETS / THROUGHPUT_PER_COLUMN);
+        assert_eq!(columns[0], 1 + 2 + 3);
+        assert_eq!(columns.iter().sum::<u64>(), values.iter().sum::<u64>());
     }
 }

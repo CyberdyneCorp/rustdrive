@@ -40,7 +40,7 @@ fn start(
     theme: Theme,
 ) -> Runtime {
     let session = Session::headless(size, termite::Theme::default()).unwrap();
-    let (mut state, start) = app::signed_in(StartAt::Home);
+    let (mut state, start) = app::demo(StartAt::Home);
     state.display.theme = theme;
     state.display.reduced_motion = true;
     let remote = Arc::clone(fake) as Arc<dyn rustdrive_tui::remote::Remote>;
@@ -127,6 +127,9 @@ fn a_member_sees_recent_files_activity_and_throughput_and_no_admin_tile() {
         assert!(!text.contains(hidden), "{hidden}: {text}");
     }
     assert_eq!(admin_calls(&fake), 0, "no admin request for a member");
+    // The demo's history: an hour of feed events (67, and the feed's own 2) and a running upload.
+    assert!(text.contains("69 events in the last hour"), "{text}");
+    assert!(text.contains("↑ 1.3 MiB/s"), "{text}");
     snapshot(&mut runtime, "member_dark");
 }
 
@@ -151,6 +154,8 @@ fn an_operator_sees_the_install() {
     let text = runtime.screen_text().unwrap();
     assert!(text.contains("2/3 shards ready"), "{text}");
     assert!(text.contains("shard s3 did not answer (timeout)"), "{text}");
+    assert!(text.contains("2 dead (install)"), "{text}");
+    assert!(text.contains("Jobs · this organization"), "{text}");
     snapshot(&mut runtime, "operator_high_contrast");
 }
 

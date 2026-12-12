@@ -30,7 +30,7 @@ fn budget() -> Duration {
 fn start(fake: FakeRemote, at: StartAt, tokio: &tokio::runtime::Runtime) -> Runtime {
     fake.grant_everything();
     let session = Session::headless(Size::new(200, 60), termite::Theme::default()).unwrap();
-    let (mut state, start) = app::signed_in(at);
+    let (mut state, start) = app::demo(at);
     state.display.reduced_motion = true;
     let remote = Arc::new(fake) as Arc<dyn rustdrive_tui::remote::Remote>;
     let mut runtime = Runtime::new(session, state, remote, tokio.handle().clone()).unwrap();
