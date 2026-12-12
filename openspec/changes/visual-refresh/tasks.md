@@ -12,9 +12,9 @@
 
 - [ ] 2.1 `termite-tui` in `crates/cli` at the pinned tag; `pretty/ansi.rs` frame encoder with unit tests (V4)
 - [ ] 2.2 Style detection (`--color`, `NO_COLOR`, `TERM=dumb`, terminal checks) with tests
-- [ ] 2.3 Tables, panels and status words for the human printers of every command; snapshot tests with color forced on
+- [ ] 2.3 Tables, panels and status words for the human printers of every client command (`ls -l` and the share, link and file-request lists as tables; `ls` as colored names; `admin ...` stays plain); snapshot tests with color forced on
 - [ ] 2.4 Termite progress for `cp` and `sync`; `indicatif` removed
-- [ ] 2.5 Plain output unchanged: the e2e suite passes unmodified; start-up stays within 50 ms (V4)
+- [ ] 2.5 Plain output unchanged: the e2e suite passes unmodified; start-up stays within 50 ms, checked in a release build by the `styling-budget` job of `cli.yml` (V4)
 
 ## 3. Architecture, CI and docs
 

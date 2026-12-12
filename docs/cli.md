@@ -503,7 +503,7 @@ rustdrive: Forbidden: this operation needs the `rustdrive:admin` scope
 
 ## Colors and styling
 
-On a terminal the CLI draws its human output with Termite, the toolkit of `rustdrive tui`: listings and the share, link and file-request lists are tables with a bold header row; `whoami` and a new link or file request are panels; status words are colored (green for `granted`, `verified`, `active`, `open`; yellow for `expiring` (within a week), `trashed`, a dry run; red for `revoked`, `expired`, `closed`, `deleted`, `FAILED` and errors). Folders are bold blue, IDs and times dim, sizes human-readable and right-aligned (`ls -l`), and `meta get` prints its JSON in color. Uploads with `cp` and `sync` show Termite's progress bar on stderr, redrawn at most ten times a second and cleared when the transfer ends. For example, `rustdrive ls -l drive:/docs` on a terminal shows (without its colors):
+On a terminal the CLI draws its human output with Termite, the toolkit of `rustdrive tui`: `ls -l` and the share, link and file-request lists are tables with a bold header row, while `ls` without `-l` stays one name per line with folders colored; `whoami` and a new link or file request are panels; status words are colored (green for `granted`, `verified`, `active`, `open`; yellow for `expiring` (within a week), `trashed`, a dry run; red for `revoked`, `expired`, `closed`, `deleted`, `FAILED` and errors). Folders are bold blue, IDs and times dim, sizes human-readable and right-aligned (`ls -l`), and `meta get` prints its JSON in color. Uploads with `cp` and `sync` show Termite's progress bar on stderr, redrawn at most ten times a second and cleared when the transfer ends. For example, `rustdrive ls -l drive:/docs` on a terminal shows (without its colors):
 
 ```text
 TYPE     SIZE  MODIFIED              ID                                    NAME
@@ -518,7 +518,11 @@ Styling is on for a stream only when all of these hold; otherwise the CLI prints
 - `NO_COLOR` is unset or empty ([no-color.org](https://no-color.org));
 - `TERM` is not `dumb`.
 
-`--color always` styles human output even into a pipe or a file (`rustdrive --color always ls | less -R`), and `--color never` turns styling off on a terminal; both override `NO_COLOR` and `TERM`. The progress bar is drawn only on a terminal, whatever `--color` says.
+`--color always` styles human output even into a pipe or a file (`rustdrive --color always ls | less -R`), and `--color never` turns styling off on a terminal; both override `NO_COLOR` and `TERM`. The progress bar is drawn only on a terminal, whatever `--color` says, and is narrowed to the terminal's width so it redraws in place; tables and panels take their natural width and wrap like plain output on a narrower terminal.
+
+`--color` applies to the client commands on this page. The server and operator commands (`serve`, `migrate`, `admin ...`, including `admin keys` and the shard reports) accept it, as they accept `--json`, but always print plain text.
+
+Styling a 200-entry folder both ways (`ls` and `ls -l`) took about 10 ms in a release build (2026-12-12, Apple M-series laptop), within the 50 ms that styling may add to `ls`; Termite does no work before a printer runs. The `styling-budget` job of `cli.yml` checks that bound on every pull request.
 
 ## Exit codes
 

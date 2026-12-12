@@ -29,8 +29,9 @@ pub struct ClientGlobals {
     /// options, as client commands ignore `--config`).
     #[arg(long, global = true)]
     pub json: bool,
-    /// Style human output (tables, panels, colors): `auto` on a terminal unless `NO_COLOR` is
-    /// set or `TERM=dumb`; `always`; or `never` (the plain text scripts read).
+    /// Style the human output of client commands (tables, panels, colors): `auto` on a terminal
+    /// unless `NO_COLOR` is set or `TERM=dumb`; `always`; or `never` (the plain text scripts
+    /// read). Server and operator commands always print plain text.
     #[arg(
         long,
         global = true,
