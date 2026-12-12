@@ -28,6 +28,7 @@ Source plan: [Rustdrive — Architecture & Delivery Plan](https://claude.ai/arti
 | 2026-12-05 | Termite is public and `MIT OR Apache-2.0` with tagged releases: the TUI release gate is dropped; `termite-tui` is pinned to tag `v0.2.0` (commit `e21df83`) and `crates/tui/TERMITE_LICENSE.md` is the license record; release builds may enable the `tui` feature |
 | 2026-12-09 | Tenant sharding (phase 8): tenant-per-shard at the application level (not Citus); a catalog maps each tenant to one PostgreSQL shard, one router point hands each request its shard's services, and each shard's own residency gate refuses tenants it does not own. Phase 8 ships the fenced tenant move; the online move is phase 9 |
 | 2026-12-09 | Online tenant move (phase 9): logical replication with a per-move publication filtered to the tenant (no `TRUNCATE`) and a native subscription on the destination, which stays `importing` behind the residency gate; the phase-8 fence, drain and cut-over are reused with the fence capped at 5 s (p99 target < 2 s); migrations are refused while a shard takes part in an online move; the fenced move stays as the fallback. Decisions L1–L22: [phase-9 streams](../openspec/changes/phase-9-online-tenant-move/streams.md) |
+| 2026-12-11 | No upload holds a database transaction across staging or copying a blob: simple uploads stage and copy their content to their own blob key before a short commit transaction (which only checks the copy with one HEAD under the object-key lock, and copies it again in the rare case a sweep deleted it), so the tenant gate is never held for seconds and an online move's fence gets it (phase 9, L16) |
 
 ## Guiding decisions
 
@@ -288,7 +289,7 @@ KMS master key (Vault Transit / AWS KMS / local file for dev)
        └─ per-blob DEK (256-bit, stored wrapped in blobs.wrapped_dek)
 ```
 
-- Default, convergent within a tenant: `DEK = HKDF(tenant convergence secret, SHA-256 of plaintext)`. Identical files dedup inside one tenant, never across tenants. RustFS object keys are `HMAC(tenant secret, SHA-256)`, so names don't reveal content hashes.
+- Default, convergent within a tenant: `DEK = HKDF(tenant convergence secret, SHA-256 of plaintext)`. Identical files dedup inside one tenant, never across tenants. Older simple-upload blobs have object keys `HMAC(tenant secret, SHA-256)`; every upload now copies its content to its own key (`t/{tenant}/u{random}`), so the copy runs outside the commit transaction. Either way names don't reveal content hashes.
 - Large uploads (above the 64 MiB spool threshold): the plaintext hash is unknown until the last byte, so the blob is encrypted with a random DEK while streaming. Dedup still works: on commit, an existing tenant locator wins and the staged copy is dropped; otherwise the staged blob is kept with its random DEK wrapped.
 - Confidential folders: a random DEK per version. No dedup, and nobody can confirm a guessed file's presence from storage.
 

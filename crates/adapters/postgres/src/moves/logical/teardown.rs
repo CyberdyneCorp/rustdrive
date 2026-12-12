@@ -114,7 +114,7 @@ async fn drop_slots(conn: &mut PgConnection, name: &str, pattern: &str) -> Resul
 /// A failure a slot drop races with: a walsender took the slot back between the terminate
 /// and the drop (`object_in_use`), or a table-sync worker dropped its own slot first
 /// (`undefined_object`).
-fn is_race(err: &sqlx::Error) -> bool {
+pub(super) fn is_race(err: &sqlx::Error) -> bool {
     const RACES: [&str; 2] = ["55006", "42704"];
     err.as_database_error()
         .and_then(sqlx::error::DatabaseError::code)

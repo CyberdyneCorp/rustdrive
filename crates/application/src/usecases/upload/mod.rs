@@ -3,10 +3,11 @@
 //! # Simple upload ([`simple_upload`])
 //!
 //! At most [`Settings::simple_upload_max_bytes`](crate::Settings) (32 MiB) in one request. The
-//! body is read into memory and hashed first, so the content gets a convergent DEK and a keyed
-//! object key; if the tenant already holds the content (same locator), nothing is written to
-//! the blob store at all. Content in a confidential folder gets a random DEK, a random object
-//! key and no locator, so it never dedups.
+//! body is read into memory and hashed first, so the content gets a convergent DEK; if the
+//! tenant already holds the content (same locator), nothing is written to the blob store at
+//! all. Otherwise it is staged and copied to the upload's own blob key before the commit
+//! transaction, so no transaction (and no tenant gate) is held across blob-store work. Content
+//! in a confidential folder gets a random DEK and no locator, so it never dedups.
 //!
 //! # Resumable upload ([`create_upload`], [`append_chunk`], [`upload_progress`],
 //! [`terminate_upload`])

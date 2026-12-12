@@ -2,6 +2,8 @@
 //! PostgreSQL: every transaction of `PgUnitOfWork::for_tenant` enters the shard's tenant gate,
 //! the router retries a stale placement once on the shard that holds the tenant, and a pool
 //! whose database is another shard's serves nothing.
+//! A simple upload holds no gated transaction while it writes to the blob store (phase 9,
+//! L16), so a move's fence gets the gate meanwhile.
 //!
 //! Needs `RUSTDRIVE_TEST_DATABASE_URL` (a role that may create databases); skipped otherwise.
 //! Each test runs in fresh databases, dropped at the end.
@@ -16,6 +18,11 @@ use rustdrive_application::auth::{Caller, TenantResolver};
 use rustdrive_application::fakes::tenant_directory::FakeTenantDirectory;
 use rustdrive_application::fakes::{FakeAuditLog, FakeBlobStore, FakeClock, FakeHooks, FakeKms};
 use rustdrive_application::outbox::Relationships;
+use rustdrive_application::ports::BlobStore;
+use rustdrive_application::ports::blob_store::{
+    BlobError, ByteRange, ByteStream, CompletedPart, ListPage, ObjectInfo,
+    UploadId as MultipartUploadId,
+};
 use rustdrive_application::ports::id_gen::UuidV7Ids;
 use rustdrive_application::ports::kms::KmsKeyId;
 use rustdrive_application::ports::page::PageRequest;
@@ -24,13 +31,16 @@ use rustdrive_application::tenancy::{
     DirectoryCache, ROUTING_RETRIES, ShardServices, TenantPorts, TenantRouter, TenantServices,
 };
 use rustdrive_application::usecases::tenancy::Provisioner;
+use rustdrive_application::usecases::upload::{SimpleUpload, simple_upload};
 use rustdrive_application::usecases::{drives, tree};
 use rustdrive_application::{
     AppError, ErrorCode, HealthProbe, ReadConsistency, ReadTarget, RequestContext, Services,
     Settings, UnitOfWork,
 };
 use rustdrive_domain::shard::{Placement, PlacementEpoch, PlacementState, Shard, ShardId};
-use rustdrive_domain::{DriveRole, NodeId, OrgId, Role, Scope, SubjectId, TenantId};
+use rustdrive_domain::{
+    DriveRole, NodeId, NodeName, OrgId, Role, Scope, SubjectId, TenantId, UploadTarget,
+};
 use rustdrive_postgres::{
     Database, DbSettings, PgAuthz, PgRateLimiter, PgSearchIndex, PgUnitOfWork, ReplicaPool,
     ShardIdentity,
@@ -695,4 +705,138 @@ async fn a_replica_read_enters_the_gate_and_falls_back_to_the_primary() {
     assert_eq!(err.code(), ErrorCode::TenantNotHere);
     let consistent = bound.begin_read(ReadConsistency::Primary).await;
     assert_eq!(consistent.err().unwrap().code(), ErrorCode::TenantNotHere);
+}
+
+// --- uploads never hold the gate across the blob store (phase 9, L16) -------------------------
+
+/// The fake blob store, trying a move's fence lock on the tenant's gate during every put and
+/// copy and every staged part: exclusive, in a transaction, under a short `lock_timeout`, as
+/// the fence takes it.
+#[derive(Debug)]
+struct FenceProbe {
+    inner: FakeBlobStore,
+    pool: sqlx::PgPool,
+    tenant: Uuid,
+    /// Each probed call and whether the fence got the gate during it.
+    granted: std::sync::Mutex<Vec<(&'static str, bool)>>,
+}
+
+impl FenceProbe {
+    async fn probe(&self, call: &'static str) {
+        let mut tx = self.pool.begin().await.unwrap();
+        sqlx::query("SET LOCAL lock_timeout = '300ms'")
+            .execute(&mut *tx)
+            .await
+            .unwrap();
+        let fence = sqlx::query("SELECT pg_advisory_xact_lock($1, rustdrive_tenant_lock_key($2))")
+            .bind(0x5244_0005_i32)
+            .bind(self.tenant)
+            .execute(&mut *tx)
+            .await;
+        tx.rollback().await.unwrap();
+        self.granted.lock().unwrap().push((call, fence.is_ok()));
+    }
+}
+
+#[async_trait::async_trait]
+impl BlobStore for FenceProbe {
+    async fn put(&self, key: &str, body: ByteStream, len: u64) -> Result<(), BlobError> {
+        self.probe("put").await;
+        self.inner.put(key, body, len).await
+    }
+    async fn get(&self, key: &str) -> Result<ByteStream, BlobError> {
+        self.inner.get(key).await
+    }
+    async fn get_range(&self, key: &str, range: ByteRange) -> Result<ByteStream, BlobError> {
+        self.inner.get_range(key, range).await
+    }
+    async fn head(&self, key: &str) -> Result<ObjectInfo, BlobError> {
+        self.inner.head(key).await
+    }
+    async fn delete(&self, key: &str) -> Result<(), BlobError> {
+        self.inner.delete(key).await
+    }
+    async fn list_prefix(
+        &self,
+        prefix: &str,
+        next: Option<String>,
+        limit: u16,
+    ) -> Result<ListPage, BlobError> {
+        self.inner.list_prefix(prefix, next, limit).await
+    }
+    async fn copy(&self, from: &str, to: &str) -> Result<(), BlobError> {
+        self.probe("copy").await;
+        self.inner.copy(from, to).await
+    }
+    async fn create_multipart(&self, key: &str) -> Result<MultipartUploadId, BlobError> {
+        self.inner.create_multipart(key).await
+    }
+    async fn upload_part(
+        &self,
+        key: &str,
+        upload: &MultipartUploadId,
+        number: u16,
+        body: ByteStream,
+        len: u64,
+    ) -> Result<CompletedPart, BlobError> {
+        self.probe("upload_part").await;
+        self.inner.upload_part(key, upload, number, body, len).await
+    }
+    async fn complete_multipart(
+        &self,
+        key: &str,
+        upload: &MultipartUploadId,
+        parts: Vec<CompletedPart>,
+    ) -> Result<(), BlobError> {
+        self.inner.complete_multipart(key, upload, parts).await
+    }
+    async fn abort_multipart(
+        &self,
+        key: &str,
+        upload: &MultipartUploadId,
+    ) -> Result<(), BlobError> {
+        self.inner.abort_multipart(key, upload).await
+    }
+}
+
+/// Regression (task 8.4): a simple upload staged and copied its content inside its gated
+/// transaction, so under load an online move's fence never got the tenant's gate.
+#[tokio::test]
+async fn a_fence_gets_the_gate_while_a_simple_upload_writes_to_the_blob_store() {
+    let Some(db) = migrated_db().await else {
+        return;
+    };
+    let ctx = sign_in(&db).await;
+    let bound = gated_shard("s0", &db).for_tenant(ctx.tenant, PlacementEpoch::FIRST);
+    let probe = Arc::new(FenceProbe {
+        inner: FakeBlobStore::default(),
+        pool: db.pool().clone(),
+        tenant: ctx.tenant.as_uuid(),
+        granted: std::sync::Mutex::new(Vec::new()),
+    });
+    let mut s = Services::clone(&bound);
+    s.blobs = probe.clone();
+    let parent = home(&s, &ctx).await;
+
+    for name in ["first", "second"] {
+        let body: ByteStream = Box::pin(futures::stream::iter([Ok(bytes::Bytes::from_static(
+            b"the same content",
+        ))]));
+        let cmd = SimpleUpload {
+            target: UploadTarget::NewFile {
+                parent,
+                name: NodeName::parse(name).unwrap(),
+            },
+            mime_type: "text/plain".into(),
+            body,
+        };
+        simple_upload(&s, &ctx, cmd).await.unwrap();
+    }
+
+    let granted = probe.granted.lock().unwrap().clone();
+    assert_eq!(
+        granted,
+        vec![("upload_part", true), ("copy", true)],
+        "the second upload dedups and writes nothing"
+    );
 }
