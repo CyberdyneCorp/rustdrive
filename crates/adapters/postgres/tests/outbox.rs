@@ -394,7 +394,10 @@ async fn pending_entries_of_an_object_are_listed_oldest_first() {
         [ids[2]]
     );
     let other = rustdrive_domain::TenantId::from_uuid(uuid::Uuid::now_v7());
-    assert!(outbox.pending_for(other, object).await.unwrap().is_empty());
+    assert_eq!(
+        outbox.pending_for(other, object).await.unwrap(),
+        Vec::<rustdrive_application::ports::OutboxId>::new()
+    );
     tx.commit().await.unwrap();
 }
 
