@@ -91,12 +91,10 @@ jobs:
   # web/README.md.
   #
   # The app (http://127.0.0.1:28080) calls the API (http://127.0.0.1:8080) cross-origin, allowed
-  # by api.cors_allowed_origins in serve-rustdrive.sh. Not a required check until it has run
-  # green with the secret configured; continue-on-error keeps a first failure from blocking PRs.
+  # by api.cors_allowed_origins in serve-rustdrive.sh. A failure fails the workflow.
   stack:
     needs: stack-gate
     if: needs.stack-gate.outputs.enabled == 'true'
-    continue-on-error: true
     runs-on: ubuntu-24.04
     timeout-minutes: 60
     defaults:

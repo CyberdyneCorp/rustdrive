@@ -26,7 +26,7 @@ Job `e2e` (after `npm ci`):
 | `npm run build` | The build the specs run against |
 | `npx playwright test` | Same as `npm run test:e2e`: `playwright.config.ts`, `tests/e2e/` against `build/` served by `deploy/web/Caddyfile` in Docker, a fake Pyloros and a fake API. Without Docker, `E2E_APP_SERVER=preview npm run test:e2e` serves the build with `vite preview` instead (no CSP; the CSP specs skip) |
 
-Job `stack`, the drive and sharing flows against the compose stack ([below](#tests-against-the-compose-stack)). It runs only when the repository secret `PYLOROS_READ_TOKEN` (read access to the private Pyloros repository) is available; otherwise the `stack-gate` job skips it. It is marked `continue-on-error` and is not a required check until it has run green with the secret configured. Run from the repository root unless noted:
+Job `stack`, the drive and sharing flows against the compose stack ([below](#tests-against-the-compose-stack)). It runs only when the repository secret `PYLOROS_READ_TOKEN` (read access to the private Pyloros repository) is available; otherwise the `stack-gate` job skips it. A failing flow fails the workflow. Run from the repository root unless noted:
 
 | Command | What it does |
 | --- | --- |
