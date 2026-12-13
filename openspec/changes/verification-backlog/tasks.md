@@ -6,7 +6,7 @@
 
 ## 2. Needs a person with desktop clients
 
-- [ ] 2.1 (phase-4a 2.10) Document the S3 endpoint, bucket mapping and supported operations in `docs/s3.md`; verify the documented rclone config mounts the compose stack
+- [x] 2.1 (phase-4a 2.10) Document the S3 endpoint, bucket mapping and supported operations in `docs/s3.md`; verify the documented rclone config mounts the compose stack
 - [ ] 2.2 (phase-4a 3.6) Write the manual client checklist (Finder, Explorer, davfs2, rclone) in `docs/webdav.md`, with mount instructions; verify it by running the checklist once against compose and recording the result in the PR
 
 ## 3. Nightly CI
