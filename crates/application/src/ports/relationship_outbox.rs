@@ -32,7 +32,7 @@
 use std::time::Duration;
 
 use async_trait::async_trait;
-use rustdrive_domain::{RelationshipBatch, TenantId, Timestamp};
+use rustdrive_domain::{ObjectRef, RelationshipBatch, TenantId, Timestamp};
 use uuid::Uuid;
 
 use crate::error::AppError;
@@ -108,6 +108,14 @@ pub trait RelationshipOutbox: Send {
         tenant: TenantId,
         id: OutboxId,
     ) -> Result<Option<OutboxEntry>, AppError>;
+
+    /// The pending entries of `tenant` that change `object`, oldest first: what has yet to
+    /// reach the graph before its decisions on `object` follow the committed rows.
+    async fn pending_for(
+        &mut self,
+        tenant: TenantId,
+        object: ObjectRef,
+    ) -> Result<Vec<OutboxId>, AppError>;
 
     /// The request path's claim on the entry it just committed, leased for `lease_for`.
     /// `None` unless the entry is pending, unleased (or its lease expired), and no older

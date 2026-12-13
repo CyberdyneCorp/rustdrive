@@ -30,7 +30,7 @@ use rustdrive_application::AppError;
 use rustdrive_application::ports::{
     Lease, LeaseToken, OutboxClaim, OutboxEntry, OutboxId, OutboxState, RelationshipOutbox,
 };
-use rustdrive_domain::{RelationshipBatch, TenantId, Timestamp};
+use rustdrive_domain::{ObjectRef, RelationshipBatch, TenantId, Timestamp};
 use uuid::Uuid;
 
 use crate::error::db_err;
@@ -220,6 +220,24 @@ impl RelationshipOutbox for PgTx {
         .await
         .map_err(db_err)?;
         row.map(Row::into_entry).transpose()
+    }
+
+    async fn pending_for(
+        &mut self,
+        tenant: TenantId,
+        object: ObjectRef,
+    ) -> Result<Vec<OutboxId>, AppError> {
+        let ids = sqlx::query_scalar!(
+            r#"SELECT id FROM relationship_outbox
+               WHERE tenant_id = $1 AND state = 'pending' AND objects && $2::text[]
+               ORDER BY id"#,
+            tenant.as_uuid(),
+            &[payload::object_text(object)] as &[String],
+        )
+        .fetch_all(self.conn())
+        .await
+        .map_err(db_err)?;
+        Ok(ids.into_iter().map(OutboxId).collect())
     }
 
     async fn claim(

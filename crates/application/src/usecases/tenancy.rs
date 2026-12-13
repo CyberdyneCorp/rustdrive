@@ -38,8 +38,9 @@ use async_trait::async_trait;
 use rustdrive_domain::shard::{Placement, PlacementPolicy, PlacementState, short_id_for};
 use rustdrive_domain::{
     Cipher, Drive, DriveId, DriveKind, DriveSlug, EventKind, KekState, KekVersion, NewEvent,
-    NodeId, OrgId, SubjectId, Tenant, TenantId, TenantKek,
+    NodeId, ObjectRef, OrgId, SubjectId, Tenant, TenantId, TenantKek,
 };
+use tracing::Instrument;
 
 use crate::auth::{Caller, TenantResolver};
 use crate::error::AppError;
@@ -143,7 +144,14 @@ impl Provisioner {
         }
     }
 
-    /// The personal drive of `owner`, created with its root folder if it does not exist yet.
+    /// The personal drive of `owner`, created with its root folder if it does not exist yet,
+    /// and in force in the graph: the owner can open it as soon as this returns.
+    ///
+    /// The creation runs in its own task, so it finishes even when the request that started it
+    /// is dropped (its client disconnected): dropped between the commit and the relationship
+    /// delivery, it would leave the drive without its relationships until the relay took them
+    /// over after the claim lease. A request that finds a drive created moments ago, by a
+    /// concurrent first request here or on another node, waits for its relationships too.
     pub async fn ensure_personal_drive(
         &self,
         tenant: TenantId,
@@ -151,34 +159,19 @@ impl Provisioner {
     ) -> Result<Drive, AppError> {
         let services = self.router.services(tenant).await?;
         let mut tx = services.uow.begin().await?;
-        if let Some(drive) = tx.drives().personal(tenant, owner).await? {
+        let found = tx.drives().personal(tenant, owner).await?;
+        drop(tx);
+        if let Some(drive) = found {
+            in_force(&services, &drive).await?;
             return Ok(drive);
         }
-        let id = DriveId::from_uuid(services.ids.next());
-        let drive = Drive {
-            id,
-            tenant,
-            kind: DriveKind::Personal {
-                owner: owner.clone(),
-            },
-            name: PERSONAL_DRIVE_NAME.to_owned(),
-            // Never a bucket: the owner reaches it as `personal` (decision C6 of D-4a.6).
-            slug: DriveSlug::personal(id),
-            root: NodeId::from_uuid(services.ids.next()),
-            created_by: owner.clone(),
-            created_at: services.clock.now(),
-        };
-        if !tx.drives().insert_if_absent(&drive).await? {
-            drop(tx);
-            return existing_personal_drive(&services, tenant, owner).await;
-        }
-        tx.events().append(&drive_created(&drive)).await?;
-        let pending = enqueue(tx.as_mut(), writes(new_drive(&drive)?)).await?;
-        tx.commit().await?;
-        services
-            .relationships
-            .deliver(tenant, &pending, &KeepDrive)
-            .await?;
+        let owner = owner.clone();
+        let creation = async move { create_personal_drive(&services, tenant, &owner).await };
+        let drive = tokio::spawn(creation.in_current_span())
+            .await
+            .map_err(|err| AppError::internal(format!("personal drive creation: {err}")))??;
+        // The commit ran in the task, outside the request's consistency scope.
+        crate::consistency::note_commit();
         Ok(drive)
     }
 
@@ -357,6 +350,64 @@ async fn create_placed(
     }
 }
 
+/// Creates the personal drive of `owner` with its root folder and delivers its relationships,
+/// unless a concurrent request created it first.
+async fn create_personal_drive(
+    services: &Services,
+    tenant: TenantId,
+    owner: &SubjectId,
+) -> Result<Drive, AppError> {
+    let mut tx = services.uow.begin().await?;
+    let id = DriveId::from_uuid(services.ids.next());
+    let drive = Drive {
+        id,
+        tenant,
+        kind: DriveKind::Personal {
+            owner: owner.clone(),
+        },
+        name: PERSONAL_DRIVE_NAME.to_owned(),
+        // Never a bucket: the owner reaches it as `personal` (decision C6 of D-4a.6).
+        slug: DriveSlug::personal(id),
+        root: NodeId::from_uuid(services.ids.next()),
+        created_by: owner.clone(),
+        created_at: services.clock.now(),
+    };
+    if !tx.drives().insert_if_absent(&drive).await? {
+        drop(tx);
+        let drive = existing_personal_drive(services, tenant, owner).await?;
+        in_force(services, &drive).await?;
+        return Ok(drive);
+    }
+    tx.events().append(&drive_created(&drive)).await?;
+    let pending = enqueue(tx.as_mut(), writes(new_drive(&drive)?)).await?;
+    tx.commit().await?;
+    services
+        .relationships
+        .deliver(tenant, &pending, &KeepDrive)
+        .await?;
+    Ok(drive)
+}
+
+/// Waits until the relationships of `drive` still pending in the outbox reached the graph, or
+/// delivers them itself. Only a drive younger than the claim lease can still have them pending
+/// on the request path; older ones are the relay's, so the lookup stays off most requests.
+async fn in_force(services: &Services, drive: &Drive) -> Result<(), AppError> {
+    let relationships = &services.relationships;
+    if drive.created_at + relationships.timing().lease <= services.clock.now() {
+        return Ok(());
+    }
+    let mut tx = services.uow.begin().await?;
+    let object = ObjectRef::drive(drive.tenant, drive.id);
+    let pending = tx.outbox().pending_for(drive.tenant, object).await?;
+    drop(tx);
+    if pending.is_empty() {
+        return Ok(());
+    }
+    relationships
+        .deliver_in_force(drive.tenant, &pending, &KeepDrive)
+        .await
+}
+
 async fn existing_personal_drive(
     services: &Services,
     tenant: TenantId,
@@ -402,8 +453,11 @@ mod tests {
 
     use rustdrive_domain::Role;
 
-    use crate::fakes::FakeWorld;
-    use crate::ports::Kms;
+    use rustdrive_domain::{BulkCheck, Check, Lookup, RelationshipBatch};
+
+    use crate::fakes::{FakeRebac, FakeWorld};
+    use crate::outbox::{DeliveryTiming, Relationships};
+    use crate::ports::{Decision, Kms, LookupPage, RebacError, RebacPort, ResourcePage};
 
     fn provisioner(world: &FakeWorld) -> Provisioner {
         Provisioner::new(&world.services, KmsKeyId("fake-master".into()))
@@ -450,6 +504,130 @@ mod tests {
         assert!(state.tree.nodes[&drive.root].is_root());
         assert_eq!(world.uow.events_of(EventKind::TenantCreated).await.len(), 1);
         assert_eq!(world.uow.events_of(EventKind::DriveCreated).await.len(), 1);
+    }
+
+    /// A graph whose writes wait until `open` hands out a permit, after telling `entered`.
+    #[derive(Debug)]
+    struct GatedGraph {
+        inner: Arc<FakeRebac>,
+        entered: tokio::sync::Notify,
+        open: tokio::sync::Semaphore,
+    }
+
+    #[async_trait]
+    impl RebacPort for GatedGraph {
+        async fn check(&self, check: &Check) -> Result<Decision, RebacError> {
+            self.inner.check(check).await
+        }
+
+        async fn check_bulk(&self, checks: &BulkCheck) -> Result<Vec<Decision>, RebacError> {
+            self.inner.check_bulk(checks).await
+        }
+
+        async fn lookup_resources(
+            &self,
+            lookup: &Lookup,
+            page: &LookupPage,
+        ) -> Result<ResourcePage, RebacError> {
+            self.inner.lookup_resources(lookup, page).await
+        }
+
+        async fn write(&self, batch: &RelationshipBatch) -> Result<(), RebacError> {
+            self.entered.notify_one();
+            let _permit = self.open.acquire().await;
+            self.inner.write(batch).await
+        }
+    }
+
+    fn gated_graph(world: &FakeWorld) -> Arc<GatedGraph> {
+        Arc::new(GatedGraph {
+            inner: world.rebac.clone(),
+            entered: tokio::sync::Notify::new(),
+            open: tokio::sync::Semaphore::new(0),
+        })
+    }
+
+    /// A provisioner whose relationship writes go through `graph`.
+    fn gated_provisioner(world: &FakeWorld, graph: &Arc<GatedGraph>) -> Provisioner {
+        let mut services = world.services.clone();
+        services.relationships =
+            Relationships::new(graph.clone(), world.uow.clone(), DeliveryTiming::default());
+        Provisioner::new(&services, KmsKeyId("fake-master".into()))
+    }
+
+    async fn personal_drive_of(world: &FakeWorld, owner: &str) -> Drive {
+        let state = world.uow.state().await;
+        state
+            .drives
+            .drives
+            .values()
+            .find(|d| d.is_personal_of(&SubjectId::new(owner)))
+            .cloned()
+            .expect("the personal drive committed")
+    }
+
+    /// A first request dropped while its personal drive's relationships are on their way to
+    /// the graph (its client went away) still delivers them: the next request must not find
+    /// the drive in the database without the owner's access to it.
+    #[tokio::test]
+    async fn a_dropped_first_request_still_delivers_the_personal_drive() {
+        let world = FakeWorld::new();
+        let graph = gated_graph(&world);
+        let p = gated_provisioner(&world, &graph);
+        let alice = caller("acme", "alice", &[Role::Member]);
+
+        tokio::select! {
+            resolved = p.resolve(&alice) => panic!("resolved past a closed graph: {resolved:?}"),
+            () = graph.entered.notified() => {}
+        }
+        graph.open.add_permits(1);
+
+        let tuples = new_drive(&personal_drive_of(&world, "alice").await).unwrap();
+        let delivered = async {
+            while !tuples.iter().all(|t| world.rebac.contains(t)) {
+                tokio::task::yield_now().await;
+            }
+        };
+        tokio::time::timeout(Duration::from_secs(5), delivered)
+            .await
+            .expect("the personal drive's relationships reached the graph");
+    }
+
+    /// A request that finds the personal drive a concurrent first request just committed
+    /// answers only once the drive's relationships reached the graph, so it never lists the
+    /// owner's drives without their personal drive.
+    #[tokio::test]
+    async fn a_concurrent_first_request_waits_for_the_personal_drive_relationships() {
+        let world = FakeWorld::new();
+        let graph = gated_graph(&world);
+        let p = gated_provisioner(&world, &graph);
+        let alice = caller("acme", "alice", &[Role::Member]);
+
+        let first = tokio::spawn({
+            let (p, alice) = (p.clone(), alice.clone());
+            async move { p.resolve(&alice).await }
+        });
+        graph.entered.notified().await;
+        let second = tokio::spawn({
+            let (p, alice) = (p.clone(), alice.clone());
+            async move { p.resolve(&alice).await }
+        });
+        tokio::time::sleep(Duration::from_millis(200)).await;
+        assert!(
+            !second.is_finished(),
+            "answered before the drive was in force"
+        );
+
+        graph.open.add_permits(1);
+        let tenant = second.await.unwrap().unwrap();
+        let drive = personal_drive_of(&world, "alice").await;
+        assert!(
+            new_drive(&drive)
+                .unwrap()
+                .iter()
+                .all(|t| world.rebac.contains(t))
+        );
+        assert_eq!(first.await.unwrap().unwrap(), tenant);
     }
 
     #[tokio::test]

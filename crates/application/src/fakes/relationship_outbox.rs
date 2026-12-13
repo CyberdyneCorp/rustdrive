@@ -116,6 +116,22 @@ impl RelationshipOutbox for FakeTx {
             .cloned())
     }
 
+    async fn pending_for(
+        &mut self,
+        tenant: TenantId,
+        object: ObjectRef,
+    ) -> Result<Vec<OutboxId>, AppError> {
+        Ok(self
+            .state()
+            .outbox
+            .entries
+            .values()
+            .filter(|e| e.tenant == tenant && e.state == OutboxState::Pending)
+            .filter(|e| e.batch.objects().contains(&object))
+            .map(|e| e.id)
+            .collect())
+    }
+
     async fn claim(
         &mut self,
         tenant: TenantId,
