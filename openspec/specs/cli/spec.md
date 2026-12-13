@@ -94,9 +94,49 @@ Every command SHALL support `--json`, which prints machine-readable output on st
 - **WHEN** a user runs `rustdrive ls drive:/ --json`
 - **THEN** stdout SHALL be a valid JSON array of nodes with ID, name, kind, size and modified time
 
-### Requirement: No TUI dependency
-The CLI SHALL build and run without the TUI or any of its dependencies.
+### Requirement: Styled terminal output
+When stdout is a terminal, `--json` is off, `NO_COLOR` is unset and `TERM` is not `dumb`, the client commands SHALL render human output with Termite: `ls -l` and the share, link and file-request lists as tables with a header row; `ls` without `-l` as colored names; single results as key-value panels; status words in color. `--color always|never|auto` SHALL override the detection. Without styling, output SHALL be the plain text of the previous release.
 
-#### Scenario: Build without TUI
-- **WHEN** the CLI is built with the TUI feature disabled
-- **THEN** every CLI command in this spec SHALL work
+#### Scenario: Piped output stays plain
+- **WHEN** a user runs `rustdrive ls drive:/ | cat`
+- **THEN** stdout SHALL contain no escape sequences and SHALL equal the previous plain listing
+
+#### Scenario: Forced color
+- **WHEN** a user runs `rustdrive --color always ls -l drive:/` with stdout redirected to a file
+- **THEN** the file SHALL contain the table rendered with SGR escape sequences
+
+#### Scenario: NO_COLOR
+- **WHEN** `NO_COLOR` is set and stdout is a terminal
+- **THEN** the CLI SHALL print plain text
+
+### Requirement: Operator commands stay plain
+The server and operator commands (`serve`, `migrate`, `admin ...`) SHALL print plain text whatever `--color` says.
+
+#### Scenario: Admin report on a terminal
+- **WHEN** an operator runs `rustdrive --color always admin keys status --tenant acme` on a terminal
+- **THEN** stdout SHALL be the plain report documented in `docs/keys.md`
+
+### Requirement: Termite progress
+Transfers (`cp`, `sync`) SHALL show a Termite progress bar on stderr only when stderr is a terminal and styling is on, narrowed to the terminal's width, redrawn at most 10 times a second and cleared when the transfer ends.
+
+#### Scenario: Progress hidden for scripts
+- **WHEN** a user runs `rustdrive cp big.bin drive:/ 2>log`
+- **THEN** `log` SHALL contain no progress output
+
+### Requirement: Termite stays out of the server crates
+The domain, application, API types, crypto, adapter, interface and client crates SHALL have no Termite crate in their normal or build dependency tree.
+
+#### Scenario: CI check
+- **WHEN** the `termite-free` job runs
+- **THEN** it SHALL fail if any of those crates depends on a `termite*` package
+
+### Requirement: Admin scope at login
+`rustdrive login --admin` SHALL request the `rustdrive:admin` scope in addition to the default scopes. Without `--admin`, login SHALL request the default scopes only. `rustdrive whoami` SHALL print the scopes the issued token carries, which the CLI and the TUI share.
+
+#### Scenario: Admin login
+- **WHEN** a user runs `rustdrive login --admin` and the issuer grants the scope
+- **THEN** `rustdrive whoami` SHALL list `rustdrive:admin` among the scopes
+
+#### Scenario: Issuer withholds the scope
+- **WHEN** a user runs `rustdrive login --admin` and the issuer does not grant `rustdrive:admin`
+- **THEN** login SHALL succeed, and `whoami` SHALL list only the granted scopes

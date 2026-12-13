@@ -66,5 +66,5 @@
 - [x] 8.2 Search respects authz: the authz matrix is extended with search queries per role and passes in CI against the pinned Pyloros image
 - [x] 8.3 Search perf test passes in CI
 - [x] 8.4 Playwright flows pass against compose: edit schema-backed metadata, annotate a PDF page, comment with a mention, label a file and find it by search, and see an unreadable file absent from a second user's results
-- [ ] 8.5 `openspec validate --all --strict`, `cargo clippy -D warnings`, `cargo test` and the web test suite pass; ROADMAP.md phase 3 marked done
+- [x] 8.5 `openspec validate --all --strict`, `cargo clippy -D warnings`, `cargo test` and the web test suite pass; ROADMAP.md phase 3 marked done
 - [x] 8.6 Remove the `NotWired` defaults of the phase-3 `Tx` accessors (`metadata`, `metadata_schemas`, `labels`, `annotations`, `comments`) and, with phase-2 task 8.6 done, `application/src/not_wired.rs`; verify the workspace builds (D-3.7 C2)

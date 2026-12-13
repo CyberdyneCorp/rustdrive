@@ -30,8 +30,8 @@ Phase 4 (4–5 weeks) runs as three parallel changes. Phase 5 does not depend on
 | --- | --- | --- | --- | --- |
 | 0 · Foundations (done) | `phase-0-foundations` | 1–2 wk | Cargo workspace, CI, compose stack, role-based binary, BlobStore port, Pyloros setup script | Stack up and health green; BlobStore conformance passes on RustFS and MinIO |
 | 1 · Core drive (done) | `phase-1-core-drive` | 4–5 wk | Tenancy, token auth, tree, tus uploads, downloads, versions, trash, encryption, change feed, job queue, audit log; web shell + drive browser | 5 GB resumable upload survives a node restart; audit tamper test and crypto-shred test pass |
-| 2 · Sharing & authz | `phase-2-sharing-authz` | 3 wk | ReBAC adapter, permissions, shared-with-me, share links, file requests + ClamAV; web sharing | Role × endpoint authz matrix passes; Pyloros contract tests pass |
-| 3 · Metadata & search | `phase-3-metadata-search` | 2 wk | Namespaced metadata + schemas, annotations, comments, labels, search; web preview + metadata editor | Metadata survives new versions; search results respect authz |
+| 2 · Sharing & authz (done) | `phase-2-sharing-authz` | 3 wk | ReBAC adapter, permissions, shared-with-me, share links, file requests + ClamAV; web sharing | Role × endpoint authz matrix passes; Pyloros contract tests pass |
+| 3 · Metadata & search (done) | `phase-3-metadata-search` | 2 wk | Namespaced metadata + schemas, annotations, comments, labels, search; web preview + metadata editor | Metadata survives new versions; search results respect authz |
 | 4a · S3 + WebDAV (done) | `phase-4a-s3-webdav` | 4–5 wk (parallel) | Access keys, app passwords, S3 API, WebDAV; web settings | ceph/s3-tests subset and litmus pass |
 | 4b · MCP + CLI (done) | `phase-4b-mcp-cli` | (parallel) | MCP server, clap CLI with device flow and sync | MCP tool tests pass; CLI end-to-end suite passes against compose |
 | 4c · TUI (done) | `phase-4c-tui` | (parallel) | Termite TUI screens | Termite pinned (tag `v0.2.0`) with its `MIT OR Apache-2.0` license recorded; replay snapshot tests pass |

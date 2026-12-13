@@ -75,5 +75,5 @@ Decision IDs (T1–T26) are in [streams.md](streams.md) section 0.2. Every group
 - [x] 9.1 Run the tenant isolation sweep and the routing probe on two shards; verify no answer and no statement crosses tenants
 - [ ] 9.2 On the reference cluster with two shards, stop one shard's primary during the mixed scenario; verify only its tenants get `shard_unavailable`, the other shard's tenants see no 5xx beyond the retry budget, and recovery within 30 s
 - [ ] 9.3 On the reference cluster, move a tenant under load; verify no lost upload, no repeated webhook delivery, cursor continuity, `audit verify` for every tenant, fenced time within budget, and p99 listing < 150 ms outside the fence
-- [ ] 9.4 Run `openspec validate --all --strict`, `cargo clippy -D warnings` and the full test suite; verify they are green
+- [x] 9.4 Run `openspec validate --all --strict`, `cargo clippy -D warnings` and the full test suite; verify they are green
 - [ ] 9.5 Mark phase 8 in `ROADMAP.md` with links to the reference-run reports
