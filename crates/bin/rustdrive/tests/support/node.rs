@@ -11,11 +11,24 @@ const BUCKET: &str = "rustdrive-nodes";
 const ACCESS_KEY: &str = "rustdrive";
 const SECRET_KEY: &str = "rustdrive-dev-secret";
 
+/// A port no other call of this test binary was given. The kernel may hand a port released a
+/// moment ago to the next `bind(0)`, so two parallel tests could otherwise both get it before
+/// either node binds it, and one test would talk to the other's node.
 pub fn free_port() -> u16 {
-    TcpListener::bind("127.0.0.1:0")
-        .and_then(|l| l.local_addr())
-        .expect("free port")
-        .port()
+    static GIVEN: std::sync::Mutex<std::collections::BTreeSet<u16>> =
+        std::sync::Mutex::new(std::collections::BTreeSet::new());
+    let mut given = GIVEN
+        .lock()
+        .unwrap_or_else(std::sync::PoisonError::into_inner);
+    loop {
+        let port = TcpListener::bind("127.0.0.1:0")
+            .and_then(|l| l.local_addr())
+            .expect("free port")
+            .port();
+        if given.insert(port) {
+            return port;
+        }
+    }
 }
 
 /// A database of its own on the server `RUSTDRIVE_TEST_DATABASE_URL` names (its role may

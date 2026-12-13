@@ -257,3 +257,12 @@ async fn readiness_stays_503_while_a_request_drains_past_the_grace() {
     drop(request);
     assert!(node.wait_exit().success(), "the node exits once drained");
 }
+
+/// The nodes of parallel tests never share a port: a port handed out once is never handed out
+/// again (main CI on 695629df read an s3 node's `/readyz` as a worker's when both got one).
+#[test]
+fn free_ports_are_never_handed_out_twice() {
+    let ports: Vec<u16> = (0..2000).map(|_| free_port()).collect();
+    let distinct: std::collections::BTreeSet<u16> = ports.iter().copied().collect();
+    assert_eq!(distinct.len(), ports.len());
+}
