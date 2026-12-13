@@ -103,6 +103,51 @@ describe('PylorosAuthService sign-in', () => {
 		expect((await signInError(replay.auth.completeSignIn(callback))).reason).toBe('state_mismatch');
 	});
 
+	it('starts a new sign-in when the callback is reloaded while its code exchange runs', async () => {
+		const h = createAuthHarness();
+		let abort = (_: Error) => {};
+		// Leaving the page aborts its token request, and the old page still sees that failure.
+		h.pyloros.holdTokenRequests = new Promise((_, reject) => (abort = reject));
+		const callback = await h.startSignIn('/drives/d1?view=grid', { admin: true });
+		const firstState = new URL(h.lastNavigation()).searchParams.get('state');
+		const first = h.auth.completeSignIn(callback);
+		await expect.poll(() => h.pyloros.tokenRequests).toBe(1);
+		h.pyloros.holdTokenRequests = null;
+		abort(new TypeError('Failed to fetch'));
+		expect((await signInError(first)).reason).toBe('failed');
+
+		const reloaded = h.loadPage();
+		expect(await reloaded.completeSignIn(callback)).toBeNull();
+
+		expect(h.pyloros.tokenRequests).toBe(1); // the spent code is never sent again
+		const restart = new URL(h.lastNavigation());
+		expect(restart.origin + restart.pathname).toBe(`${TEST_ISSUER}/authorize`);
+		expect(restart.searchParams.get('state')).not.toBe(firstState);
+		expect(restart.searchParams.get('scope')?.split(' ')).toContain('rustdrive:admin');
+		expect(await reloaded.completeSignIn(await h.pyloros.authorize(restart.href))).toBe('/drives/d1?view=grid');
+		expect(reloaded.isSignedIn()).toBe(true);
+	});
+
+	it('refuses a reloaded callback once its sign-in finished, and a forged state on a reload', async () => {
+		const h = createAuthHarness();
+		const callback = await h.startSignIn('/files');
+		await h.auth.completeSignIn(callback);
+		expect(h.storage.length).toBe(0);
+		expect((await signInError(h.loadPage().completeSignIn(callback))).reason).toBe('state_mismatch');
+
+		h.pyloros.holdTokenRequests = new Promise(() => {});
+		const second = await h.startSignIn('/files');
+		void h.auth.completeSignIn(second);
+		await expect.poll(() => h.pyloros.tokenRequests).toBe(2);
+		const forged = new URL(second);
+		forged.searchParams.set('state', 'forged');
+		const navigations = h.navigations.length;
+
+		expect((await signInError(h.loadPage().completeSignIn(forged))).reason).toBe('state_mismatch');
+		expect(h.navigations.length).toBe(navigations);
+		expect(h.storage.length).toBe(0);
+	});
+
 	it('fails when Pyloros rejects the code exchange', async () => {
 		const h = createAuthHarness();
 		const callback = await h.startSignIn();

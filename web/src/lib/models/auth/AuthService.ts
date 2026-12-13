@@ -26,10 +26,12 @@ export interface AuthService extends TokenSource {
 	 */
 	signIn(returnTo: string, options?: { admin?: boolean }): Promise<void>;
 	/**
-	 * Finishes the flow on the callback URL. Returns the route to go back to.
+	 * Finishes the flow on the callback URL. Returns the route to go back to, or null when the
+	 * callback is this tab's own sign-in reloaded after its code was taken: then a new sign-in to
+	 * the same route has started and the page is navigating away.
 	 * Throws SignInError when the user cancelled, the state does not match or the exchange failed.
 	 */
-	completeSignIn(callbackUrl: URL): Promise<string>;
+	completeSignIn(callbackUrl: URL): Promise<string | null>;
 	/** Forgets the session, revokes the refresh token and ends the Pyloros session. */
 	signOut(): Promise<void>;
 }

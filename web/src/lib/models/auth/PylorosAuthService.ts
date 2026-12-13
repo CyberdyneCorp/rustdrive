@@ -6,7 +6,7 @@ import {
 	type User
 } from './AuthService';
 import { safeReturnTo } from './guard';
-import type { TransactionStore } from './transactionStore';
+import type { SignInTransaction, TransactionStore } from './transactionStore';
 
 /**
  * Scopes the web app asks for: the set deploy/pyloros/login.py uses, whose tokens carry the
@@ -65,6 +65,12 @@ function userFromClaims(claims: oauth.IDToken): User {
 	const name = typeof claims.name === 'string' && claims.name !== '' ? claims.name : undefined;
 	const email = typeof claims.email === 'string' && claims.email !== '' ? claims.email : undefined;
 	return { subject: claims.sub, displayName: name ?? email ?? claims.sub, email };
+}
+
+/** A request that never got an answer: the page was left, or the network is down. */
+function unanswered(error: unknown): boolean {
+	const failure = error instanceof SignInError ? error.cause : error;
+	return failure instanceof TypeError || (failure instanceof DOMException && failure.name === 'AbortError');
 }
 
 /** AuthService against Pyloros: authorization code + PKCE as a public client (oauth4webapi). */
@@ -129,11 +135,38 @@ export class PylorosAuthService implements AuthService {
 		this.#options.navigate(url.href);
 	}
 
-	async completeSignIn(callbackUrl: URL): Promise<string> {
-		const transaction = this.#options.transactions.take();
-		if (!transaction || callbackUrl.searchParams.get('state') !== transaction.state) {
-			throw new SignInError('state_mismatch');
+	async completeSignIn(callbackUrl: URL): Promise<string | null> {
+		const { transactions } = this.#options;
+		const transaction = transactions.take();
+		const state = callbackUrl.searchParams.get('state');
+		if (!transaction) return this.#restartSpent(state);
+		if (state !== transaction.state) throw new SignInError('state_mismatch');
+		transactions.markSpent({ state, returnTo: transaction.returnTo, admin: transaction.admin });
+		try {
+			const returnTo = await this.#exchange(callbackUrl, transaction);
+			transactions.takeSpent();
+			return returnTo;
+		} catch (error) {
+			// Kept when a request got no answer: leaving the page aborts it, and this still runs
+			// before the reloaded page looks for it. Forgotten once Pyloros answered.
+			if (!unanswered(error)) transactions.takeSpent();
+			throw error;
 		}
+	}
+
+	/**
+	 * The callback was reloaded after its first load took the code (the page was left during the
+	 * exchange). The code is never sent again: a new sign-in to the same route starts instead.
+	 * Any other callback with no pending sign-in (another tab's, a forged one) is refused.
+	 */
+	async #restartSpent(state: string | null): Promise<null> {
+		const spent = this.#options.transactions.takeSpent();
+		if (!spent || state !== spent.state) throw new SignInError('state_mismatch');
+		await this.signIn(spent.returnTo, { admin: spent.admin ?? false });
+		return null;
+	}
+
+	async #exchange(callbackUrl: URL, transaction: SignInTransaction): Promise<string> {
 		const server = await this.#discover();
 		const params = this.#validateCallback(server, callbackUrl, transaction.state);
 		try {

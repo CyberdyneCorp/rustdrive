@@ -23,7 +23,7 @@ describe('ShellVM auth guard', () => {
 		const returnTo = await h.auth.completeSignIn(await h.pyloros.authorize(h.lastNavigation()));
 		expect(returnTo).toBe('/drives/d1?view=grid');
 
-		await shell.open(at(returnTo));
+		await shell.open(at(returnTo ?? '/'));
 		expect(shell.ready).toBe(true);
 		expect(shell.user?.displayName).toBe('Ada Lovelace');
 	});
