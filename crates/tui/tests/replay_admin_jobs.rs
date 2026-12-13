@@ -7,6 +7,7 @@
 
 mod replay_admin;
 
+use rustdrive_tui::caps::ADMIN_SCOPE;
 use rustdrive_tui::keys::Key;
 use rustdrive_tui::msg::Msg;
 use rustdrive_tui::remote::RemoteError;
@@ -136,6 +137,10 @@ fn a_refused_requeue_stops_the_refresh_and_rereads_permissions() {
         runtime.state().modal,
         Some(ScreenId::Admin(Screen::Confirm))
     );
+    // The denial re-reads /v1/me; the frame is compared once its answer (no admin scope) landed.
+    wait_until(&mut runtime, |s| {
+        fake.calls().contains(&Call::Me) && !s.caps.scopes.contains(ADMIN_SCOPE)
+    });
     snapshot(&mut runtime, "jobs", "refused_dialog");
     runtime.press(Key::Esc).unwrap();
     let text = wait_for_text(&mut runtime, "refresh stopped");
