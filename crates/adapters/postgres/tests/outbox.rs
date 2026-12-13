@@ -341,6 +341,63 @@ async fn entries_round_trip_and_claims_follow_the_delivery_rules() {
     );
 }
 
+/// `pending_for` lists the pending entries that change one object, oldest first, in the
+/// object's tenant only: what a new personal drive waits for (`ensure_personal_drive`).
+#[tokio::test]
+async fn pending_entries_of_an_object_are_listed_oldest_first() {
+    let Some(w) = World::new().await else { return };
+    let ctx = w.sign_in("alice").await;
+    let root = w.root(&ctx).await;
+    let a = w.folder(&ctx, root, "a").await;
+    let b = w.folder(&ctx, root, "b").await;
+    sqlx::query("DELETE FROM relationship_outbox")
+        .execute(w.db.pool())
+        .await
+        .unwrap();
+    let mut tx = w.services.uow.begin().await.unwrap();
+    let ids = [
+        tx.outbox()
+            .enqueue(&batch(writes(vec![parent_of(&a).unwrap()])))
+            .await
+            .unwrap(),
+        tx.outbox()
+            .enqueue(&batch(writes(vec![parent_of(&b).unwrap()])))
+            .await
+            .unwrap(),
+        tx.outbox()
+            .enqueue(&batch(writes(vec![parent_of(&a).unwrap()])))
+            .await
+            .unwrap(),
+    ];
+    tx.commit().await.unwrap();
+
+    let mut tx = w.services.uow.begin().await.unwrap();
+    let outbox = tx.outbox();
+    let object = ObjectRef::node(&a);
+    assert_eq!(
+        outbox.pending_for(ctx.tenant, object).await.unwrap(),
+        [ids[0], ids[2]]
+    );
+    let first = outbox
+        .claim(ctx.tenant, ids[0], Duration::from_secs(30))
+        .await
+        .unwrap()
+        .unwrap();
+    assert_eq!(
+        outbox.pending_for(ctx.tenant, object).await.unwrap(),
+        [ids[0], ids[2]],
+        "a leased entry is still pending"
+    );
+    assert!(outbox.mark_delivered(&first).await.unwrap());
+    assert_eq!(
+        outbox.pending_for(ctx.tenant, object).await.unwrap(),
+        [ids[2]]
+    );
+    let other = rustdrive_domain::TenantId::from_uuid(uuid::Uuid::now_v7());
+    assert!(outbox.pending_for(other, object).await.unwrap().is_empty());
+    tx.commit().await.unwrap();
+}
+
 #[tokio::test]
 async fn the_relay_waits_for_the_request_path_and_takes_a_chain_in_order() {
     let Some(w) = World::new().await else { return };
