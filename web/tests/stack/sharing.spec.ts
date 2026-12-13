@@ -1,7 +1,7 @@
-import { expect, test, type Browser, type BrowserContext, type Locator, type Page } from '@playwright/test';
+import { expect, test, type Browser, type BrowserContext, type Page } from '@playwright/test';
 import { createFolder, downloaded, openDriveRoot, openFolder, row, uploadText } from './drive.ts';
 import { devUser, WEB_URL } from './env.ts';
-import { signIn, subjectOf } from './session.ts';
+import { shownAfterReload, signIn, subjectOf } from './session.ts';
 
 /**
  * Sharing flows against the stack (tasks.md 8.4): a folder shared with another user, a password
@@ -37,14 +37,6 @@ async function folderWithFile(page: Page, name: string, file: string, text: stri
 	await openFolder(page, name);
 	await uploadText(page, file, text);
 	await openDriveRoot(page);
-}
-
-/** Reloads `page` until `target` shows: for what the worker (here, the virus scan) adds later. */
-async function shownAfterReload(page: Page, target: Locator): Promise<void> {
-	await expect(async () => {
-		await page.reload();
-		await expect(target).toBeVisible({ timeout: 2_000 });
-	}).toPass({ timeout: 60_000 });
 }
 
 function shareDialog(page: Page, name: string) {

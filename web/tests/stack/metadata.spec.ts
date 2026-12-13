@@ -1,9 +1,9 @@
 import { readFileSync } from 'node:fs';
-import { expect, test, type BrowserContext, type Locator, type Page } from '@playwright/test';
+import { expect, test, type BrowserContext, type Page } from '@playwright/test';
 import { createFolder, openDriveRoot, openFolder, row, uploadText } from './drive.ts';
 import { devUser, WEB_URL } from './env.ts';
 import { bearerOf, getJson, idFromUrl, openPreview, search, sendJson, shareWithUser, uploadFile } from './metadata.ts';
-import { accessToken, signIn, subjectOf } from './session.ts';
+import { accessToken, shownAfterReload, signIn, subjectOf } from './session.ts';
 
 /**
  * Phase-3 flows against the stack (phase-3 tasks.md 8.4): schema-backed metadata, a PDF
@@ -58,14 +58,6 @@ test.afterAll(async () => {
 	await Promise.all(contexts.map((context) => context.close()));
 	contexts = [];
 });
-
-/** Reloads `page` until `target` shows: for grants that reach the graph after the request. */
-async function shownAfterReload(page: Page, target: Locator): Promise<void> {
-	await expect(async () => {
-		await page.reload();
-		await expect(target).toBeVisible({ timeout: 2_000 });
-	}).toPass({ timeout: 60_000 });
-}
 
 test('a member fills in metadata against a schema an admin registered', async () => {
 	const FILE = `contract ${RUN}.txt`;
@@ -175,8 +167,7 @@ test('a member comments with a mention of a user who can read the file', async (
 	});
 
 	await test.step('the guest opens the file and reads the comment', async () => {
-		await guest.goto(preview);
-		await shownAfterReload(guest, thread(guest));
+		await shownAfterReload(guest, thread(guest), preview);
 		await expect(thread(guest)).toContainText(`@${guestSubject}`);
 	});
 });
@@ -226,9 +217,8 @@ test('a file the guest cannot read is absent from the guest’s search results',
 	});
 
 	await test.step('the guest’s search finds the shared file and not the private one', async () => {
-		await guest.goto('/shared-with-me');
 		const item = guest.getByTestId('shared-item').filter({ hasText: FOLDER });
-		await shownAfterReload(guest, item);
+		await shownAfterReload(guest, item, '/shared-with-me');
 		await item.getByRole('link', { name: FOLDER }).click();
 		await expect(row(guest, VISIBLE)).toBeVisible();
 		const results = await search(guest, QUERY);
