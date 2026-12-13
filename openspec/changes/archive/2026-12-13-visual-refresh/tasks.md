@@ -6,7 +6,7 @@
 - [x] 1.4 Drive browser: file-type icons, label badges, row icon buttons, "More actions" menu, empty and loading states
 - [x] 1.5 Restyle dialogs and panels: share and links, labels, versions, preview with comments and metadata, upload, file requests
 - [x] 1.6 Restyle search, Shared with me, trash, settings, access keys, webhooks, hooks, sites, storage and the public link pages
-- [ ] 1.7 `npm run check`, lint, vitest, build; the stack suite passes against compose; no new CSP violation
+- [x] 1.7 `npm run check`, lint, vitest, build; the stack suite passes against compose; no new CSP violation
 
 ## 2. CLI on Termite
 
@@ -21,4 +21,4 @@
 - [x] 3.1 D10 rewritten in `docs/architecture.md` (decision table, layout comment, risk row); `ROADMAP.md` phase-4 row
 - [x] 3.2 `termite-free` job in `cli.yml` checks the server and client crates (V5)
 - [x] 3.3 `docs/cli.md`: colors, `--color`, `NO_COLOR`
-- [ ] 3.4 New README screenshots of the web app and the CLI
+- [x] 3.4 New README screenshots of the web app and the CLI

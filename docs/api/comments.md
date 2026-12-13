@@ -1,6 +1,6 @@
 # Comments
 
-Comments are threaded discussions on a file, optionally anchored to a place in it. The code is in `crates/application/src/usecases/comments/`, `crates/adapters/postgres/src/comments.rs` and `crates/interfaces/http/src/routes/comments.rs`; the spec is `comments` (phase 3, design D-3.5 and decisions C6, C7 and C16 of `openspec/changes/phase-3-metadata-search/design.md`). The Rust client (`crates/client`) wraps every route.
+Comments are threaded discussions on a file, optionally anchored to a place in it. The code is in `crates/application/src/usecases/comments/`, `crates/adapters/postgres/src/comments.rs` and `crates/interfaces/http/src/routes/comments.rs`; the spec is `comments` (phase 3, design D-3.5 and decisions C6, C7 and C16 of `openspec/changes/archive/2026-12-13-phase-3-metadata-search/design.md`). The Rust client (`crates/client`) wraps every route.
 
 | Request | Who | Use |
 | --- | --- | --- |

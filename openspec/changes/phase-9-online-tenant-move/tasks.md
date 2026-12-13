@@ -64,5 +64,5 @@ Decision IDs (L1–L22) are in [streams.md](streams.md) section 0.2; phase-8 dec
 - [x] 9.2 Run the chaos scenarios in CI: subscriber killed mid-sync, a slot over its limit, the mover killed in each online step; verify each move finishes or aborts with zero replication objects on either shard and `audit verify` passing for every tenant
 - [ ] 9.3 On the reference cluster, run 20 online moves under the mixed load; verify fence p99 < 2 s and max < 5 s (`rustdrive_tenant_fenced_seconds{mode="online"}` and the client ledger), no lost upload, no repeated webhook delivery, cursor continuity, `audit verify` for every tenant, every pass 3 clean, and p99 listing < 150 ms on both shards outside the fence
 - [x] 9.4 With `wal_level = replica` on a source, verify `--mode auto` completes a fenced move and `--mode online` refuses naming the prerequisite
-- [ ] 9.5 Run `openspec validate --all --strict`, `cargo clippy -D warnings` and the full test suite; verify they are green
+- [x] 9.5 Run `openspec validate --all --strict`, `cargo clippy -D warnings` and the full test suite; verify they are green
 - [ ] 9.6 Mark phase 9 in `ROADMAP.md` with links to the reference-run reports
