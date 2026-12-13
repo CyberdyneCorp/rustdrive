@@ -1,7 +1,7 @@
 /** Signing in to the stack's Pyloros, from the browser and for direct API calls. */
 import { execFileSync } from 'node:child_process';
-import { expect, type Page, type Request } from '@playwright/test';
-import { API_URL, LOGIN_SCRIPT, PYLOROS_URL, type DevUser } from './env.ts';
+import { expect, type Locator, type Page, type Request } from '@playwright/test';
+import { API_URL, LOGIN_SCRIPT, PYLOROS_URL, WEB_URL, type DevUser } from './env.ts';
 
 /**
  * Signs `user` in through Pyloros: the password sign-in that Pyloros' own login page posts,
@@ -24,6 +24,37 @@ export async function signIn(page: Page, user: DevUser): Promise<void> {
 	expect(login.status(), await login.text()).toBe(200);
 	await page.goto('/');
 	await expect(page.getByTestId('user-name')).toBeVisible();
+}
+
+/**
+ * Opens `path` and waits until the app has signed in again and is back on it. The app keeps its
+ * session in memory, so every full page load runs the authorization-code flow through Pyloros
+ * and `/auth/callback`. A reload issued before that round trip ends reloads the callback, whose
+ * state the first load already spent, and the page stays on "does not belong to this browser
+ * tab"; so this always navigates to `path` itself, never reloads, and returns once it is back.
+ */
+export async function openSignedIn(page: Page, path: string): Promise<void> {
+	const target = new URL(path, WEB_URL);
+	const [exchanged] = await Promise.all([
+		page.waitForResponse(
+			(r) => r.request().method() === 'POST' && r.url().startsWith(PYLOROS_URL) && new URL(r.url()).pathname.endsWith('/token')
+		),
+		page.goto(target.href)
+	]);
+	expect(exchanged.ok(), 'the sign-in round trip exchanged its code').toBe(true);
+	await page.waitForURL((url) => url.pathname === target.pathname && url.search === target.search);
+}
+
+/**
+ * Reopens `path` (by default the page's own) until `target` shows: for what reaches the page
+ * after the request that caused it, such as a grant the relay delivers or a file a scan releases.
+ */
+export async function shownAfterReload(page: Page, target: Locator, path = page.url()): Promise<void> {
+	expect(new URL(path, WEB_URL).pathname, 'reopen a page, not a sign-in response').not.toMatch(/^\/auth\//);
+	await expect(async () => {
+		await openSignedIn(page, path);
+		await expect(target).toBeVisible({ timeout: 2_000 });
+	}).toPass({ timeout: 60_000 });
 }
 
 /**
