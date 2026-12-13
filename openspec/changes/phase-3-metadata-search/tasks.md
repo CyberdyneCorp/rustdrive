@@ -63,7 +63,7 @@
 ## 8. Exit gate
 
 - [x] 8.1 Metadata survives new versions: the integration test uploads three versions and restores the first, with metadata, labels and annotations unchanged throughout
-- [ ] 8.2 Search respects authz: the authz matrix is extended with search queries per role and passes in CI against the pinned Pyloros image
+- [x] 8.2 Search respects authz: the authz matrix is extended with search queries per role and passes in CI against the pinned Pyloros image
 - [x] 8.3 Search perf test passes in CI
 - [x] 8.4 Playwright flows pass against compose: edit schema-backed metadata, annotate a PDF page, comment with a mention, label a file and find it by search, and see an unreadable file absent from a second user's results
 - [ ] 8.5 `openspec validate --all --strict`, `cargo clippy -D warnings`, `cargo test` and the web test suite pass; ROADMAP.md phase 3 marked done

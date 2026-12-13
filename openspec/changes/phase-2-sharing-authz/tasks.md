@@ -2,7 +2,7 @@
 
 ## 1. Pyloros model and setup
 
-- [ ] 1.1 Contract test on the pinned Pyloros image: the D-2.2 model installs; organizer → drive → folder → file yields `manage` on the file; a file at the 14-level nesting cap is readable through a drive group (16 hops) and through org membership (15 hops) with a 200 decision, and one level deeper answers 503, never a denial; a variant model with `drive` missing `write` is rejected with 422; verify the test runs in the Pyloros contract job
+- [x] 1.1 Contract test on the pinned Pyloros image: the D-2.2 model installs; organizer → drive → folder → file yields `manage` on the file; a file at the 14-level nesting cap is readable through a drive group (16 hops) and through org membership (15 hops) with a 200 decision, and one level deeper answers 503, never a denial; a variant model with `drive` missing `write` is rejected with 422; verify the test runs in the Pyloros contract job
 - [x] 1.2 Add `deploy/pyloros/rebac-model.json` and the idempotent model install step plus `--check` mode to the setup script; verify that running it twice on a fresh compose stack changes nothing the second time and that `--check` fails after a manual model edit
 - [x] 1.3 Extend the role catalog with the product permissions per role; verify with `cyberauth` role listing in the setup script's smoke test
 - [x] 1.4 Document the setup and model-change procedure in `docs/pyloros.md`; verify the documented commands run as written against compose
@@ -11,7 +11,7 @@
 
 - [x] 2.1 Define `AuthzPort`, `Permission`, `Subject`, `ObjectRef` and `Decision` in `application`; verify with `cargo check` and doc-tests
 - [x] 2.2 Implement the in-memory fake that evaluates the model locally; verify with unit tests for inheritance, the permission order and sibling isolation
-- [ ] 2.3 Implement the Pyloros adapter (`check`, `check_bulk`, `lookup_resources`, `write`) against `openapi/rebac.yaml`; verify with contract tests against the pinned Pyloros image in CI
+- [x] 2.3 Implement the Pyloros adapter (`check`, `check_bulk`, `lookup_resources`, `write`) against `openapi/rebac.yaml`; verify with contract tests against the pinned Pyloros image in CI
 - [x] 2.4 Run the same contract suite against the fake; verify both adapters pass the identical test list
 - [x] 2.5 Add the decision cache (TTL 5 s, local invalidation on write, cross-node invalidation from `permission.*`/`file.moved` events via the phase-1 `EventBus` LISTEN/NOTIFY wake-up) and fail-closed error mapping to 503; verify with tests for revoke-on-same-node, revoke-on-another-node (two API processes, denied within 2 s) and Pyloros-timeout scenarios
   - Still open for 2.5 (component-level tests in `crates/bin/rustdrive/tests/decision_cache.rs` run both nodes in one process over the fake graph): revoke-on-another-node with two `rustdrive serve` processes once the cache is in the request path (W2-AUTHZ, `wiring::authz::decision_cache`); the same test over the Pyloros `RebacPort`, gated on `PYLOROS_READ_TOKEN` like `.github/workflows/pyloros.yml` (W2-REBAC); an adapter-level test that a Pyloros call exceeding `request_timeout_ms` answers `Unavailable` and 503 (W2-REBAC); relay and compensation deliveries invalidating other nodes (W2-OUTBOX, design D-2.4 rule 4)
@@ -68,8 +68,8 @@
 
 ## 8. Exit gate
 
-- [ ] 8.1 Role × endpoint authz matrix passes in CI against the pinned Pyloros image
-- [ ] 8.2 Pyloros contract tests pass in CI for both the Pyloros adapter and the fake
+- [x] 8.1 Role × endpoint authz matrix passes in CI against the pinned Pyloros image
+- [x] 8.2 Pyloros contract tests pass in CI for both the Pyloros adapter and the fake
 - [x] 8.3 Listing perf budget test passes in CI
 - [x] 8.4 Playwright flows pass against compose: share a folder and open it as the grantee; create and open a password link; create a file request, upload anonymously, and see the file after the scan as owner
 - [ ] 8.5 `openspec validate --all --strict`, `cargo clippy -D warnings`, `cargo test` and the web test suite pass; ROADMAP.md phase 2 marked done
