@@ -46,6 +46,24 @@ describe('AuthCallbackVM', () => {
 		expect(h.auth.isSignedIn()).toBe(false);
 	});
 
+	it('signs in again quietly when the callback page was reloaded mid-exchange', async () => {
+		const { h } = setup();
+		h.pyloros.holdTokenRequests = new Promise(() => {});
+		const callback = await h.startSignIn('/drives/d1');
+		void h.auth.completeSignIn(callback);
+		await expect.poll(() => h.pyloros.tokenRequests).toBe(1);
+		const visited: string[] = [];
+		const reloaded = new AuthCallbackVM(h.loadPage(), (path) => {
+			visited.push(path);
+		});
+
+		await reloaded.complete(callback);
+
+		expect(reloaded.failure).toBeNull();
+		expect(visited).toEqual([]);
+		expect(h.lastNavigation()).toContain('/authorize');
+	});
+
 	it('reports any other Pyloros error as a failed sign-in', async () => {
 		const { h, vm } = setup();
 		h.pyloros.denyNextAuthorization = 'server_error';

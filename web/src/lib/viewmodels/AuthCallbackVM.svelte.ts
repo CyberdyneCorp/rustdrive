@@ -20,14 +20,15 @@ export class AuthCallbackVM {
 	}
 
 	async complete(callbackUrl: URL): Promise<void> {
-		let returnTo: string;
+		let returnTo: string | null;
 		try {
 			returnTo = await this.#auth.completeSignIn(callbackUrl);
 		} catch (error) {
 			this.failure = SIGN_IN_MESSAGES[error instanceof SignInError ? error.reason : 'failed'];
 			return;
 		}
-		await this.#navigate(returnTo);
+		// null: a new sign-in to the same route has started and the page is leaving.
+		if (returnTo !== null) await this.#navigate(returnTo);
 	}
 
 	signInAgain(): Promise<void> {

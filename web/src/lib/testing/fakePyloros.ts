@@ -82,6 +82,10 @@ export class FakePyloros {
 	denyNextAuthorization: string | null = null;
 	/** When true, every request fails like a network outage (no response). */
 	offline = false;
+	/** When set, token requests wait for it: a page can be left while its code exchange runs. */
+	holdTokenRequests: Promise<void> | null = null;
+	/** Token requests received, answered or not. */
+	tokenRequests = 0;
 
 	readonly #options: FakePylorosOptions;
 	readonly #codes = new Map<string, PendingCode>();
@@ -101,7 +105,12 @@ export class FakePyloros {
 		this.#routes = {
 			'GET /.well-known/openid-configuration': async () => json(this.#discovery()),
 			'GET /authorize': async (_request, url) => this.#authorize(url),
-			'POST /token': async (request) => this.#token(new URLSearchParams(await request.text())),
+			'POST /token': async (request) => {
+				const form = new URLSearchParams(await request.text());
+				this.tokenRequests += 1;
+				await this.holdTokenRequests;
+				return this.#token(form);
+			},
 			'POST /revoke': async (request) => this.#revoke(new URLSearchParams(await request.text())),
 			'GET /logout': async (_request, url) => this.#logout(url)
 		};

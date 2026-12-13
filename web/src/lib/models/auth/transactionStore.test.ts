@@ -25,6 +25,20 @@ describe('storageTransactionStore', () => {
 		expect(store.take()).toBeNull();
 	});
 
+	it('keeps a spent sign-in until it is taken, and forgets it on a new sign-in', () => {
+		const storage = new MemoryStorage();
+		const store = storageTransactionStore(storage);
+		store.markSpent({ state: 's', returnTo: '/files', admin: true });
+		expect(store.takeSpent()).toEqual({ state: 's', returnTo: '/files', admin: true });
+		expect(store.takeSpent()).toBeNull();
+
+		store.markSpent({ state: 's', returnTo: '/files' });
+		store.save(TX);
+		expect(store.takeSpent()).toBeNull();
+		storage.setItem('rustdrive.signin.spent', JSON.stringify({ state: 's', codeVerifier: 'v' }));
+		expect(store.takeSpent()).toBeNull();
+	});
+
 	it('drops a malformed entry', () => {
 		const storage = new MemoryStorage();
 		const store = storageTransactionStore(storage);

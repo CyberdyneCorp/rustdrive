@@ -27,16 +27,19 @@ export function createAuthHarness(options: AuthHarnessOptions = {}) {
 	const storage = new MemoryStorage();
 	const navigations: string[] = [];
 	let now = 1_700_000_000_000;
-	const auth = new PylorosAuthService({
-		issuer,
-		clientId: TEST_CLIENT_ID,
-		redirectUri: TEST_REDIRECT_URI,
-		postLogoutRedirectUri: TEST_SIGNED_OUT_URI,
-		navigate: (url) => navigations.push(url),
-		transactions: storageTransactionStore(storage),
-		fetch: pyloros.fetch,
-		now: () => now
-	});
+	/** A fresh page in the same tab: nothing in memory, the same sessionStorage. */
+	const loadPage = () =>
+		new PylorosAuthService({
+			issuer,
+			clientId: TEST_CLIENT_ID,
+			redirectUri: TEST_REDIRECT_URI,
+			postLogoutRedirectUri: TEST_SIGNED_OUT_URI,
+			navigate: (url) => navigations.push(url),
+			transactions: storageTransactionStore(storage),
+			fetch: pyloros.fetch,
+			now: () => now
+		});
+	const auth = loadPage();
 
 	const lastNavigation = (): string => {
 		const url = navigations.at(-1);
@@ -51,8 +54,11 @@ export function createAuthHarness(options: AuthHarnessOptions = {}) {
 	};
 
 	/** Runs the whole flow; returns where the app goes back to. */
-	const signIn = async (returnTo = '/', options: { admin?: boolean } = {}): Promise<string> =>
-		auth.completeSignIn(await startSignIn(returnTo, options));
+	const signIn = async (returnTo = '/', options: { admin?: boolean } = {}): Promise<string> => {
+		const back = await auth.completeSignIn(await startSignIn(returnTo, options));
+		if (back === null) throw new Error('the sign-in restarted instead of completing');
+		return back;
+	};
 
 	return {
 		auth,
@@ -62,6 +68,7 @@ export function createAuthHarness(options: AuthHarnessOptions = {}) {
 		lastNavigation,
 		startSignIn,
 		signIn,
+		loadPage,
 		advance: (ms: number) => {
 			now += ms;
 		}
