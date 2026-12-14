@@ -201,10 +201,12 @@ Shard migrations `1300–1319` (after phase 9's 1290–1299), each with `SET LOC
 
 Rollout: deploy with `quotas.plans` empty (meter only), let the reconcile initialize every tenant (`reconciled_at` set, drift metric settles at zero), compare `/v1/operator/tenants` logical bytes with an ad-hoc `sum(versions.size)`, then configure plans and the fallback plan and set overrides for tenants that need them, then switch on. Rollback: remove `quotas.plans` (enforcement off, counters keep running); the tables are inert to older code. The `rustdrive migrate` DDL lockout of phase 9 applies as for any migration.
 
-## Open Questions
+## Resolved Questions
 
-1. Accept a dedicated Pyloros administrator account as the `pyloros`-mode credential until Pyloros lets a service client read entitlements, or keep `operator` mode as the default until then (recommended)?
-2. Self-service purchases create user entitlements: should a `rustdrive` entitlement held personally by a tenant admin (or by any member) count as the tenant's plan, or must sales/admin grant the organization (current design)?
-3. Should crypto-shredded versions (content destroyed, row kept) stop counting? Current design: they count until deleted.
-4. Should members see the tenant-wide figure in `GET /v1/usage`, or only admins (current design: everyone, to explain refusals)?
-5. Is a version restore at the limit right to refuse (current design: yes, it adds logical bytes), or should restores be exempt as a recovery action?
+The owner answered these on 2026-12-14:
+
+1. **Plan source.** `operator` mode is the default: an operator records each tenant's plan with `rustdrive admin quota plan`. No Pyloros administrator account is used as a credential. The `pyloros` sync mode is still built, and is switched on once Pyloros lets a service client read entitlements (ROADMAP follow-up).
+2. **Personal entitlements.** Only organization entitlements set a tenant's plan. A `rustdrive` entitlement held personally by an admin or member is ignored.
+3. **Crypto-shredded versions.** They keep counting until deleted.
+4. **Tenant-wide figure.** Members see it in `GET /v1/usage`, so a refusal can be explained.
+5. **Version restore.** A restore adds logical bytes, so it is refused at the limit.
