@@ -108,13 +108,13 @@ def test(env_file: Path) -> None:
 
     first = script("seed-dev.sh", *file_arg)
     check(first.returncode == 0, "first seed-dev run succeeds", first)
-    # 7 scopes, 2 resources, 3 clients, the env file, the roles, the catalog, the role grants
-    # (admin, member and operator; guest grants nothing), the model
+    # 7 scopes, the product, 2 resources, 3 clients, the env file, the roles, the catalog, the
+    # role grants (admin, member and operator; guest grants nothing), the model
     grants = sum(1 for granted in ROLE_PERMISSIONS.values() if granted)
-    changes = 7 + 2 + 3 + 1 + len(ROLES) + len(PERMISSION_CATALOG) + grants + 1
+    changes = 7 + 1 + 2 + 3 + 1 + len(ROLES) + len(PERMISSION_CATALOG) + grants + 1
     check(
         f"setup: {changes} change(s)" in first.stdout,
-        f"first setup run creates 7 scopes, 2 resources, 3 clients, env file, {len(ROLES)} roles, "
+        f"first setup run creates 7 scopes, the product, 2 resources, 3 clients, env file, {len(ROLES)} roles, "
         f"{len(PERMISSION_CATALOG)} permissions, {grants} role grants, the model",
         first,
     )
