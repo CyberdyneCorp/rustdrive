@@ -23,5 +23,5 @@
 ## 4. Exit checks
 
 - [ ] 4.1 Save a file with TextEdit on a Finder mount of the fixed build and confirm from the database that it keeps its node ID and gains a version, with nothing left in the trash but the temporary folder (needs a person with macOS)
-- [ ] 4.2 Phase 4a exit gate: litmus passes in the compat workflow (not run locally: it serves a built binary outside `cargo test`)
+- [x] 4.2 Phase 4a exit gate: litmus passes in the compat workflow (not run locally: it serves a built binary outside `cargo test`)
 - [x] 4.3 `cargo fmt --all --check`, `cargo clippy --locked --workspace --all-targets -- -D warnings` (cognitive complexity at most 15), the tests of the changed crates and `openspec validate --all --strict` pass
