@@ -73,6 +73,7 @@ async fn cluster() -> Cluster {
         let settings = DavSettings {
             allow_insecure_http: true,
             max_lock_seconds: 3600,
+            safe_save_window_seconds: 30,
         };
         DavGateway::new(
             Arc::new(TenantRouter::single(world.services.clone())),

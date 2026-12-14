@@ -51,6 +51,15 @@ impl StarRepo for FakeTx {
             .collect())
     }
 
+    async fn starred_by_anyone(
+        &mut self,
+        tenant: TenantId,
+        node: NodeId,
+    ) -> Result<bool, AppError> {
+        let stars = &self.state().stars.stars;
+        Ok(stars.keys().any(|(t, _, n)| *t == tenant && *n == node))
+    }
+
     async fn list(
         &mut self,
         tenant: TenantId,

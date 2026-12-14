@@ -1,6 +1,8 @@
 //! Listings and the tree writes: PROPFIND's children, MKCOL and DELETE (MOVE and COPY are
 //! [`super::copymove`]).
 
+use std::time::Duration;
+
 use dav_server::davpath::DavPath;
 use dav_server::fs::{DavDirEntry, FsStream};
 use futures::stream;
@@ -98,14 +100,20 @@ pub(crate) async fn create_dir(
     Ok(())
 }
 
-/// DELETE: to the trash, with the folder's subtree.
+/// DELETE: to the trash, with the folder's subtree. A file that is the backup of a safe save
+/// made within `safe_save_window` takes the saved file's content and name back instead
+/// (`tree::merge_safe_save`; a zero window never merges).
 pub(crate) async fn remove(
     s: &Services,
     principal: &Principal,
     path: &DavPath,
+    safe_save_window: Duration,
 ) -> Result<(), AppError> {
     let node = node_at(s, principal, path, Access::Write, "dav.delete").await?;
     keep_scope_root(principal, &node)?;
+    if tree::merge_safe_save(s, &principal.ctx, &node, safe_save_window).await? {
+        return Ok(());
+    }
     tree::trash_node(s, &principal.ctx, node.id).await?;
     Ok(())
 }

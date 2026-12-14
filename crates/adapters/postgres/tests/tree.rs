@@ -636,6 +636,9 @@ async fn stars_are_per_user_and_listed_newest_first() {
             .await
             .unwrap()
     );
+    assert!(stars.starred_by_anyone(alice.tenant, ids[0]).await.unwrap());
+    assert!(!stars.starred_by_anyone(alice.tenant, ids[1]).await.unwrap());
+    assert!(!stars.starred_by_anyone(alice.tenant, root).await.unwrap());
 }
 
 #[tokio::test]
@@ -1048,4 +1051,61 @@ async fn fresh_db() -> Option<TestDb> {
         name,
     };
     Some(db)
+}
+
+#[tokio::test]
+async fn a_safe_save_merges_into_the_backup_with_reference_counts_and_names_kept() {
+    let Some(w) = world().await else { return };
+    w.clock.set(rustdrive_domain::Timestamp::now_utc());
+    let alice = w.sign_in("alice").await;
+    let (_, root) = w.home(&alice).await;
+    let acme = w.folder(&alice, root, "Acme").await.id;
+    let temp = w.folder(&alice, acme, "a.md.sb-temp").await.id;
+    let (backup, old_blob) = w.file(&alice, acme, "a.md", 5).await;
+    let (saved, new_blob) = w.file(&alice, temp, "a.md", 7).await;
+    let rename = UpdateNode {
+        name: Some("a.md.sb-backup".into()),
+        ..UpdateNode::new(backup)
+    };
+    patch(&w, &alice, rename).await.unwrap();
+    patch(&w, &alice, move_to(saved, acme)).await.unwrap();
+    let node = |id| {
+        let s = &w.services;
+        let ctx = &alice;
+        async move { tree::get_node(s, ctx, id).await.map(|v| v.node) }
+    };
+    let backup_node = node(backup).await.unwrap();
+
+    let window = Duration::from_secs(30);
+    let merged = tree::merge_safe_save(&w.services, &alice, &backup_node, window)
+        .await
+        .unwrap();
+
+    assert!(merged);
+    let file = node(backup).await.unwrap();
+    assert_eq!(file.name.as_str(), "a.md");
+    assert_eq!(file.size, 7);
+    assert_eq!(node(saved).await.unwrap_err().code(), ErrorCode::NotFound);
+    assert_eq!(
+        w.count("SELECT count(*) FROM nodes WHERE name = 'a.md'")
+            .await,
+        1
+    );
+    let versions = "SELECT count(*) FROM versions WHERE node_id IN \
+                    (SELECT id FROM nodes WHERE name = 'a.md')";
+    assert_eq!(w.count(versions).await, 2);
+    assert_eq!(w.refcount(old_blob).await, 1);
+    assert_eq!(
+        w.refcount(new_blob).await,
+        1,
+        "one more for the backup, one less for the saved file"
+    );
+    assert_eq!(w.events("version.created").await, 1);
+    assert_eq!(w.events("file.deleted").await, 1);
+    assert_eq!(w.events("file.renamed").await, 2);
+    assert_eq!(
+        w.count("SELECT count(*) FROM nodes WHERE trashed_at IS NOT NULL")
+            .await,
+        0
+    );
 }

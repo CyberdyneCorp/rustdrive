@@ -9,7 +9,7 @@ use std::time::Duration;
 
 use async_trait::async_trait;
 use rustdrive_domain::{
-    DriveId, Event, EventKind, EventSeq, FeedVisibility, SubjectId, TenantId, Timestamp,
+    DriveId, Event, EventKind, EventSeq, FeedVisibility, NodeId, SubjectId, TenantId, Timestamp,
 };
 
 use crate::error::AppError;
@@ -81,6 +81,17 @@ pub trait EventReader: Send {
         up_to: EventSeq,
         kinds: &[EventKind],
     ) -> Result<Vec<TenantId>, AppError>;
+
+    /// The events of `node` in `tenant` with one of `kinds` written at or after `since`, in
+    /// sequence order, committed ones only (no watermark). For a short, recent window: the
+    /// read goes by time (the WebDAV safe-save merge looks back `dav.safe_save_window_seconds`).
+    async fn recent_for_node(
+        &mut self,
+        tenant: TenantId,
+        node: NodeId,
+        kinds: &[EventKind],
+        since: Timestamp,
+    ) -> Result<Vec<Event>, AppError>;
 
     /// The oldest event of `tenant` still retained. Informational (operations, tests): the feed
     /// does not use it to expire cursors, because a gap before it may hold only other tenants'

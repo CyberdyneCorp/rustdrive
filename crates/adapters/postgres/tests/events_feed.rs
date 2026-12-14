@@ -11,7 +11,9 @@ use std::time::Duration;
 
 use rustdrive_application::ports::event_reader::EventQuery;
 use rustdrive_application::{ErrorCode, Tx, UnitOfWork};
-use rustdrive_domain::{DriveId, EventKind, EventSeq, NewEvent, SubjectId, TenantId, Timestamp};
+use rustdrive_domain::{
+    DriveId, EventKind, EventSeq, NewEvent, NodeId, SubjectId, TenantId, Timestamp,
+};
 use rustdrive_postgres::{Database, DbSettings, PgUnitOfWork};
 use sqlx::Connection;
 use uuid::Uuid;
@@ -318,6 +320,57 @@ async fn reads_filter_by_tenant_range_drive_and_feed_visibility() {
     assert_eq!(e.kind, EventKind::FileRenamed);
     assert_eq!(e.payload["name"]["new"], "b");
     assert!(!e.audited);
+}
+
+#[tokio::test]
+async fn recent_events_of_a_node_are_read_by_kind_and_time_in_sequence_order() {
+    let Some(db) = fresh_db(5).await else { return };
+    let tenant = seed_tenant(&db, 1).await;
+    let other = seed_tenant(&db, 2).await;
+    let uow = PgUnitOfWork::new(&db);
+    let node = NodeId::from_uuid(Uuid::from_u128(7));
+    let of = |tenant, kind, node| {
+        NewEvent::new(tenant, kind, None)
+            .drive(drive(1))
+            .node_id(node)
+    };
+
+    let old = write(&uow, &of(tenant, EventKind::FileCreated, node)).await;
+    let moved = write(&uow, &of(tenant, EventKind::FileMoved, node)).await;
+    write(&uow, &of(tenant, EventKind::VersionCreated, node)).await;
+    let renamed = write(&uow, &of(tenant, EventKind::FileRenamed, node)).await;
+    let elsewhere = NodeId::from_uuid(Uuid::from_u128(8));
+    write(&uow, &of(tenant, EventKind::FileRenamed, elsewhere)).await;
+    write(&uow, &of(other, EventKind::FileRenamed, node)).await;
+    sqlx::query("UPDATE events SET at = now() - interval '1 hour' WHERE seq = $1")
+        .bind(old.0)
+        .execute(db.pool())
+        .await
+        .unwrap();
+
+    let since = Timestamp::now_utc() - Duration::from_secs(60);
+    let kinds = [
+        EventKind::FileCreated,
+        EventKind::FileMoved,
+        EventKind::FileRenamed,
+    ];
+    let mut tx = uow.begin().await.unwrap();
+    let events = tx
+        .event_reader()
+        .recent_for_node(tenant, node, &kinds, since)
+        .await
+        .unwrap();
+    let seqs: Vec<EventSeq> = events.iter().map(|e| e.seq).collect();
+    assert_eq!(
+        seqs,
+        [moved, renamed],
+        "in the window, of these kinds, this node only"
+    );
+    assert!(
+        events
+            .iter()
+            .all(|e| e.tenant == tenant && e.node == Some(node))
+    );
 }
 
 #[tokio::test]
