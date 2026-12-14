@@ -6,6 +6,8 @@
 //! Each test runs in its own fresh database, dropped again afterwards.
 #![allow(clippy::unwrap_used, clippy::expect_used, reason = "test code")]
 
+mod usage_support;
+
 use std::collections::BTreeSet;
 use std::sync::Arc;
 
@@ -48,24 +50,9 @@ struct TestDb {
 }
 
 impl Drop for TestDb {
+    /// Ends every scenario with the usage counter sweep (quotas task 2.9).
     fn drop(&mut self) {
-        let (url, name) = (self.admin_url.clone(), self.name.clone());
-        // Drop runs inside the test's runtime, so the cleanup gets a runtime of its own.
-        let cleanup = std::thread::spawn(move || {
-            let runtime = tokio::runtime::Builder::new_current_thread()
-                .enable_all()
-                .build()
-                .unwrap();
-            runtime.block_on(async {
-                let mut admin = sqlx::PgConnection::connect(&url).await.unwrap();
-                let sql = format!("DROP DATABASE IF EXISTS {name} WITH (FORCE)");
-                sqlx::query(sqlx::AssertSqlSafe(sql))
-                    .execute(&mut admin)
-                    .await
-                    .unwrap();
-            });
-        });
-        let _ = cleanup.join();
+        usage_support::sweep_and_drop(&self.admin_url, &self.name);
     }
 }
 

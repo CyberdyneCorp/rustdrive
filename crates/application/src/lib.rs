@@ -19,6 +19,7 @@
 //! - [`consistency`]: the read consistency of the request being served (phase 7, S7).
 //! - [`trace_context`]: W3C trace context carried into jobs and hook runs (phase 7, S13).
 //! - [`operator`]: the read-only operator API's use cases (tui-console K11–K14).
+//! - [`quota`]: storage accounting, quota refusals and level events (quotas Q8–Q13).
 
 pub mod audit;
 pub mod auth;
@@ -37,6 +38,7 @@ pub mod operator;
 pub mod outbox;
 pub mod ports;
 pub mod publishing;
+pub mod quota;
 #[cfg(any(test, feature = "fakes"))]
 pub mod rebac_contract;
 pub mod tenancy;

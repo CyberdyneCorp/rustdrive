@@ -10,7 +10,7 @@
 use rustdrive_domain::{Scope, UploadTarget};
 
 use super::resumable::{Chunk, CreateUpload, Progress, append_chunk, create_upload};
-use super::simple::{SimpleUpload, Uploaded, simple_upload};
+use super::simple::{SimpleUpload, Uploaded, simple_upload_declared};
 use super::terminate_upload;
 use crate::context::RequestContext;
 use crate::error::AppError;
@@ -37,7 +37,7 @@ impl std::fmt::Debug for StreamUpload {
     }
 }
 
-/// Stores the body as a new file or a new version, like [`simple_upload`] or a resumable
+/// Stores the body as a new file or a new version, like [`super::simple_upload`] or a resumable
 /// upload of the same bytes would. Fails like them; a failed resumable session is ended, so
 /// it leaves nothing staged.
 pub async fn stream_upload(
@@ -58,7 +58,7 @@ pub async fn stream_upload(
             mime_type,
             body,
         };
-        return simple_upload(s, ctx, simple).await;
+        return simple_upload_declared(s, ctx, simple, Some(len)).await;
     }
     let create = CreateUpload {
         target,

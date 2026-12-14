@@ -386,6 +386,15 @@ impl Tx for PgTx {
         self
     }
 
+    // Quotas and usage metering (Q9).
+    fn usage(&mut self) -> &mut dyn rustdrive_application::ports::UsageRepo {
+        self
+    }
+
+    fn quotas(&mut self) -> &mut dyn rustdrive_application::ports::QuotaRepo {
+        self
+    }
+
     fn ipfs_pins(&mut self) -> &mut dyn rustdrive_application::ports::IpfsPinRepo {
         self
     }

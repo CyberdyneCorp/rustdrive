@@ -1,5 +1,6 @@
 //! The upload expiry singleton (task 7.4): removes uploads past their expiry, aborting their
-//! multipart upload and deleting their staging object and any uncommitted copy.
+//! multipart upload and deleting their staging object and any uncommitted copy, and frees the
+//! reservation of an unfinished one (quotas Q10).
 
 use std::sync::Arc;
 use std::time::Duration;
@@ -7,11 +8,12 @@ use std::time::Duration;
 use async_trait::async_trait;
 use rustdrive_domain::{Timestamp, Upload};
 
-use super::resumable::release_upload;
+use super::resumable::{end_reservation, release_upload};
 use crate::error::AppError;
 use crate::jobs::SingletonTask;
 use crate::ports::singleton_lock::SingletonGuard;
 use crate::ports::{BlobStore, Clock};
+use crate::quota::Meter;
 use crate::uow::UnitOfWork;
 
 /// Uploads handled per batch.
@@ -56,6 +58,8 @@ impl UploadExpiry {
         };
         release_upload(&*self.blobs, &current).await?;
         tx.uploads().delete(current.tenant, current.id).await?;
+        // Reservations move no level (levels follow stored bytes): counters only.
+        end_reservation(tx.as_mut(), Meter::counters_only(now), &current).await?;
         tx.commit().await
     }
 

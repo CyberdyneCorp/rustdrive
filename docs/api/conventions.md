@@ -18,6 +18,8 @@ Some codes add one member to the problem:
 
 `locked` (423) has no extra member: another user holds a WebDAV lock on the node, and REST writes honor it until it is released or expires.
 
+`quota_exceeded` (507) refuses a write that would take the organization past its storage limit or the caller past their storage cap; nothing was stored, and it is not retryable until usage drops ([quotas](../quotas.md)). An anonymous file-request upload gets it without figures.
+
 ### Retryable 503s
 
 These are temporary: retry the same request after `Retry-After` seconds. None of them is a denial, and none says anything about other organizations or where data is stored.

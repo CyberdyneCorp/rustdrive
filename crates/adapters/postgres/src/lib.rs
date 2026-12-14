@@ -53,6 +53,7 @@ mod nodes;
 mod object_keys;
 mod outbox;
 mod permissions;
+mod quotas;
 mod rate_limits;
 mod rebac_backfill;
 mod remote_pinning;
@@ -74,6 +75,7 @@ mod sites;
 mod stars;
 mod tenants;
 mod uploads;
+mod usage;
 mod versions_read;
 mod versions_write;
 // Phase 5.

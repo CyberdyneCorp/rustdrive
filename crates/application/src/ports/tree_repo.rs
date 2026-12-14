@@ -51,8 +51,18 @@ pub struct ChildQuery {
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct DeletedNode {
     pub node: NodeId,
-    /// One entry per deleted version; the caller decrements each blob's reference count.
-    pub blobs: Vec<BlobId>,
+    /// One entry per deleted version; the caller releases each through
+    /// [`crate::content::release_versions`] (its blob reference and its bytes).
+    pub versions: Vec<DeletedVersion>,
+}
+
+/// A version deleted with its node: its blob, its logical size and its creator, whose usage
+/// it counted against (quotas Q8).
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct DeletedVersion {
+    pub blob: BlobId,
+    pub size: u64,
+    pub created_by: SubjectId,
 }
 
 /// The tree of live, scanned nodes.

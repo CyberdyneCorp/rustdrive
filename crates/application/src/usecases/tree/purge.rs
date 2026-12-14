@@ -7,7 +7,7 @@ use std::sync::Arc;
 use std::time::Duration;
 
 use async_trait::async_trait;
-use rustdrive_domain::{Node, NodeId, TenantId, Timestamp};
+use rustdrive_domain::{LevelPolicy, Node, NodeId, TenantId, Timestamp};
 
 use super::parts::{Deleter, is_own_trash_root};
 use crate::Settings;
@@ -26,6 +26,8 @@ pub struct TrashPurge {
     retention: Duration,
     batch: u16,
     part_nodes: u16,
+    /// The quota level policy: purged bytes may clear a level (Q13).
+    levels: LevelPolicy,
 }
 
 impl TrashPurge {
@@ -43,7 +45,15 @@ impl TrashPurge {
             retention,
             batch: Self::BATCH,
             part_nodes: Settings::DELETE_PART_NODES,
+            levels: LevelPolicy::default(),
         }
+    }
+
+    /// Writes level events with `levels` (`quotas.warning_levels`, `quotas.hysteresis_percent`).
+    #[must_use]
+    pub fn with_levels(mut self, levels: LevelPolicy) -> Self {
+        self.levels = levels;
+        self
     }
 
     /// Reads `batch` items per round (tests use small batches).
@@ -75,6 +85,7 @@ impl TrashPurge {
         while let Some((tx, node, reason)) = self.due(tenant, id, cutoff).await? {
             let deleter = Deleter {
                 actor: None,
+                levels: self.levels.clone(),
                 reason: Some(reason),
                 limit: self.part_nodes,
                 now: self.clock.now(),

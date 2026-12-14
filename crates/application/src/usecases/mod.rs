@@ -98,6 +98,8 @@ pub struct Settings {
     pub webhooks: webhooks::WebhookSettings,
     /// The sites domain, snapshot limits and reserved slugs of site publishing (phase 6).
     pub sites: sites::publish::SiteSettings,
+    /// The plan table and level policy of storage quotas.
+    pub quotas: crate::quota::QuotaSettings,
 }
 
 impl Settings {
@@ -126,6 +128,7 @@ impl Default for Settings {
             hooks: hooks::HookSettings::default(),
             webhooks: webhooks::WebhookSettings::default(),
             sites: sites::publish::SiteSettings::default(),
+            quotas: crate::quota::QuotaSettings::default(),
         }
     }
 }

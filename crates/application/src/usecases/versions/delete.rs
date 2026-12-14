@@ -3,11 +3,15 @@
 use rustdrive_domain::{Access, EventKind, NewEvent, Scope};
 
 use super::{VersionRef, ensure_live, load_file, load_version};
+use crate::content::release_versions;
 use crate::context::RequestContext;
 use crate::error::AppError;
+use crate::ports::tree_repo::DeletedVersion;
+use crate::quota::Meter;
 use crate::usecases::{Services, access};
 
-/// Deletes a non-current version, releases its blob (reference count -1) and records
+/// Deletes a non-current version, releases its blob (reference count -1) and its bytes from
+/// its creator's usage, and records
 /// `version.deleted` (audited). Keep-forever only shields a version from automatic pruning, so
 /// it can still be deleted here.
 ///
@@ -31,7 +35,13 @@ pub async fn delete_version(
         ));
     }
     tx.versions().delete(ctx.tenant, version.id).await?;
-    tx.blobs().add_refs(ctx.tenant, version.blob, -1).await?;
+    let deleted = DeletedVersion {
+        blob: version.blob,
+        size: version.size,
+        created_by: version.created_by.clone(),
+    };
+    let meter = Meter::new(&s.settings.quotas.levels, Some(&ctx.subject), s.clock.now());
+    release_versions(tx.as_mut(), meter, ctx.tenant, &[deleted]).await?;
     let event = NewEvent::new(
         ctx.tenant,
         EventKind::VersionDeleted,

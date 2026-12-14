@@ -1,0 +1,16 @@
+{
+  "db_name": "PostgreSQL",
+  "query": "INSERT INTO tenant_usage (tenant_id, reconciled_at, updated_at)\n             VALUES ($1, CASE WHEN $2 THEN $3::timestamptz END, $3)\n             ON CONFLICT (tenant_id) DO NOTHING",
+  "describe": {
+    "columns": [],
+    "parameters": {
+      "Left": [
+        "Uuid",
+        "Bool",
+        "Timestamptz"
+      ]
+    },
+    "nullable": []
+  },
+  "hash": "8f8c62d70247523dbbbe26543e41ea40af3fbe21d9e3ea4a9befac7d07c1692c"
+}

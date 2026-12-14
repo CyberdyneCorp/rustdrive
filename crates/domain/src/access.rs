@@ -86,10 +86,12 @@ pub enum Permission {
     /// Publish, republish and unpublish a folder as a public website: the one way plaintext
     /// leaves Rustdrive (phase 6 C3).
     PublishSite,
+    /// Set user storage caps and read tenant usage (quotas Q15). Admins hold it.
+    AdminQuotas,
 }
 
 impl Permission {
-    pub const ALL: [Permission; 11] = [
+    pub const ALL: [Permission; 12] = [
         Permission::CreateSharedDrive,
         Permission::AdminAudit,
         Permission::AdminKeys,
@@ -101,6 +103,7 @@ impl Permission {
         Permission::PinIpfs,
         Permission::ArweaveUpload,
         Permission::PublishSite,
+        Permission::AdminQuotas,
     ];
 
     pub fn as_str(self) -> &'static str {
@@ -116,6 +119,7 @@ impl Permission {
             Permission::PinIpfs => "drive.storage.pin_ipfs",
             Permission::ArweaveUpload => "drive.storage.arweave_upload",
             Permission::PublishSite => "drive.site.publish",
+            Permission::AdminQuotas => "drive.admin.quotas",
         }
     }
 }
@@ -236,6 +240,7 @@ mod tests {
             ("drive.storage.pin_ipfs", Permission::PinIpfs),
             ("drive.storage.arweave_upload", Permission::ArweaveUpload),
             ("drive.site.publish", Permission::PublishSite),
+            ("drive.admin.quotas", Permission::AdminQuotas),
         ] {
             assert_eq!(name.parse::<Permission>(), Ok(permission));
         }

@@ -3,17 +3,20 @@
 use rustdrive_domain::{Access, BlobState, EventKind, NewEvent, Scope, Version, VersionId};
 
 use super::{VersionRef, VersionView, ensure_live, load_file, load_version};
+use crate::content::{Charge, reference_version};
 use crate::context::RequestContext;
 use crate::error::{AppError, ErrorCode};
+use crate::quota::Meter;
 use crate::usecases::{Services, access, locks};
 
 /// Makes a new current version that references the restored version's blob (reference count
-/// +1), so history stays intact, and records `version.created`. The new version has no label
+/// +1), so history stays intact, and records `version.created`. The new version adds the
+/// restored version's bytes to the restorer's usage (quotas, owner answer 5). The new version has no label
 /// and is not kept forever. Restoring the current version is allowed and makes a copy too.
 ///
 /// Fails with `not_found` if the caller cannot read the file, `forbidden` without write access,
-/// `conflict` while the file is in the trash, and `content_destroyed` if the version's content
-/// was crypto-shredded.
+/// `conflict` while the file is in the trash, `content_destroyed` if the version's content
+/// was crypto-shredded, and `quota_exceeded` past the tenant's limit or the caller's cap.
 pub async fn restore_version(
     s: &Services,
     ctx: &RequestContext,
@@ -50,7 +53,8 @@ pub async fn restore_version(
         ..old.clone()
     };
     tx.versions().insert(&new).await?;
-    tx.blobs().add_refs(ctx.tenant, new.blob, 1).await?;
+    let meter = Meter::new(&s.settings.quotas.levels, Some(&ctx.subject), now);
+    reference_version(tx.as_mut(), meter, &new, Charge::Checked).await?;
     node.current_version = Some(new.id);
     node.size = new.size;
     node.mime_type = Some(new.mime_type.clone());

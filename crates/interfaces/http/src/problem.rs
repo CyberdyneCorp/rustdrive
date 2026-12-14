@@ -57,7 +57,8 @@ pub(crate) fn problem_with(
             problem.balance = Some(balance.to_string());
             problem.required = Some(required.to_string());
         }
-        None => {}
+        // The figures reach the wire with quotas task 4.2.
+        Some(ProblemExtra::Quota(_)) | None => {}
     }
     let body = serde_json::to_vec(&problem).unwrap_or_default();
     (status, [(header::CONTENT_TYPE, CONTENT_TYPE)], body).into_response()

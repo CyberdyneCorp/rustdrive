@@ -102,6 +102,9 @@ pub enum ErrorCode {
     /// 503: the database that holds the organization's data is unavailable; other
     /// organizations are unaffected. Retry after `Retry-After` seconds.
     ShardUnavailable,
+    /// 507: the write would take the organization past its storage limit or the caller past
+    /// their storage cap. Nothing was stored; deleting files frees space.
+    QuotaExceeded,
 }
 
 /// One place a document breaks its schema.

@@ -20,8 +20,10 @@ use rustdrive_domain::{
 use super::delivery::{Compensation, GraphUndo};
 use crate::context::RequestContext;
 use crate::error::AppError;
+use crate::quota::{self, Meter};
 use crate::uow::Tx;
 use crate::usecases::tree::{delete_subtree_rows, subtree_nodes};
+use crate::usecases::upload::reserves;
 
 const REASON: &str = "compensated";
 
@@ -86,8 +88,12 @@ impl Compensation for RemoveCreated {
         if !self.untouched(tx, top).await? {
             return Ok(GraphUndo::Keep);
         }
-        // Exactly the created nodes: reverting the operation's batches unlinks them all.
-        let removed = delete_subtree_rows(tx, self.tenant, top.id).await?.len();
+        // Exactly the created nodes: reverting the operation's batches unlinks them all. A
+        // compensation adjusts the counters only; the next change of the tenant moves levels.
+        let meter = Meter::counters_only(top.updated_at);
+        let removed = delete_subtree_rows(tx, meter, self.tenant, top.id)
+            .await?
+            .len();
         let event = NewEvent::new(
             self.tenant,
             EventKind::FileDeleted,
@@ -100,6 +106,11 @@ impl Compensation for RemoveCreated {
         tx.events().append(&event).await?;
         if let Some(upload) = &self.upload {
             tx.uploads().update(upload).await?;
+            // Committing again, the session holds its reservation again (Q10).
+            if reserves(upload.state) {
+                let (tenant, by) = (upload.tenant, &upload.created_by);
+                quota::rereserve(tx, meter, tenant, by, upload.length).await?;
+            }
         }
         Ok(GraphUndo::Revert)
     }

@@ -35,11 +35,13 @@ use std::collections::HashSet;
 
 use rustdrive_domain::{DomainError, DriveId, Node, NodeId, NodeKind, NodeName, TenantId};
 
+use crate::content::release_versions;
 use crate::context::RequestContext;
 use crate::error::AppError;
 use crate::outbox::tuples::{enqueue, reparent};
 use crate::ports::page::PageRequest;
-use crate::ports::tree_repo::{ChildQuery, DeletedNode};
+use crate::ports::tree_repo::{ChildQuery, DeletedNode, DeletedVersion};
+use crate::quota::Meter;
 use crate::uow::Tx;
 
 /// A node as the caller sees it: with their own star.
@@ -152,13 +154,15 @@ pub(crate) async fn subtree_nodes(
     list_all(tx, tenant, Listing::Subtree(id)).await
 }
 
-/// Deletes `id` and its subtree for good in one transaction and releases one blob reference
-/// per deleted version. Items inside the subtree that were trashed on their own move, still
-/// trashed, to the drive root instead (decision A13). Returns the deleted nodes, whose
-/// `parent` relationships the caller deletes (a compensation inverts the batches that wrote
-/// them). User deletes and the purge use [`parts`] instead, which bounds each transaction.
+/// Deletes `id` and its subtree for good in one transaction and releases each deleted
+/// version (its blob reference and its bytes, through `meter`). Items inside the subtree that
+/// were trashed on their own move, still trashed, to the drive root instead (decision A13).
+/// Returns the deleted nodes, whose `parent` relationships the caller deletes (a compensation
+/// inverts the batches that wrote them). User deletes and the purge use [`parts`] instead,
+/// which bounds each transaction.
 pub(crate) async fn delete_subtree_rows(
     tx: &mut dyn Tx,
+    meter: Meter<'_>,
     tenant: TenantId,
     id: NodeId,
 ) -> Result<Vec<Node>, AppError> {
@@ -166,9 +170,8 @@ pub(crate) async fn delete_subtree_rows(
     rescue_trash_roots(tx, tenant, &nodes).await?;
     nodes.extend(tx.tree().get(tenant, id).await?);
     let deleted: Vec<DeletedNode> = tx.tree().delete_subtree(tenant, id).await?;
-    for blob in deleted.iter().flat_map(|d| &d.blobs) {
-        tx.blobs().add_refs(tenant, *blob, -1).await?;
-    }
+    let versions: Vec<DeletedVersion> = deleted.iter().flat_map(|d| d.versions.clone()).collect();
+    release_versions(tx, meter, tenant, &versions).await?;
     let gone: HashSet<NodeId> = deleted.iter().map(|d| d.node).collect();
     nodes.retain(|n| gone.contains(&n.id));
     Ok(nodes)

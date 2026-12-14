@@ -9008,7 +9008,8 @@
           "confirmation_invalid",
           "slug_taken",
           "tenant_moving",
-          "shard_unavailable"
+          "shard_unavailable",
+          "quota_exceeded"
         ]
       },
       "File": {

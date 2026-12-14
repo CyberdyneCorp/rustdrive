@@ -35,10 +35,12 @@ use rustdrive_domain::{
 
 use super::parts::remove_part;
 use super::{ensure_name_free, lock_node};
+use crate::content::{Charge, reference_version};
 use crate::context::RequestContext;
 use crate::error::{AppError, ErrorCode};
 use crate::ports::annotation_repo::AnnotationFilter;
 use crate::ports::page::PageRequest;
+use crate::quota::Meter;
 use crate::uow::Tx;
 use crate::usecases::upload::below_confidential_folder;
 use crate::usecases::{Services, locks};
@@ -357,8 +359,11 @@ async fn apply(
         ..content
     };
     tx.versions().insert(&version).await?;
-    tx.blobs().add_refs(tenant, version.blob, 1).await?;
-    let removed = remove_part(tx, tenant, saved.id, 1).await?;
+    // Never refused (Q16): the saved file's versions it deletes include the content it adds.
+    // Their release moves no level; the merge's net change does, once, with the charge.
+    let removed = remove_part(tx, Meter::counters_only(now), tenant, saved.id, 1).await?;
+    let meter = Meter::new(&s.settings.quotas.levels, Some(&ctx.subject), now);
+    reference_version(tx, meter, &version, Charge::Unchecked).await?;
     if !removed.done {
         return Err(AppError::internal(
             "a saved file was not deleted in one part",
@@ -500,6 +505,21 @@ mod tests {
         let deleted = state.events.events.iter().rev().nth(2).unwrap();
         assert!(deleted.audited);
         assert_eq!(deleted.payload["merged_into"], save.backup.id.to_string());
+    }
+
+    #[tokio::test]
+    async fn the_merge_is_never_refused_at_the_limit_and_keeps_the_counters_exact() {
+        use crate::quota::tests::support::{limit, stored_sum, tenant_bytes};
+        let save = save(false).await;
+        let tenant = save.world.tenant();
+        let (used, _) = tenant_bytes(&save.world, tenant).await;
+        limit(&save.world, tenant, used).await;
+
+        assert!(merge_now(&save).await);
+
+        let (after, reserved) = tenant_bytes(&save.world, tenant).await;
+        assert_eq!(after, stored_sum(&save.world, tenant).await);
+        assert_eq!(reserved, 0);
     }
 
     #[tokio::test]

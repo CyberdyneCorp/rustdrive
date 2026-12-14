@@ -526,3 +526,39 @@ async fn a_request_upload_runs_its_hook_before_any_transaction_or_event() {
     assert_eq!(observer.events(), [before]);
     assert!(event_count(&env.world).await > before);
 }
+
+#[tokio::test]
+async fn an_upload_counts_against_the_request_creator_and_a_full_tenant_refuses_without_figures() {
+    use crate::quota::tests::support::{limit, user_bytes};
+    let env = env().await;
+    let created = env.create("bob", pdfs(None)).await;
+    env.upload(&created.token, None, "a.pdf", PDF)
+        .await
+        .unwrap();
+    let size = PDF.len() as u64;
+    assert_eq!(
+        user_bytes(&env.world, env.world.tenant(), "bob").await,
+        (size, 0)
+    );
+
+    limit(&env.world, env.world.tenant(), size + 1).await;
+    let before = env.world.uow.state().await;
+    let err = env
+        .upload(&created.token, None, "b.pdf", PDF)
+        .await
+        .unwrap_err();
+    assert_eq!(err.code(), ErrorCode::QuotaExceeded);
+    assert_eq!(
+        err.quota_refusal(),
+        None,
+        "an anonymous uploader learns no figure"
+    );
+    assert!(!err.to_string().contains(&size.to_string()), "{err}");
+    let after = env.world.uow.state().await;
+    assert_eq!(
+        after.versions.versions.len(),
+        before.versions.versions.len()
+    );
+    let request = &after.file_requests.requests[&(env.world.tenant(), created.request.id)];
+    assert_eq!(request.uploads, 1, "the refused file does not count");
+}

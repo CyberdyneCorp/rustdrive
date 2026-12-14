@@ -108,6 +108,9 @@ pub mod site_repo;
 pub mod site_snapshot_repo;
 // Phase 7 (read replicas, decision S7).
 pub mod wal_positions;
+// Quotas and usage metering (decisions Q9 and Q10).
+pub mod quota_repo;
+pub mod usage_repo;
 
 pub use annotation_repo::{AnnotationFilter, AnnotationRepo};
 pub use audit_log::AuditLog;
@@ -195,3 +198,6 @@ pub use site_repo::SiteRepo;
 pub use site_snapshot_repo::SiteSnapshotRepo;
 
 pub use wal_positions::WalPositions;
+// Quotas and usage metering.
+pub use quota_repo::{InitialPlan, QuotaRepo, TenantQuota};
+pub use usage_repo::{Counters, TenantUsage, UsageDelta, UsageOutcome, UsageRepo};

@@ -86,6 +86,7 @@ pub async fn empty_trash(
 fn user_deleter(s: &Services, ctx: &RequestContext, reason: Option<&'static str>) -> Deleter {
     Deleter {
         actor: Some(ctx.subject.clone()),
+        levels: s.settings.quotas.levels.clone(),
         reason,
         limit: s.settings.delete_part_nodes,
         now: s.clock.now(),

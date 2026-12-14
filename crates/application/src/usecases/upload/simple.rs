@@ -6,6 +6,7 @@ use rustdrive_domain::{Blob, BlobId, Cipher, Locator, Node, Scope, UploadTarget,
 
 use super::commit::{NewContent, discard, record_version};
 use super::target::{self, Placement};
+use crate::content::Charge;
 use crate::content::gc::keep_new_object;
 use crate::content::naming::upload_blob_key;
 use crate::content::{ContentHash, Dek, StagedBlob, WriteKeys, copy_staged, encrypt_to_staging};
@@ -13,6 +14,7 @@ use crate::context::RequestContext;
 use crate::error::{AppError, ErrorCode};
 use crate::outbox::undo::RemoveCreated;
 use crate::ports::blob_store::ByteStream;
+use crate::quota;
 use crate::uow::Tx;
 use crate::usecases::Services;
 use crate::usecases::hooks::content::HookContent;
@@ -49,11 +51,24 @@ pub struct Uploaded {
 /// Fails with `payload_too_large` above the simple-upload limit (use a resumable upload),
 /// `not_found` if the caller cannot read the target, `forbidden` without write access,
 /// `name_conflict` if the folder holds a live file of that name, `depth_limit` if a new file
-/// would sit too deep.
+/// would sit too deep, `quota_exceeded` when the content does not fit the tenant's limit or the
+/// caller's cap.
 pub async fn simple_upload(
     s: &Services,
     ctx: &RequestContext,
     cmd: SimpleUpload,
+) -> Result<Uploaded, AppError> {
+    simple_upload_declared(s, ctx, cmd, None).await
+}
+
+/// [`simple_upload`] of a body whose length the request declared (`Content-Length`): a length
+/// that does not fit the tenant's limit or the caller's cap is refused with `quota_exceeded`
+/// before any byte of the body is read (Q11). Advisory: the commit checks again.
+pub async fn simple_upload_declared(
+    s: &Services,
+    ctx: &RequestContext,
+    cmd: SimpleUpload,
+    declared: Option<u64>,
 ) -> Result<Uploaded, AppError> {
     ctx.require_scope(Scope::Write)?;
     let SimpleUpload {
@@ -62,6 +77,10 @@ pub async fn simple_upload(
         body,
     } = cmd;
     target::authorize(s, ctx, &target).await?;
+    if let Some(len) = declared {
+        let mut tx = s.uow.begin().await?;
+        quota::precheck(tx.as_mut(), ctx.tenant, &ctx.subject, len).await?;
+    }
     let data = read_limited(body, s.settings.simple_upload_max_bytes).await?;
     let input = PreCommitInput {
         target: &target,
@@ -236,6 +255,7 @@ async fn commit(
         blob: &blob,
         mime_type,
         accepted,
+        charge: Charge::Checked,
     };
     let (node, version, pending) = record_version(s, ctx, tx.as_mut(), content).await?;
     tx.commit().await?;

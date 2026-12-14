@@ -76,11 +76,12 @@ mod tests;
 
 pub use confidential::set_confidential;
 pub use expiry::UploadExpiry;
+pub(crate) use resumable::reserves;
 pub use resumable::{
     Chunk, CreateUpload, Progress, append_chunk, create_upload, terminate_upload, upload_progress,
 };
 pub use reuse::{ReuseContent, reuse_content};
-pub use simple::{SimpleUpload, Uploaded, simple_upload};
+pub use simple::{SimpleUpload, Uploaded, simple_upload, simple_upload_declared};
 pub use stream::{StreamUpload, stream_upload};
 pub(crate) use target::below_confidential_folder;
 pub use target::target_from;

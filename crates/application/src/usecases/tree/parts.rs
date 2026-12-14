@@ -17,12 +17,16 @@
 //! `trash.purge` singleton finishes it on its next run, whatever its age.
 
 use rustdrive_domain::{
-    EventKind, NewEvent, Node, NodeId, RelationshipOp, SubjectId, TenantId, Timestamp, Trash,
+    EventKind, LevelPolicy, NewEvent, Node, NodeId, RelationshipOp, SubjectId, TenantId, Timestamp,
+    Trash,
 };
 
 use super::rescue_trash_roots;
+use crate::content::release_versions;
 use crate::error::AppError;
 use crate::outbox::tuples::{enqueue, parent_of};
+use crate::ports::tree_repo::DeletedVersion;
+use crate::quota::Meter;
 use crate::uow::{Tx, UnitOfWork};
 
 /// What one part removed.
@@ -39,6 +43,8 @@ pub(crate) struct Part {
 pub(crate) struct Deleter {
     /// The caller; `None` for the retention purge.
     pub actor: Option<SubjectId>,
+    /// The quota level policy: freed bytes may clear a level (Q13).
+    pub levels: LevelPolicy,
     /// The events' `reason`, if any.
     pub reason: Option<&'static str>,
     /// Nodes per part (at least 1).
@@ -63,7 +69,9 @@ impl Deleter {
             let nested = tx.tree().trash_roots_within(top.tenant, top.id).await?;
             rescue_trash_roots(tx.as_mut(), top.tenant, &nested).await?;
         }
-        let part = remove_part(tx.as_mut(), top.tenant, top.id, self.limit.max(1)).await?;
+        let meter = Meter::new(&self.levels, self.actor.as_ref(), self.now);
+        let limit = self.limit.max(1);
+        let part = remove_part(tx.as_mut(), meter, top.tenant, top.id, limit).await?;
         if !part.done && !resumed {
             self.mark_purging(tx.as_mut(), top).await?;
         }
@@ -160,10 +168,11 @@ pub(crate) fn is_own_trash_root(node: &Node) -> bool {
 }
 
 /// Deletes the next part of at most `limit` nodes of `top`'s subtree in `tx`
-/// (`TreeRepo::next_delete_part`), releases the deleted versions' blob references and deletes
-/// the deleted nodes' `parent` relationships through the outbox.
+/// (`TreeRepo::next_delete_part`), releases the deleted versions (blob references and bytes,
+/// through `meter`) and deletes the deleted nodes' `parent` relationships through the outbox.
 pub(crate) async fn remove_part(
     tx: &mut dyn Tx,
+    meter: Meter<'_>,
     tenant: TenantId,
     top: NodeId,
     limit: u16,
@@ -171,9 +180,8 @@ pub(crate) async fn remove_part(
     let doomed = tx.tree().next_delete_part(tenant, top, limit).await?;
     let ids: Vec<NodeId> = doomed.iter().map(|n| n.id).collect();
     let deleted = tx.tree().delete_nodes(tenant, &ids).await?;
-    for blob in deleted.iter().flat_map(|d| &d.blobs) {
-        tx.blobs().add_refs(tenant, *blob, -1).await?;
-    }
+    let versions: Vec<DeletedVersion> = deleted.iter().flat_map(|d| d.versions.clone()).collect();
+    release_versions(tx, meter, tenant, &versions).await?;
     let parents = doomed
         .iter()
         .map(parent_of)

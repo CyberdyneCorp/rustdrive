@@ -30,6 +30,9 @@ pub enum FeedVisibility {
     Actor,
     /// Never in the feed (denials, keys, admin actions); audit only.
     Hidden,
+    /// Storage-quota levels (Q14): principals of the tenant holding `drive.admin.quotas`, and
+    /// the user a user-scope event names. They belong to no node.
+    Quota,
 }
 
 macro_rules! event_kinds {
@@ -187,6 +190,17 @@ event_kinds! {
     // chain on the destination with the source and destination shards and the new placement
     // epoch; never in the feed (no tenant-facing answer names a shard).
     TenantMoved => "tenant.moved", Hidden, true;
+    // Quotas and usage metering (Q13, Q14): level changes name the scope, the user of a
+    // user-scope event, the levels and the figures, never a file. Plan, override and cap
+    // changes are audited and hidden; a reconcile correction is hidden and records counters,
+    // not decisions.
+    QuotaWarning => "quota.warning", Quota, false;
+    QuotaExceeded => "quota.exceeded", Quota, false;
+    QuotaCleared => "quota.cleared", Quota, false;
+    QuotaPlanChanged => "quota.plan_changed", Hidden, true;
+    QuotaOverrideSet => "quota.override_set", Hidden, true;
+    QuotaCapSet => "quota.cap_set", Hidden, true;
+    UsageCorrected => "usage.corrected", Hidden, false;
 }
 
 impl fmt::Display for EventKind {
@@ -511,6 +525,25 @@ mod tests {
         assert_eq!(kind, EventKind::TenantMoved);
         assert_eq!(kind.feed_visibility(), FeedVisibility::Hidden);
         assert!(kind.always_audited());
+    }
+
+    #[test]
+    fn quota_kinds_follow_decisions_q13_and_q14() {
+        for name in ["quota.warning", "quota.exceeded", "quota.cleared"] {
+            let kind = EventKind::parse(name).unwrap();
+            assert_eq!(kind.as_str(), name);
+            assert_eq!(kind.feed_visibility(), FeedVisibility::Quota, "{name}");
+            assert!(!kind.always_audited(), "{name}");
+        }
+        for name in ["quota.plan_changed", "quota.override_set", "quota.cap_set"] {
+            let kind = EventKind::parse(name).unwrap();
+            assert_eq!(kind.feed_visibility(), FeedVisibility::Hidden, "{name}");
+            assert!(kind.always_audited(), "{name}");
+        }
+        let corrected = EventKind::parse("usage.corrected").unwrap();
+        assert_eq!(corrected, EventKind::UsageCorrected);
+        assert_eq!(corrected.feed_visibility(), FeedVisibility::Hidden);
+        assert!(!corrected.always_audited());
     }
 
     #[test]

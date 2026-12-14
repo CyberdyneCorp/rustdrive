@@ -19,6 +19,7 @@ use crate::context::RequestContext;
 use crate::error::{AppError, ErrorCode};
 use crate::ports::BlobStore;
 use crate::ports::blob_store::{BlobError, ByteStream, CompletedPart, UploadId as MultipartId};
+use crate::quota::{self, Meter};
 use crate::uow::Tx;
 use crate::usecases::Services;
 
@@ -61,10 +62,12 @@ impl std::fmt::Debug for Chunk {
     }
 }
 
-/// Starts an upload of `length` bytes. A zero-length upload commits at once.
+/// Starts an upload of `length` bytes, reserving them in the tenant's and the caller's usage
+/// until the upload commits, is terminated or expires. A zero-length upload commits at once.
 ///
-/// Fails with `payload_too_large` above the resumable limit, and like a simple upload when
-/// the target cannot take the file.
+/// Fails with `payload_too_large` above the resumable limit, `quota_exceeded` when `length`
+/// does not fit the tenant's limit or the caller's cap (nothing is created), and like a simple
+/// upload when the target cannot take the file.
 pub async fn create_upload(
     s: &Services,
     ctx: &RequestContext,
@@ -82,6 +85,13 @@ pub async fn create_upload(
     target::locate(tx.tree(), ctx.tenant, &cmd.target, s.settings.max_depth).await?;
     let write = s.keys.for_writing(tx.tenants(), ctx.tenant).await?;
     let upload = new_upload(s, ctx, &write, cmd)?;
+    // The session reserves its declared length until it commits, ends or expires (Q10).
+    let meter = Meter::new(
+        &s.settings.quotas.levels,
+        Some(&ctx.subject),
+        upload.created_at,
+    );
+    quota::reserve(tx.as_mut(), meter, ctx.tenant, &ctx.subject, upload.length).await?;
     tx.uploads().insert(&upload).await?;
     tx.commit().await?;
     if upload.length == 0 {
@@ -191,7 +201,27 @@ pub async fn terminate_upload(
     let upload = locked(tx.as_mut(), ctx, id).await?;
     release_upload(&*s.blobs, &upload).await?;
     tx.uploads().delete(ctx.tenant, id).await?;
+    let meter = Meter::new(&s.settings.quotas.levels, Some(&ctx.subject), s.clock.now());
+    end_reservation(tx.as_mut(), meter, &upload).await?;
     tx.commit().await
+}
+
+/// Frees the reservation of a session deleted before it committed (Q10): an `active` or
+/// `committing` session holds its declared length; a completed one holds nothing.
+pub(super) async fn end_reservation(
+    tx: &mut dyn Tx,
+    meter: Meter<'_>,
+    upload: &Upload,
+) -> Result<(), AppError> {
+    if !reserves(upload.state) {
+        return Ok(());
+    }
+    quota::unreserve(tx, meter, upload.tenant, &upload.created_by, upload.length).await
+}
+
+/// Whether a session in `state` holds a reservation: the reconcile sums the same states.
+pub(crate) fn reserves(state: UploadState) -> bool {
+    matches!(state, UploadState::Active | UploadState::Committing)
 }
 
 /// The caller's own upload; any other (another user's, another tenant's) is `not_found`.

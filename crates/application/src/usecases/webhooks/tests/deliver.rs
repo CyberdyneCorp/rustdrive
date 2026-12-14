@@ -433,7 +433,8 @@ async fn outcomes_and_automatic_disabling_are_counted() {
     use crate::metrics::{WEBHOOK_AUTO_DISABLED, WEBHOOK_DELIVERIES};
 
     let env = Env::new().await;
-    let ((), got) = recorded(async {
+    // Boxed: the uploads it awaits make the future too large for the stack lint.
+    let ((), got) = recorded(Box::pin(async {
         one_delivery(&env).await;
         env.egress.respond_status(503);
         env.run(&only_job(&env).await).await.unwrap();
@@ -450,7 +451,7 @@ async fn outcomes_and_automatic_disabling_are_counted() {
         let retry = only_job(&env).await;
         env.world.clock.set(retry.run_at + Duration::from_hours(25));
         env.run(&retry).await.unwrap();
-    })
+    }))
     .await;
     let outcome = |o| got.value(WEBHOOK_DELIVERIES, &[("outcome", o)]);
     assert_eq!(outcome("succeeded"), Some(1.0));

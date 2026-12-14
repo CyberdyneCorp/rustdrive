@@ -52,11 +52,14 @@ fn register(
     catalog: &CatalogDb,
 ) -> anyhow::Result<()> {
     let settings = config.app_settings();
-    registry.register_singleton(Arc::new(TrashPurge::new(
-        super::postgres::unit_of_work(db),
-        Arc::new(SystemClock),
-        settings.trash_retention,
-    )))?;
+    registry.register_singleton(Arc::new(
+        TrashPurge::new(
+            super::postgres::unit_of_work(db),
+            Arc::new(SystemClock),
+            settings.trash_retention,
+        )
+        .with_levels(settings.quotas.levels.clone()),
+    ))?;
     let uow = super::postgres::unit_of_work(db);
     let blobs: Arc<dyn BlobStore> = Arc::new(super::blob::blob_store(config)?);
     let clock: Arc<dyn Clock> = Arc::new(SystemClock);
@@ -338,7 +341,10 @@ mod tests {
         ] {
             assert!(names.contains(&name), "{name}: {names:?}");
         }
-        let needed = u32::try_from(names.len() + LOCK_HEADROOM).unwrap();
+        // `quotas.plan_sync` and `usage.reconcile` (quotas Q20) register with group 3 of the
+        // change; the default already leaves them their two connections.
+        let quota_singletons = 2;
+        let needed = u32::try_from(names.len() + quota_singletons + LOCK_HEADROOM).unwrap();
         assert!(
             config.database.lock_connections >= needed,
             "{} singletons + {LOCK_HEADROOM} > {}",

@@ -1,0 +1,18 @@
+{
+  "db_name": "PostgreSQL",
+  "query": "INSERT INTO tenant_quotas (tenant_id, plan, plan_status, plan_limit_bytes, updated_at)\n             VALUES ($1, $2, $3, $4, $5)\n             ON CONFLICT (tenant_id) DO NOTHING",
+  "describe": {
+    "columns": [],
+    "parameters": {
+      "Left": [
+        "Uuid",
+        "Text",
+        "Text",
+        "Int8",
+        "Timestamptz"
+      ]
+    },
+    "nullable": []
+  },
+  "hash": "1254c86ecb3097cf51ce8f719b34231831b7404a988d4fa4134310c26bd8b777"
+}
