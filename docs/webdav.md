@@ -132,7 +132,7 @@ Run per release against a node behind TLS (or the compose stack, above), with on
 | 5 | Copy a file over an existing one | The web app shows a second version of the same file |
 | 6 | Rename a file, move it into another folder | Same file ID and versions in the web app |
 | 7 | Create a folder, delete a file and a folder | The folder appears; the deleted items are in the web app's trash |
-| 8 | Open a file for editing in an app that locks (TextEdit, Word, LibreOffice), and edit it through the web app meanwhile | The REST write is refused (`423`) while the lock is held; the desktop save succeeds |
+| 8 | Open a file for editing in an app that takes a WebDAV lock (Word, LibreOffice; TextEdit does not, see the notes below), and write it through the REST API as another user who can edit it meanwhile | That REST write is refused (`423`) while the lock is held (the lock owner's own REST writes pass); the desktop save succeeds |
 | 9 | Mount with the read-only password and try to copy a file in | Refused; nothing is created |
 | 10 | Revoke the password in the web app, then browse | The next request is refused (`401`) |
 | 11 | Unmount | Clean; no lock is left (a web-app edit of a file the client had open succeeds) |
@@ -141,9 +141,16 @@ Run per release against a node behind TLS (or the compose stack, above), with on
 
 "Observed" lists only what was seen happen; a step is not counted as passed when its check (a mount, a web-app view) was not made.
 
+Finder notes from that run:
+
+- **TextEdit saves replace the file.** TextEdit saves safely: it renames the original to `<name>.sb-<random>`, PUTs a new file under the original name and deletes the renamed original. Each request does what it asks, so the saved file is a new node (new ID, only the new version) and the original, with its version history, goes to the trash under the `.sb-` name. Shares, links, comments and labels on the original stay on the trashed node. Other apps that save atomically over WebDAV are likely to do the same.
+- **TextEdit takes no lock**, and macOS warns that the volume "does not support permanent version storage" when a document is closed: that is macOS' own local version store, which network volumes never have; Rustdrive keeps versions on the server.
+- **A saved password sticks.** Once Finder stores an app password in the login keychain, it reconnects with it silently; to try another password or key, delete the `localhost` network password in Keychain Access (login keychain).
+- **A revoked password leaves a dead mount.** Finder does not drop or re-ask on `401` for a mounted volume; eject it (or `diskutil unmount /Volumes/<name>`) and connect again.
+
 | Client | Version | Date | Observed | Not run |
 | --- | --- | --- | --- | --- |
-| macOS Finder | — | — | — | Every step: to be run by a person on a Mac |
+| macOS Finder | macOS 27.0 (Golden Gate), MacBook Pro M2 Max | 2026-12-13 and 2026-12-14 | Compose stack, node with `--role api,worker,s3,dav` behind a local Caddy TLS proxy (`https://localhost:8443/dav/`, `api.trusted_proxies = ["127.0.0.1/32"]`, no insecure flag), one read-write and one read-only app password of the seeded member. Results read from the database. 1: mounted; `acme` and `personal` listed. 2: a wrong password was refused and Finder asked again. 3: files opened. 4: folders and files copied in, an 81,106,559-byte video and a 13,503-byte PDF arrived at full size. 5: a file written over got a second version. 6: a rename then a move into another folder kept the file ID and its version. 7: a new folder was created; a deleted file and a deleted folder (with its contents) went to the trash. 8: TextEdit took no lock (`dav_locks` stayed empty while the file was open), so its open file blocks nothing; the lock rule itself was checked with a `LOCK` sent by `curl` as the member on a file shared with the admin: the admin's REST write was `423` while locked and `201` after `UNLOCK`, the member's (lock owner's) was `201` while locked; TextEdit's save succeeded. 9: with the read-only password a copy was refused (Finder's message says "permission to read") and nothing was created. 10: after the revocation the server answered `401`; Finder kept the mount and showed "There was a problem connecting" instead of asking again, until it was unmounted. 11: unmounted cleanly; no lock left | Word or LibreOffice for the desktop half of 8 (an app that does lock) |
 | Windows Explorer | — | — | — | Every step: to be run by a person on Windows |
 | davfs2 | — | — | — | Every step: to be run by a person on Linux |
 | rclone (WebDAV remote) | v1.69.1, macOS arm64 | 2026-12-05 | Compose stack, node with `--role api,worker,s3,dav` over plain HTTP (`dav.allow_insecure_http`), read-write password only. `lsd` listed the drives; `copy` of 3 files (one 120 MB), `ls`, `cat`, `copyto` back (byte-identical), `moveto`, `mkdir`, `rmdirs`, `delete`, `sync`, `check --size-only` and `purge` succeeded. These cover the transfer half of steps 3, 4 and 7 | 1 (no mount: `rclone mount` needs macFUSE, `nfsmount` needs root on macOS), 2, 5 and 6 (the web-app checks), 7's trash check, 8, 9 and 10 (no read-only or revoked password was tried over WebDAV), 11 |
