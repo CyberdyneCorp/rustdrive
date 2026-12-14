@@ -39,6 +39,7 @@ fn harness(allow_insecure_http: bool) -> Harness {
         DavSettings {
             allow_insecure_http,
             max_lock_seconds: 3600,
+            safe_save_window_seconds: 30,
         },
     );
     Harness {

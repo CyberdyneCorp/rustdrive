@@ -65,6 +65,22 @@ impl StarRepo for PgTx {
         Ok(starred.into_iter().map(NodeId::from_uuid).collect())
     }
 
+    async fn starred_by_anyone(
+        &mut self,
+        tenant: TenantId,
+        node: NodeId,
+    ) -> Result<bool, AppError> {
+        sqlx::query_scalar!(
+            r#"SELECT EXISTS (SELECT 1 FROM node_stars
+                              WHERE tenant_id = $1 AND node_id = $2) AS "starred!""#,
+            tenant.as_uuid(),
+            node.as_uuid(),
+        )
+        .fetch_one(self.conn())
+        .await
+        .map_err(db_err)
+    }
+
     async fn list(
         &mut self,
         tenant: TenantId,

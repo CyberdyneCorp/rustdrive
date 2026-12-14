@@ -1,7 +1,7 @@
 use std::time::Duration;
 
 use async_trait::async_trait;
-use rustdrive_domain::{Event, EventKind, EventSeq, TenantId, Timestamp};
+use rustdrive_domain::{Event, EventKind, EventSeq, NodeId, TenantId, Timestamp};
 
 use super::FakeTx;
 use crate::error::AppError;
@@ -45,6 +45,22 @@ impl EventReader for FakeTx {
         tenants.sort_unstable();
         tenants.dedup();
         Ok(tenants)
+    }
+
+    async fn recent_for_node(
+        &mut self,
+        tenant: TenantId,
+        node: NodeId,
+        kinds: &[EventKind],
+        since: Timestamp,
+    ) -> Result<Vec<Event>, AppError> {
+        let events = &self.state().events.events;
+        Ok(events
+            .iter()
+            .filter(|e| e.tenant == tenant && e.node == Some(node))
+            .filter(|e| kinds.contains(&e.kind) && e.at >= since)
+            .cloned()
+            .collect())
     }
 
     async fn oldest(&mut self, tenant: TenantId) -> Result<Option<EventSeq>, AppError> {

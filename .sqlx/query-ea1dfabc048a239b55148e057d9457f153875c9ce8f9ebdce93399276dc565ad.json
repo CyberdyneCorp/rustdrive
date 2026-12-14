@@ -1,0 +1,24 @@
+{
+  "db_name": "PostgreSQL",
+  "query": "SELECT EXISTS (SELECT 1 FROM node_stars\n                              WHERE tenant_id = $1 AND node_id = $2) AS \"starred!\"",
+  "describe": {
+    "columns": [
+      {
+        "ordinal": 0,
+        "name": "starred!",
+        "type_info": "Bool",
+        "origin": "Expression"
+      }
+    ],
+    "parameters": {
+      "Left": [
+        "Uuid",
+        "Uuid"
+      ]
+    },
+    "nullable": [
+      null
+    ]
+  },
+  "hash": "ea1dfabc048a239b55148e057d9457f153875c9ce8f9ebdce93399276dc565ad"
+}

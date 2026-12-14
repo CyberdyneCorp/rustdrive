@@ -9,7 +9,9 @@
 //! - GET and HEAD stream the current version, with `Range` ([`read`]).
 //! - PUT goes through the upload use cases ([`write`], decision C8): a new version over an
 //!   existing file, keeping its ID.
-//! - DELETE trashes, MKCOL creates a folder ([`tree`]).
+//! - DELETE trashes, MKCOL creates a folder ([`tree`]). A DELETE of the backup an app's safe
+//!   save left behind merges the saved file into it instead, so the file keeps its ID
+//!   (`usecases::tree::merge_safe_save`, within `dav.safe_save_window_seconds`).
 //! - MOVE renames or reparents (keeping the node ID) and COPY copies a file or a folder with
 //!   its subtree, sharing blobs; both are answered before dav-server runs ([`copymove`]), so a
 //!   refused request never trashes the destination it would have replaced.
@@ -29,6 +31,7 @@ mod write;
 
 use std::fmt;
 use std::sync::Arc;
+use std::time::Duration;
 
 use axum::extract::Request;
 use axum::http::{HeaderValue, Method, StatusCode};
@@ -53,6 +56,8 @@ const DEPTH: &str = "depth";
 pub struct NodeFs {
     services: Arc<Services>,
     exchange: Exchange,
+    /// `dav.safe_save_window_seconds`.
+    safe_save_window: Duration,
 }
 
 impl fmt::Debug for NodeFs {
@@ -62,8 +67,12 @@ impl fmt::Debug for NodeFs {
 }
 
 impl NodeFs {
-    pub fn new(services: Arc<Services>, exchange: Exchange) -> Self {
-        Self { services, exchange }
+    pub fn new(services: Arc<Services>, exchange: Exchange, safe_save_window: Duration) -> Self {
+        Self {
+            services,
+            exchange,
+            safe_save_window,
+        }
     }
 
     /// Runs `op`, turning its error into dav-server's (recorded in the exchange).
@@ -143,11 +152,17 @@ impl GuardedFileSystem<Principal> for NodeFs {
     }
 
     fn remove_dir<'a>(&'a self, path: &'a DavPath, principal: &'a Principal) -> FsFuture<'a, ()> {
-        self.run(tree::remove(&self.services, principal, path))
+        self.run(tree::remove(
+            &self.services,
+            principal,
+            path,
+            Duration::ZERO,
+        ))
     }
 
     fn remove_file<'a>(&'a self, path: &'a DavPath, principal: &'a Principal) -> FsFuture<'a, ()> {
-        self.run(tree::remove(&self.services, principal, path))
+        let window = self.safe_save_window;
+        self.run(tree::remove(&self.services, principal, path, window))
     }
 
     fn have_props<'a>(

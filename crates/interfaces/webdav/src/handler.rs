@@ -10,6 +10,7 @@
 
 use std::fmt;
 use std::sync::Arc;
+use std::time::Duration;
 
 use axum::Router;
 use axum::body::Body;
@@ -40,6 +41,16 @@ pub struct DavSettings {
     pub allow_insecure_http: bool,
     /// The longest lock a client may take or refresh to (`dav.max_lock_seconds`).
     pub max_lock_seconds: u64,
+    /// How far back a DELETE looks for a safe save to merge (`dav.safe_save_window_seconds`);
+    /// `0` turns the merge off ([`fs`]).
+    pub safe_save_window_seconds: u64,
+}
+
+impl DavSettings {
+    /// `dav.safe_save_window_seconds` as a duration.
+    pub fn safe_save_window(&self) -> Duration {
+        Duration::from_secs(self.safe_save_window_seconds)
+    }
 }
 
 /// The WebDAV endpoint over the application core. It holds the tenant router, not a
@@ -134,7 +145,8 @@ async fn handle(State(gateway): State<DavGateway>, mut req: Request) -> Response
         None => {}
     }
     let exchange = fs::Exchange::of(&req);
-    let filesystem = fs::NodeFs::new(services, exchange.clone());
+    let window = gateway.settings.safe_save_window();
+    let filesystem = fs::NodeFs::new(services, exchange.clone(), window);
     let config = DavHandler::builder()
         .filesystem(Box::new(filesystem))
         .locksystem(locks.system())
@@ -222,8 +234,6 @@ pub fn fs_error(err: &AppError) -> FsError {
 
 #[cfg(test)]
 mod tests {
-    use std::time::Duration;
-
     use super::*;
 
     #[test]

@@ -202,6 +202,32 @@ impl EventReader for PgTx {
         Ok(tenants.into_iter().map(TenantId::from_uuid).collect())
     }
 
+    /// Reads by `events_by_time`: `since` is seconds ago, so the range is short.
+    async fn recent_for_node(
+        &mut self,
+        tenant: TenantId,
+        node: NodeId,
+        kinds: &[EventKind],
+        since: Timestamp,
+    ) -> Result<Vec<Event>, AppError> {
+        let kinds: Vec<&str> = kinds.iter().map(|k| k.as_str()).collect();
+        let rows = sqlx::query_as!(
+            EventRow,
+            r#"SELECT seq, at, tenant_id, drive_id, node_id, actor_id, kind, payload, audited
+               FROM events
+               WHERE at >= $1 AND tenant_id = $2 AND node_id = $3 AND kind = ANY($4)
+               ORDER BY seq"#,
+            since,
+            tenant.as_uuid(),
+            node.as_uuid(),
+            &kinds as &[&str],
+        )
+        .fetch_all(self.conn())
+        .await
+        .map_err(db_err)?;
+        rows.into_iter().map(EventRow::into_event).collect()
+    }
+
     async fn oldest(&mut self, tenant: TenantId) -> Result<Option<EventSeq>, AppError> {
         let seq = sqlx::query_scalar!(
             "SELECT min(seq) FROM events WHERE tenant_id = $1",

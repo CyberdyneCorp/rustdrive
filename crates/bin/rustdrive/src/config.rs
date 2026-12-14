@@ -1087,6 +1087,12 @@ impl Config {
                 dav::MAX_LOCK_SECONDS,
             ),
             (
+                "dav.safe_save_window_seconds",
+                self.dav.safe_save_window_seconds,
+                0,
+                dav::MAX_SAFE_SAVE_WINDOW_SECONDS,
+            ),
+            (
                 "access_keys.cache_seconds",
                 self.access_keys.cache_seconds,
                 0,
@@ -2248,6 +2254,8 @@ mod tests {
             assert_eq!(c.s3.multipart_expiry_hours, 168);
             assert!(!c.dav.allow_insecure_http);
             assert_eq!(c.dav.max_lock_seconds, 3600);
+            assert_eq!(c.dav.safe_save_window_seconds, 30);
+            assert_eq!(c.dav.gateway_settings().safe_save_window_seconds, 30);
             assert_eq!(c.access_keys.cache_seconds, 30);
             assert_eq!(c.access_keys.failed_auth_per_window, 10);
             jail.set_env("RUSTDRIVE_DAV__ALLOW_INSECURE_HTTP", "true");
@@ -2257,6 +2265,17 @@ mod tests {
             let err = c.ensure_protocol_limits_in_range().unwrap_err();
             assert!(err.to_string().contains("dav.max_lock_seconds"), "{err}");
             jail.set_env("RUSTDRIVE_DAV__MAX_LOCK_SECONDS", "60");
+            jail.set_env("RUSTDRIVE_DAV__SAFE_SAVE_WINDOW_SECONDS", "601");
+            let c = Config::load(None).unwrap();
+            let err = c.ensure_protocol_limits_in_range().unwrap_err();
+            assert!(
+                err.to_string().contains("dav.safe_save_window_seconds"),
+                "{err}"
+            );
+            jail.set_env("RUSTDRIVE_DAV__SAFE_SAVE_WINDOW_SECONDS", "0");
+            let c = Config::load(None).unwrap();
+            assert_eq!(c.dav.safe_save_window_seconds, 0);
+            c.ensure_protocol_limits_in_range().unwrap();
             jail.set_env("RUSTDRIVE_S3__REGION", "US East");
             let c = Config::load(None).unwrap();
             let err = c.ensure_protocol_limits_in_range().unwrap_err();

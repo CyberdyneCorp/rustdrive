@@ -102,7 +102,17 @@ pub(super) async fn in_confidential_folder(
         Placement::NewFile { parent, .. } => parent.id,
         Placement::NewVersion { file } => file.id,
     };
-    for id in tree.ancestors(tenant, start).await? {
+    below_confidential_folder(tree, tenant, start).await
+}
+
+/// Whether an ancestor of `node` is a confidential folder: a new version of `node` would be
+/// stored with a random key and without dedup.
+pub(crate) async fn below_confidential_folder(
+    tree: &mut dyn TreeRepo,
+    tenant: TenantId,
+    node: NodeId,
+) -> Result<bool, AppError> {
+    for id in tree.ancestors(tenant, node).await? {
         if tree.get(tenant, id).await?.is_some_and(|n| n.confidential) {
             return Ok(true);
         }

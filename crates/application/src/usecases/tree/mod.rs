@@ -14,6 +14,7 @@ mod ensure_path;
 mod parts;
 mod purge;
 mod read;
+mod safe_save;
 mod trash;
 mod update;
 
@@ -26,6 +27,7 @@ pub use delete::{delete_node, empty_trash};
 pub use ensure_path::{EnsurePath, ensure_path};
 pub use purge::TrashPurge;
 pub use read::{ListChildren, get_node, list_children, list_trash};
+pub use safe_save::{REASON as SAFE_SAVE_REASON, merge_safe_save};
 pub use trash::{restore_node, trash_node};
 pub use update::{UpdateNode, update_node};
 

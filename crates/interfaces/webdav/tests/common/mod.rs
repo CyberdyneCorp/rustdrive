@@ -61,7 +61,16 @@ impl Dav {
         Self::with(FakeWorld::new(), |_| {}).await
     }
 
-    pub async fn with(mut world: FakeWorld, settings: impl FnOnce(&mut Settings)) -> Self {
+    pub async fn with(world: FakeWorld, settings: impl FnOnce(&mut Settings)) -> Self {
+        Self::with_window(world, settings, 30).await
+    }
+
+    /// Like [`Self::with`] with `dav.safe_save_window_seconds` set to `window`.
+    pub async fn with_window(
+        mut world: FakeWorld,
+        settings: impl FnOnce(&mut Settings),
+        window: u64,
+    ) -> Self {
         settings(&mut world.services.settings);
         provision_keys(&world).await;
         let auth = Arc::new(FakeCredentialAuthenticator::default());
@@ -71,6 +80,7 @@ impl Dav {
             DavSettings {
                 allow_insecure_http: true,
                 max_lock_seconds: 3600,
+                safe_save_window_seconds: window,
             },
         );
         Self {
@@ -88,6 +98,7 @@ impl Dav {
         let settings = DavSettings {
             allow_insecure_http: false,
             max_lock_seconds: 3600,
+            safe_save_window_seconds: 30,
         };
         let gateway = DavGateway::new(
             Arc::new(TenantRouter::single(world.services.clone())),

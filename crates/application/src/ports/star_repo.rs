@@ -25,6 +25,10 @@ pub trait StarRepo: Send {
         nodes: &[NodeId],
     ) -> Result<Vec<NodeId>, AppError>;
 
+    /// Whether anyone starred `node`.
+    async fn starred_by_anyone(&mut self, tenant: TenantId, node: NodeId)
+    -> Result<bool, AppError>;
+
     /// Everything `subject` starred, most recent first.
     async fn list(
         &mut self,

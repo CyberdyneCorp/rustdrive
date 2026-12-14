@@ -82,4 +82,5 @@ pub use resumable::{
 pub use reuse::{ReuseContent, reuse_content};
 pub use simple::{SimpleUpload, Uploaded, simple_upload};
 pub use stream::{StreamUpload, stream_upload};
+pub(crate) use target::below_confidential_folder;
 pub use target::target_from;
