@@ -152,6 +152,11 @@ pub const MANIFEST: &[Entry] = &[
     copy("tenant_credits"),
     entry("credit_ledger", Rule::CopyIdentity, Purge::Rows),
     copy("tenant_egress"),
+    // Quotas and usage metering (Q18): the plan cache, the counters and caps, the snapshots.
+    copy("tenant_quotas"),
+    copy("tenant_usage"),
+    copy("user_usage"),
+    copy("usage_snapshots"),
     copy("groups"),
     copy("group_members"),
     copy("blobs"),
