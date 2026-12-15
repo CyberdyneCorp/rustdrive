@@ -39,6 +39,7 @@ The token's scopes decide which tools the client sees and may call; your permiss
 
 - A tool outside the token's scopes is not listed. A client that calls it anyway gets a tool error, nothing runs, and the audit log records `mcp.tool_denied` with the tool and the missing scope.
 - Inside its scopes a tool can do only what you can do: a file you cannot read is never found, listed or searched; a write you are not allowed is a tool error and changes nothing. An authorization answer the server cannot get (Pyloros unreachable) is an error saying to retry, never a denial or an allow.
+- A write past the organization's storage limit or your own cap is a tool error with `code: quota_exceeded`, a `detail` naming which one and the free bytes, and REST's figures: `scope` (`tenant` or `user`), `freeBytes`, `limitBytes`, `usedBytes` and `requiredBytes`. Nothing is created; reads keep working.
 - `rustdrive:admin` is never needed: no tool administers the organization.
 - Namespaces owned by hooks, protocols or the system (`hook.*`, `system.*`, `s3.*`, `dav.*`) are refused by `set_metadata`.
 
