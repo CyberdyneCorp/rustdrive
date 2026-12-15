@@ -62,7 +62,7 @@ export EVENTS_ISSUER_PORT
 events_server=$events_work/rustdrive-loadtest
 cp "$bin_dir/rustdrive" "$events_server"
 
-# shellcheck disable=SC2329 # the EXIT trap runs it
+# shellcheck disable=SC2317,SC2329 # the EXIT trap runs it (SC2317 before shellcheck 0.11)
 loadtest_cleanup() {
   local status=$?
   touch "$events_work/stopping"
