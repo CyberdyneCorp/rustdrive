@@ -71,31 +71,42 @@ pub async fn record_plan(
     after.ok_or_else(|| AppError::internal("the tenant's quota row is missing"))
 }
 
-/// Sets (`Some((bytes, reason))`) or clears `org`'s limit override, audited as
-/// `quota.override_set`, and recomputes the tenant's level.
+/// An override change (`quota override`): `bytes` set, or `None` to clear; either way with
+/// the operator's `reason`, kept on the event (and on the row while set).
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct OverrideChange<'a> {
+    pub bytes: Option<u64>,
+    pub reason: &'a str,
+}
+
+/// Sets or clears `org`'s limit override, audited as `quota.override_set` with its reason,
+/// and recomputes the tenant's level.
 pub async fn set_override(
     uow: &dyn UnitOfWork,
     quotas: &QuotaSettings,
-    (org, value): (&OrgId, Option<(u64, &str)>),
+    (org, change): (&OrgId, OverrideChange<'_>),
     actor: &SubjectId,
     now: Timestamp,
 ) -> Result<TenantQuota, AppError> {
-    if value.is_some_and(|(_, reason)| reason.trim().is_empty() || reason.chars().count() > 512) {
+    let reason = change.reason.trim();
+    if reason.is_empty() || reason.chars().count() > 512 {
         return Err(AppError::invalid("the reason is 1 to 512 characters"));
     }
-    if value.is_some_and(|(bytes, _)| i64::try_from(bytes).is_err()) {
+    if change
+        .bytes
+        .is_some_and(|bytes| i64::try_from(bytes).is_err())
+    {
         return Err(AppError::invalid("the override is too large"));
     }
     let mut tx = uow.begin().await?;
     let tenant = tenant_of(tx.as_mut(), org).await?;
     let before = tx.quotas().get(tenant).await?;
+    let value = change.bytes.map(|bytes| (bytes, reason));
     tx.quotas().set_override(tenant, value, actor, now).await?;
+    let old = before.as_ref().and_then(|q| q.override_bytes);
     let event = NewEvent::new(tenant, EventKind::QuotaOverrideSet, Some(actor.clone()))
-        .field(
-            "overrideBytes",
-            json!({"old": before.as_ref().and_then(|q| q.override_bytes), "new": value.map(|v| v.0)}),
-        )
-        .field("reason", value.map(|v| v.1.to_owned()));
+        .field("overrideBytes", json!({"old": old, "new": change.bytes}))
+        .field("reason", reason);
     tx.events().append(&event).await?;
     let meter = Meter::new(&quotas.levels, Some(actor), now);
     reevaluate(tx.as_mut(), meter, tenant, None).await?;

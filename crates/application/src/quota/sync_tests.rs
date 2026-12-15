@@ -10,7 +10,7 @@ use async_trait::async_trait;
 use rustdrive_domain::{EventKind, OrgId, PlanName, PlanStatus, SubjectId, TenantId, Timestamp};
 use time::macros::{date, datetime};
 
-use super::operator::{self, RecordedPlan};
+use super::operator::{self, OverrideChange, RecordedPlan};
 use super::tests::support::{level_events, stored_sum, tenant_bytes, user_bytes};
 use super::*;
 use crate::fakes::{FakeResidency, FakeWorld};
@@ -571,7 +571,13 @@ async fn an_override_replaces_the_limit_and_moves_the_level() {
     let quota = operator::set_override(
         &*env.world.uow,
         &env.quotas,
-        (&org, Some((8 * GB, "abuse investigation"))),
+        (
+            &org,
+            OverrideChange {
+                bytes: Some(8 * GB),
+                reason: "abuse investigation",
+            },
+        ),
         &actor,
         now,
     )
@@ -595,10 +601,20 @@ async fn an_override_replaces_the_limit_and_moves_the_level() {
         [EventKind::QuotaWarning, EventKind::QuotaExceeded]
     );
 
-    let cleared = operator::set_override(&*env.world.uow, &env.quotas, (&org, None), &actor, now)
+    let clear = OverrideChange {
+        bytes: None,
+        reason: "investigation closed",
+    };
+    let cleared = operator::set_override(&*env.world.uow, &env.quotas, (&org, clear), &actor, now)
         .await
         .unwrap();
     assert_eq!(cleared.effective_limit(), Some(10 * GB));
+    let clearing = env.world.uow.events_of(EventKind::QuotaOverrideSet).await;
+    assert_eq!(clearing[1].payload["reason"], "investigation closed");
+    assert_eq!(
+        clearing[1].payload["overrideBytes"]["new"],
+        serde_json::Value::Null
+    );
     let missing = OrgId::new("org-nobody");
     let err = operator::status(&*env.world.uow, &missing)
         .await
@@ -607,7 +623,13 @@ async fn an_override_replaces_the_limit_and_moves_the_level() {
     let blank = operator::set_override(
         &*env.world.uow,
         &env.quotas,
-        (&org, Some((1, " "))),
+        (
+            &org,
+            OverrideChange {
+                bytes: Some(1),
+                reason: " ",
+            },
+        ),
         &actor,
         now,
     )

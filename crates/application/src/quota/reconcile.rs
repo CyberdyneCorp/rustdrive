@@ -243,17 +243,7 @@ impl UsageReconcile {
     /// One tick: reconciles the tenants due, one at a time; a tenant's failure is logged and
     /// the tick goes on. Stops between tenants when the lock is lost.
     async fn pass(&self, guard: &mut dyn SingletonGuard) -> Result<(), AppError> {
-        let now = self.clock.now();
-        let due = {
-            let mut tx = self.uow.begin().await?;
-            let tenants = tx.quotas().sync_health().await?.tenants;
-            let due_before = now - self.settings.interval;
-            let batch = self.batch(tenants);
-            let due = tx.usage().reconcile_due(due_before, batch).await?;
-            tx.rollback().await?;
-            due
-        };
-        for tenant in due {
+        for tenant in self.due().await? {
             if !guard.still_held().await {
                 return Ok(());
             }
@@ -262,6 +252,19 @@ impl UsageReconcile {
             }
         }
         Ok(())
+    }
+
+    /// The tenants this tick reconciles: every never-reconciled one, then its share of those
+    /// due.
+    async fn due(&self) -> Result<Vec<TenantId>, AppError> {
+        let now = self.clock.now();
+        let mut tx = self.uow.begin().await?;
+        let tenants = tx.quotas().sync_health().await?.tenants;
+        let due_before = now - self.settings.interval;
+        let batch = self.batch(tenants);
+        let due = tx.usage().reconcile_due(due_before, batch).await?;
+        tx.rollback().await?;
+        Ok(due)
     }
 }
 

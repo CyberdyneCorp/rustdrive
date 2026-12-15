@@ -90,7 +90,7 @@ fn sync_settings(quotas: &QuotasConfig) -> SyncSettings {
 }
 
 /// The reconcile's pace from `usage.*` (bounds checked at startup).
-fn reconcile_settings(usage: &UsageConfig) -> ReconcileSettings {
+pub(crate) fn reconcile_settings(usage: &UsageConfig) -> ReconcileSettings {
     ReconcileSettings {
         interval: Duration::from_secs(usage.reconcile_interval_seconds),
         timeout: Duration::from_secs(usage.reconcile_timeout_seconds),
