@@ -111,6 +111,8 @@ pub mod wal_positions;
 // Quotas and usage metering (decisions Q9 and Q10).
 pub mod quota_repo;
 pub mod usage_repo;
+// Quotas and usage metering: the usage endpoints (decision Q15).
+pub mod usage_reports;
 
 pub use annotation_repo::{AnnotationFilter, AnnotationRepo};
 pub use audit_log::AuditLog;
@@ -201,3 +203,4 @@ pub use wal_positions::WalPositions;
 // Quotas and usage metering.
 pub use quota_repo::{InitialPlan, QuotaRepo, TenantQuota};
 pub use usage_repo::{Counters, TenantUsage, UsageDelta, UsageOutcome, UsageRepo};
+pub use usage_reports::{DailyUsage, PlanSyncState, UsageReports, UserSort};

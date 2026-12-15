@@ -92,6 +92,7 @@ mod site_repo;
 mod site_snapshot_repo;
 // Quotas and usage metering.
 mod usage_repo;
+mod usage_reports;
 
 use std::collections::{BTreeMap, BTreeSet};
 use std::sync::Arc;
@@ -176,6 +177,7 @@ pub use remote_pinning_settings_repo::RemotePinningTable;
 pub use site_repo::SiteTable;
 pub use site_snapshot_repo::SiteSnapshotTable;
 pub use usage_repo::{QuotaRow, UsageTable, UserRow};
+pub use usage_reports::UsageReportTable;
 
 use crate::context::RequestContext;
 use crate::error::AppError;
@@ -241,6 +243,7 @@ pub struct FakeState {
     pub site_snapshots: SiteSnapshotTable,
     // Quotas and usage metering.
     pub usage: UsageTable,
+    pub usage_reports: UsageReportTable,
     // Phase 8.
     /// Tenants the fake shard does not hold as `active` (every other tenant is `active`).
     pub residency: BTreeMap<TenantId, FakeResidency>,
@@ -511,6 +514,9 @@ impl Tx for FakeTx {
         self
     }
     fn quotas(&mut self) -> &mut dyn crate::ports::QuotaRepo {
+        self
+    }
+    fn usage_reports(&mut self) -> &mut dyn crate::ports::UsageReports {
         self
     }
 

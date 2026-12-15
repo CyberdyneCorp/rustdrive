@@ -38,7 +38,7 @@ use crate::ports::{
     EgressSettingsRepo, HookBindingRepo, HookComponentRepo, HookRunRepo, WebhookDeliveryRepo,
     WebhookRepo,
 };
-use crate::ports::{QuotaRepo, UsageRepo};
+use crate::ports::{QuotaRepo, UsageRepo, UsageReports};
 
 #[async_trait]
 pub trait UnitOfWork: Send + Sync + fmt::Debug {
@@ -145,6 +145,8 @@ pub trait Tx: Send {
     fn usage(&mut self) -> &mut dyn UsageRepo;
     /// The tenant's plan cache and override, and the users' caps.
     fn quotas(&mut self) -> &mut dyn QuotaRepo;
+    /// What the usage endpoints read: users' figures, plan sync state, daily snapshots.
+    fn usage_reports(&mut self) -> &mut dyn UsageReports;
 
     /// The adapter's own transaction, for adapter code a use case hands this transaction to
     /// (the Postgres `BlobHolds` of phase 7, S11, queries the phase-6 tables in the GC's claim
