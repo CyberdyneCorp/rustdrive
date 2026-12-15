@@ -95,3 +95,24 @@ async fn an_upload_past_the_cap_exits_7_naming_the_scope_and_the_free_space() {
     assert_eq!(problem["scope"], "user");
     assert_eq!(problem["exitCode"], 7);
 }
+
+/// The server refuses before it reads the body and closes the connection, so some of these
+/// sends break before the refusal is read. Every one must still end as a quota refusal.
+#[tokio::test(flavor = "multi_thread")]
+async fn a_refusal_that_breaks_the_send_is_still_a_quota_refusal() {
+    let stack = Stack::fake().await;
+    seed(&stack, 100 * MIB, Some(MIB)).await;
+    let cli = stack.member();
+    let local = tempfile::tempdir().unwrap();
+    let path = local.path().join("big.bin");
+    std::fs::write(&path, vec![7_u8; 4 << 20]).unwrap();
+    for attempt in 0..30 {
+        let refused = cli.run(&["cp", path.to_str().unwrap(), "drive:/"]).await;
+        assert_eq!(
+            refused.exit,
+            Exit::QuotaExceeded,
+            "{attempt}: {}",
+            refused.err
+        );
+    }
+}

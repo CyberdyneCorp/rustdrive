@@ -173,13 +173,38 @@ pub(crate) async fn upload(
         .map_or(DEFAULT_CHUNK, |m| m * CHUNK_MULTIPLES);
     if size <= chunk {
         let bytes = fs::read(local).map_err(|e| local_failure(local, &e))?;
-        return Ok(client.upload_file(&target, mime_type, bytes).await?);
+        return send_whole(connection, target, mime_type, bytes).await;
     }
     progress.set_length(size);
     let upload = Resumable::start(connection, env, local, target, size, mime_type).await?;
     let file_id = send_chunks(connection, local, &upload, chunk, progress).await?;
     upload.finish(env)?;
     Ok(client.get_file(file_id).await?)
+}
+
+/// One simple upload. A server without room refuses it before reading the body and closes the
+/// connection, which can break the send before the refusal is read. So after a broken send the
+/// same size is declared to `POST /v1/uploads`, which has no body to break: its quota refusal is
+/// the answer; otherwise the declared upload is discarded and the broken send reported.
+async fn send_whole(
+    connection: &Connection,
+    target: UploadTarget,
+    mime_type: &str,
+    bytes: Vec<u8>,
+) -> Result<File, Failure> {
+    let client = &connection.client;
+    let size = bytes.len() as u64;
+    let broken = match client.upload_file(&target, mime_type, bytes).await {
+        Err(error @ rustdrive_client::Error::Transport(_)) => error,
+        answered => return Ok(answered?),
+    };
+    match create(connection, target, size, mime_type).await {
+        Err(refused) if refused.exit == Exit::QuotaExceeded => return Err(refused),
+        // Best effort: an upload left behind expires on the server.
+        Ok(probe) => drop(client.terminate_upload(probe).await),
+        Err(_) => {}
+    }
+    Err(broken.into())
 }
 
 /// A tus upload: new, or resumed from the cache.
