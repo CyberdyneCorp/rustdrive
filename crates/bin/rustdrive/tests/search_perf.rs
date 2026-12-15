@@ -32,6 +32,12 @@
 //! measured with the others: on Pyloros it is the one whose checks miss the cache (100-300 ms
 //! for the broad caller on a local Pyloros v0.1.0, docs/ci.md).
 //!
+//! On Pyloros, the run waits after writing the relationships, before measuring, until one
+//! check unrelated to the measured queries answers within [`SETTLED`]: at most [`SETTLE_FOR`],
+//! then the test fails as Pyloros unavailable ([`wait_until_settled`]). The check goes to the
+//! graph directly, not through the decision cache, and its object has no relationship, so the
+//! measured cold runs stay cold. Nothing is retried while measuring.
+//!
 //! The size is `RUSTDRIVE_SEARCH_PERF_NODES` (at least 10,000). It defaults to 100,000 on the
 //! instant graph and to 10,000 on Pyloros, whose graph gets one relationship per node. Seeding
 //! the spec's 1,000,000 nodes takes one to two minutes, more than the per-pull-request `test`
@@ -72,8 +78,8 @@ use rustdrive_application::usecases::tenancy::Provisioner;
 use rustdrive_application::{RequestContext, Services, Settings, UnitOfWork};
 use rustdrive_auth_pyloros::{PylorosRebac, PylorosRebacConfig};
 use rustdrive_domain::{
-    BulkCheck, Check, Drive, Lookup, NodeId, ObjectRef, OrgId, Relationship, RelationshipBatch,
-    RelationshipOp, Role, Scope, ScopedSubject, ShareRole, SubjectId, TenantId,
+    Access, BulkCheck, Check, Drive, Lookup, NodeId, ObjectRef, OrgId, Relationship,
+    RelationshipBatch, RelationshipOp, Role, Scope, ScopedSubject, ShareRole, SubjectId, TenantId,
 };
 use rustdrive_http::{ApiState, AppState, router};
 use rustdrive_postgres::{
@@ -94,6 +100,12 @@ const SHARED_EVERY: usize = 50;
 const RUNS: usize = 5;
 /// The spec's budget for a first page at the 95th percentile.
 const BUDGET: Duration = Duration::from_millis(500);
+/// A settled graph answers the unrelated readiness check within this.
+const SETTLED: Duration = Duration::from_millis(200);
+/// How long the run waits for a settled graph after writing its relationships.
+const SETTLE_FOR: Duration = Duration::from_secs(30);
+/// The pause between two readiness checks.
+const SETTLE_PAUSE: Duration = Duration::from_millis(250);
 /// Nodes seeded without `RUSTDRIVE_SEARCH_PERF_NODES` on the instant graph.
 const DEFAULT_NODES: usize = 100_000;
 /// Nodes seeded without `RUSTDRIVE_SEARCH_PERF_NODES` on Pyloros: one relationship each.
@@ -235,9 +247,21 @@ impl Graph {
                 graph.narrow.lock().unwrap().extend(readable);
                 Vec::new()
             }
-            Graph::Pyloros { .. } => {
+            Graph::Pyloros { port, .. } => {
                 let tuples = live_tuples(db_url, &seeded.drive, narrow);
                 self.write(&tuples, RelationshipOp::Write).await;
+                let stranger =
+                    ObjectRef::file(seeded.drive.tenant, NodeId::from_uuid(Uuid::new_v4()));
+                let check = Check::new(seeded.drive.tenant, narrow.clone(), Access::Read, stranger);
+                let bound = Settle {
+                    fast: SETTLED,
+                    within: SETTLE_FOR,
+                    pause: SETTLE_PAUSE,
+                };
+                match wait_until_settled(port.as_ref(), &check.unwrap(), bound).await {
+                    Ok(waited) => eprintln!("Pyloros settled after {waited:?}"),
+                    Err(e) => panic!("{e}"),
+                }
                 tuples
             }
         }
@@ -249,6 +273,50 @@ impl Graph {
             let batch = RelationshipBatch::new(chunk.iter().cloned().map(op).collect()).unwrap();
             port.write(&batch).await.unwrap();
         }
+    }
+}
+
+/// The readiness bound of [`wait_until_settled`].
+#[derive(Debug, Clone, Copy)]
+struct Settle {
+    /// A check answered within this counts as settled.
+    fast: Duration,
+    /// How long to keep trying.
+    within: Duration,
+    /// The pause between two checks.
+    pause: Duration,
+}
+
+/// Repeats `check` on `graph` until it is decided (allowed or denied) within `bound.fast`;
+/// returns how long that took. Gives up once `bound.within` has passed, with the last
+/// attempt's outcome: a graph that never settles is a real outage and fails the run.
+async fn wait_until_settled(
+    graph: &dyn RebacPort,
+    check: &Check,
+    bound: Settle,
+) -> Result<Duration, String> {
+    let started = Instant::now();
+    let mut attempts = 0_u32;
+    loop {
+        attempts += 1;
+        let asked = Instant::now();
+        let answer = graph.check(check).await;
+        let took = asked.elapsed();
+        let last = match answer {
+            Ok(Decision::Allowed | Decision::Denied) if took < bound.fast => {
+                return Ok(started.elapsed());
+            }
+            Ok(decision) => format!("{decision:?} in {took:?}"),
+            Err(e) => format!("{e} after {took:?}"),
+        };
+        if started.elapsed() + bound.pause >= bound.within {
+            return Err(format!(
+                "the authorization graph did not settle within {:?} ({attempts} checks, \
+                 none decided within {:?}; last: {last})",
+                bound.within, bound.fast
+            ));
+        }
+        tokio::time::sleep(bound.pause).await;
     }
 }
 
@@ -612,6 +680,108 @@ async fn a_first_search_page_on_a_large_tenant_stays_within_the_budget() {
         assert!(
             p95 < BUDGET,
             "{who}: p95 {p95:?} is over the {BUDGET:?} budget"
+        );
+    }
+}
+
+/// A graph whose `check` answers from a script: the `n`th call takes the `n`th step's delay and
+/// answer, and the last step repeats.
+#[derive(Debug)]
+struct ScriptedGraph {
+    script: Vec<(Duration, Result<Decision, RebacError>)>,
+    calls: AtomicUsize,
+}
+
+impl ScriptedGraph {
+    fn new(script: Vec<(u64, Result<Decision, RebacError>)>) -> Self {
+        let script = script.into_iter();
+        Self {
+            script: script
+                .map(|(ms, a)| (Duration::from_millis(ms), a))
+                .collect(),
+            calls: AtomicUsize::new(0),
+        }
+    }
+}
+
+#[async_trait]
+impl RebacPort for ScriptedGraph {
+    async fn check(&self, _check: &Check) -> Result<Decision, RebacError> {
+        let call = self.calls.fetch_add(1, Ordering::SeqCst);
+        let (delay, answer) = self.script[call.min(self.script.len() - 1)].clone();
+        tokio::time::sleep(delay).await;
+        answer
+    }
+
+    async fn check_bulk(&self, _checks: &BulkCheck) -> Result<Vec<Decision>, RebacError> {
+        Err(RebacError::Rejected("the readiness wait checks one".into()))
+    }
+
+    async fn lookup_resources(
+        &self,
+        _lookup: &Lookup,
+        _page: &LookupPage,
+    ) -> Result<ResourcePage, RebacError> {
+        Err(RebacError::Rejected("the readiness wait checks one".into()))
+    }
+
+    async fn write(&self, _batch: &RelationshipBatch) -> Result<(), RebacError> {
+        Ok(())
+    }
+}
+
+/// The readiness check of the tests below and their bound: settled under 40 ms, tried for
+/// 400 ms, 10 ms apart.
+fn readiness() -> (Check, Settle) {
+    let tenant = TenantId::from_uuid(Uuid::new_v4());
+    let object = ObjectRef::file(tenant, NodeId::from_uuid(Uuid::new_v4()));
+    let check = Check::new(tenant, SubjectId::new("narrow-user"), Access::Read, object);
+    let bound = Settle {
+        fast: Duration::from_millis(40),
+        within: Duration::from_millis(400),
+        pause: Duration::from_millis(10),
+    };
+    (check.unwrap(), bound)
+}
+
+fn unavailable() -> Result<Decision, RebacError> {
+    Err(RebacError::Unavailable("Pyloros answered 503".into()))
+}
+
+#[tokio::test]
+async fn the_readiness_wait_returns_once_a_check_is_decided_quickly() {
+    let graph = ScriptedGraph::new(vec![
+        (0, unavailable()),
+        (80, Ok(Decision::Denied)),
+        (0, Ok(Decision::Denied)),
+    ]);
+    let (check, bound) = readiness();
+    let waited = wait_until_settled(&graph, &check, bound).await.unwrap();
+    assert_eq!(graph.calls.load(Ordering::SeqCst), 3);
+    assert!(waited < bound.within, "{waited:?}");
+}
+
+#[tokio::test]
+async fn the_readiness_wait_gives_up_after_its_bound_on_a_slow_graph() {
+    let graph = ScriptedGraph::new(vec![(80, Ok(Decision::Allowed))]);
+    let (check, bound) = readiness();
+    let started = Instant::now();
+    let err = wait_until_settled(&graph, &check, bound).await.unwrap_err();
+    assert!(err.contains("did not settle within 400ms"), "{err}");
+    assert!(err.contains("last: Allowed in"), "{err}");
+    assert!(started.elapsed() < bound.within + Duration::from_millis(200));
+}
+
+#[tokio::test]
+async fn the_readiness_wait_gives_up_on_a_graph_that_stays_unavailable_or_undecided() {
+    for answer in [unavailable(), Ok(Decision::Undetermined)] {
+        let graph = ScriptedGraph::new(vec![(0, answer)]);
+        let (check, bound) = readiness();
+        let err = wait_until_settled(&graph, &check, bound).await.unwrap_err();
+        assert!(err.contains("did not settle"), "{err}");
+        assert!(
+            graph.calls.load(Ordering::SeqCst) > 1,
+            "it retried before giving up"
         );
     }
 }
