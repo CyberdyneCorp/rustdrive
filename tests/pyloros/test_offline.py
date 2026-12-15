@@ -17,11 +17,13 @@ import threading
 import unittest
 from http.server import BaseHTTPRequestHandler, HTTPServer
 from pathlib import Path
+from unittest import mock
 
 sys.dont_write_bytecode = True  # keep __pycache__ out of deploy/pyloros
 sys.path.insert(0, str(Path(__file__).resolve().parents[2] / "deploy" / "pyloros"))
 
 import login  # noqa: E402
+import pyloros_cli  # noqa: E402
 import rebac  # noqa: E402
 import setup  # noqa: E402
 from pyloros_cli import SetupError  # noqa: E402
@@ -482,6 +484,17 @@ class OperatorTableCallers(unittest.TestCase):
         self.assertEqual(json.loads(env["RUSTDRIVE_TEST_OPERATOR_TOKENS"]), {"operator": "t"})
         self.assertEqual(env["RUSTDRIVE_TEST_OPERATOR_ORG"], "ops-id")
         self.assertEqual(env["RUSTDRIVE_TEST_PYLOROS_AUDIENCE"], setup.API_AUDIENCE)
+
+
+class Passwords(unittest.TestCase):
+    def test_a_password_has_every_required_class_whatever_the_random_part(self) -> None:
+        for token in ("a" * 32, "A" * 32, "7" * 32, "_" * 32):
+            with self.subTest(token=token[0]), mock.patch("secrets.token_urlsafe", return_value=token):
+                password = pyloros_cli.new_password()
+                self.assertRegex(password, "[a-z]")
+                self.assertRegex(password, "[A-Z]")
+                self.assertRegex(password, "[0-9]")
+                self.assertRegex(password, "[^A-Za-z0-9]")
 
 
 if __name__ == "__main__":

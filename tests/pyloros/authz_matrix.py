@@ -52,6 +52,7 @@ from pyloros_cli import (  # noqa: E402
     Cyberauth,
     SetupError,
     admin_session,
+    new_password,
     read_env,
 )
 from rebac_contract import cargo_command, service_client  # noqa: E402
@@ -130,7 +131,7 @@ class OperatorFixtures:
         """A user with a password, member of each organization with its roles there; the first
         organization is the primary one. Returns the email and password."""
         email = f"matrix-op-{name}-{self.fixtures.suffix}@rustdrive.example.com"
-        password = "Rd-" + secrets.token_urlsafe(24)
+        password = new_password()
         user_id = self.cli.run("users", "create", "--email", email, "--password-stdin", stdin=password)["user_id"]
         self.fixtures.cleanup.callback(self.cli.run, "users", "delete", user_id, "--yes", check=False, parse=False)
         for org_id, roles in memberships:
