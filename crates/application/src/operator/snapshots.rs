@@ -5,7 +5,7 @@
 
 use rustdrive_domain::OrgId;
 use rustdrive_domain::shard::ShardId;
-use time::{Date, Duration};
+use time::Date;
 
 use super::tenants::{by_shard, placements};
 use super::types::{SnapshotPage, SnapshotView};
@@ -15,10 +15,7 @@ use crate::ports::operator_catalog::PlacementFilter;
 use crate::ports::page::{Page, PageRequest};
 use crate::tenancy::reports::{PartialReport, UsageSnapshotRow};
 
-/// The longest range one request reads, in days.
-pub const MAX_SNAPSHOT_DAYS: i64 = 400;
-/// The range when `from` is absent: this many days up to `to`.
-pub const DEFAULT_SNAPSHOT_DAYS: i64 = 30;
+pub use crate::usecases::usage::{DEFAULT_SNAPSHOT_DAYS, MAX_SNAPSHOT_DAYS};
 
 /// Which snapshots: one organization or every tenant, over a range of UTC days.
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -30,24 +27,11 @@ pub struct SnapshotQuery {
     pub to: Option<Date>,
 }
 
-/// The range `query` names, defaults applied: 400 `invalid_request` when `from` is after `to`
-/// or the range is longer than [`MAX_SNAPSHOT_DAYS`].
+/// The range `query` names, defaults applied as for a tenant admin's snapshots
+/// ([`crate::usecases::usage::snapshot_range`]).
 pub fn snapshot_range(query: &SnapshotQuery, today: Date) -> Result<(Date, Date), AppError> {
     let yesterday = today.previous_day().unwrap_or(today);
-    let to = query.to.unwrap_or(yesterday);
-    let from = query.from.unwrap_or_else(|| {
-        to.checked_sub(Duration::days(DEFAULT_SNAPSHOT_DAYS - 1))
-            .unwrap_or(to)
-    });
-    if from > to {
-        return Err(AppError::invalid("from is after to"));
-    }
-    if (to - from).whole_days() >= MAX_SNAPSHOT_DAYS {
-        return Err(AppError::invalid(format!(
-            "the range is at most {MAX_SNAPSHOT_DAYS} days"
-        )));
-    }
-    Ok((from, to))
+    crate::usecases::usage::snapshot_range(query.from, query.to, yesterday)
 }
 
 /// The snapshots of `query`'s organization (404 when it has no placement, as for

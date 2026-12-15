@@ -406,9 +406,7 @@ fn snapshot_dto(r: types::SnapshotView) -> dto::OperatorUsageSnapshot {
 
 /// A `YYYY-MM-DD` day.
 fn parse_day(value: &str) -> Result<time::Date, ApiError> {
-    let format = time::macros::format_description!("[year]-[month]-[day]");
-    time::Date::parse(value, &format)
-        .map_err(|_| AppError::invalid("a day is written YYYY-MM-DD").into())
+    Ok(rustdrive_application::usecases::usage::parse_day(value)?)
 }
 
 /// The job backlog per shard and kind.

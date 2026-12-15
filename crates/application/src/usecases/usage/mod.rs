@@ -222,7 +222,10 @@ pub fn snapshot_range(
     yesterday: Date,
 ) -> Result<(Date, Date), AppError> {
     let to = to.unwrap_or(yesterday);
-    let from = from.unwrap_or(to - Duration::days(DEFAULT_SNAPSHOT_DAYS - 1));
+    let from = from.unwrap_or_else(|| {
+        to.checked_sub(Duration::days(DEFAULT_SNAPSHOT_DAYS - 1))
+            .unwrap_or(to)
+    });
     if from > to {
         return Err(AppError::invalid("`from` is after `to`"));
     }
