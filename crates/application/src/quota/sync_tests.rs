@@ -560,6 +560,50 @@ async fn an_operator_plan_applies_at_once_and_expires_through_the_sync() {
     );
 }
 
+/// A command that writes while a move fences the tenant, or on a shard that does not hold it,
+/// is refused and changes nothing: past the fence it would be lost at the cut-over.
+#[tokio::test]
+async fn operator_changes_are_refused_unless_the_tenant_is_active_here() {
+    let env = Env::new(pro(5 * TB)).await;
+    let org = env.org().await;
+    let actor = SubjectId::new("operator:cli");
+    let now = env.world.clock.now();
+    let (uow, quotas) = (&*env.world.uow, &env.quotas);
+    let recorded = RecordedPlan {
+        plan: PlanName::parse("pro").unwrap(),
+        expires_at: None,
+    };
+    let change = OverrideChange {
+        bytes: Some(1),
+        reason: "late",
+    };
+    let before = env.quota().await;
+
+    for residency in [FakeResidency::Fenced, FakeResidency::NotHere] {
+        env.world
+            .uow
+            .set_residency(env.tenant(), Some(residency))
+            .await;
+        let job = rustdrive_domain::JobId::from_uuid(uuid::Uuid::from_u128(1));
+        let refused = [
+            operator::record_plan(uow, quotas, (&org, Some(&recorded)), &actor, now)
+                .await
+                .err(),
+            operator::set_override(uow, quotas, (&org, change), &actor, now)
+                .await
+                .err(),
+            operator::request_sync(uow, &org, job, now).await.err(),
+        ];
+        for err in refused {
+            let code = err.expect("refused").code();
+            assert_eq!(code, crate::error::ErrorCode::TenantMoving);
+        }
+    }
+
+    assert_eq!(env.quota().await, before);
+    assert_eq!(env.plan_changes().await, Vec::new());
+}
+
 #[tokio::test]
 async fn an_override_replaces_the_limit_and_moves_the_level() {
     let env = Env::new(pro(5 * TB)).await;

@@ -4,8 +4,9 @@
 //! overrides are audited (`quota.plan_changed`, `quota.override_set`) with actor
 //! `operator:cli`; no REST route changes either.
 //!
-//! The commands act through the database of the first configured shard, like `admin credits`;
-//! they need no running server (`quota sync` queues a job a worker runs).
+//! The commands act through the database of the shard that holds the tenant, and change
+//! nothing while a move fences it; they need no running server (`quota sync` queues a job a
+//! worker runs).
 
 use std::fmt::Write as _;
 
@@ -19,6 +20,7 @@ use rustdrive_application::usecases::keys::operator;
 use rustdrive_domain::{JobId, OrgId, PlanName, Timestamp};
 use time::format_description::well_known::Rfc3339;
 
+use super::catalog::tenant_database;
 use crate::config::{Config, PlanSource};
 use crate::wiring;
 
@@ -32,6 +34,17 @@ pub enum QuotaCommand {
     Status(TenantArgs),
     /// Queue a plan sync of a tenant now.
     Sync(TenantArgs),
+}
+
+impl QuotaCommand {
+    /// The organization ID of the tenant the command acts on.
+    fn tenant(&self) -> &str {
+        match self {
+            Self::Plan(args) => &args.tenant,
+            Self::Override(args) => &args.tenant,
+            Self::Status(args) | Self::Sync(args) => &args.tenant,
+        }
+    }
 }
 
 #[derive(Debug, Args)]
@@ -81,46 +94,43 @@ fn parse_time(value: &str) -> Result<Timestamp, String> {
 }
 
 pub async fn run(config: &Config, command: QuotaCommand) -> anyhow::Result<()> {
-    let uow = wiring::postgres::unit_of_work(&wiring::postgres::database(config)?);
+    if matches!(command, QuotaCommand::Plan(_)) && config.quotas.plan_source != PlanSource::Operator
+    {
+        bail!(
+            "quotas.plan_source is \"pyloros\": plans come from Pyloros entitlements, \
+             not from this command"
+        );
+    }
+    let org = OrgId::new(command.tenant());
+    let uow = wiring::postgres::unit_of_work(&tenant_database(config, org.as_str()).await?);
     let quotas = config.quotas.settings();
     let now = SystemClock.now();
-    let (org, result) = match command {
+    let result = match command {
         QuotaCommand::Plan(args) => {
-            if config.quotas.plan_source != PlanSource::Operator {
-                bail!(
-                    "quotas.plan_source is \"pyloros\": plans come from Pyloros entitlements, \
-                     not from this command"
-                );
-            }
             let recorded = RecordedPlan {
                 plan: args.plan,
                 expires_at: args.expires,
             };
-            let org = OrgId::new(&args.tenant);
             let target = (&org, Some(&recorded));
             let done = quota::record_plan(&*uow, &quotas, target, &operator(), now).await;
-            (args.tenant, done.map(|q| render_quota(&org, &q)))
+            done.map(|q| render_quota(&org, &q))
         }
         QuotaCommand::Override(args) => {
-            let org = OrgId::new(&args.tenant);
             let change = OverrideChange {
                 bytes: args.bytes.filter(|_| !args.clear),
                 reason: &args.reason,
             };
             let done = quota::set_override(&*uow, &quotas, (&org, change), &operator(), now).await;
-            (args.tenant, done.map(|q| render_quota(&org, &q)))
+            done.map(|q| render_quota(&org, &q))
         }
-        QuotaCommand::Status(args) => {
-            let org = OrgId::new(&args.tenant);
+        QuotaCommand::Status(_) => {
             let done = quota::status(&*uow, &org).await;
-            (args.tenant, done.map(|s| render_status(&org, &s)))
+            done.map(|s| render_status(&org, &s))
         }
-        QuotaCommand::Sync(args) => {
-            let org = OrgId::new(&args.tenant);
+        QuotaCommand::Sync(_) => {
             let job = JobId::from_uuid(UuidV7Ids.next());
             let done = quota::request_sync(&*uow, &org, job, now).await;
-            let text = |id: JobId| format!("queued plan sync {id} for tenant {}\n", org.as_str());
-            (args.tenant, done.map(text))
+            done.map(|id| format!("queued plan sync {id} for tenant {}\n", org.as_str()))
         }
     };
     match result {
@@ -128,7 +138,9 @@ pub async fn run(config: &Config, command: QuotaCommand) -> anyhow::Result<()> {
             print_stdout(&text);
             Ok(())
         }
-        Err(err) if err.is(ErrorCode::NotFound) => bail!("no tenant for organization `{org}`"),
+        Err(err) if err.is(ErrorCode::NotFound) => {
+            bail!("no tenant for organization `{}`", org.as_str())
+        }
         Err(err) => Err(err).context("quota command"),
     }
 }

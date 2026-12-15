@@ -53,7 +53,7 @@ only operators set it) and `reconciledAt` (`null` until the counters were first 
 nothing is refused before).
 
 `POST /v1/admin/usage/refresh-plan` queues the organization's plan sync
-(`quotas.plan_sync_tenant`) instead of waiting for `quotas.sync_interval_minutes`, for example
+(`quotas.plan_sync_tenant`) instead of waiting for `quotas.sync_interval_seconds`, for example
 right after a plan purchase. Requests within a minute of the last one are accepted and queue
 nothing.
 

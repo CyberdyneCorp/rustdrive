@@ -10,7 +10,6 @@
 
 use std::fmt::Write as _;
 use std::process::ExitCode;
-use std::sync::Arc;
 
 use anyhow::{anyhow, bail};
 use clap::{Args, Subcommand};
@@ -18,14 +17,11 @@ use rustdrive_application::audit::anchors::{AnchorReport, AnchorStatus};
 use rustdrive_application::audit::{VerifyReport, verify_chain};
 use rustdrive_application::ports::Clock;
 use rustdrive_application::ports::clock::SystemClock;
-use rustdrive_application::ports::id_gen::UuidV7Ids;
-use rustdrive_application::ports::tenant_directory::TenantDirectory as _;
 use rustdrive_application::usecases::anchoring::verify::anchor_step;
-use rustdrive_domain::{OrgId, TenantId};
-use rustdrive_postgres::catalog::PgTenantDirectory;
+use rustdrive_domain::TenantId;
 use rustdrive_postgres::{Database, DbSettings};
-use secrecy::ExposeSecret as _;
 
+use super::catalog::tenant_database_url;
 use crate::config::Config;
 use crate::wiring;
 
@@ -104,30 +100,6 @@ async fn verify(config: &Config, args: &VerifyArgs) -> anyhow::Result<()> {
     }
     print_stdout(&render(&args.tenant, &report));
     outcome(&report)
-}
-
-/// The database holding `org`'s tenant: the only one, or with several shards the one the
-/// catalog places it on.
-async fn tenant_database_url(config: &Config, org: &str) -> anyhow::Result<String> {
-    let mut shards = config.database.shard_connections()?;
-    if shards.len() <= 1 {
-        let url = config.database_url();
-        return url
-            .map(str::to_owned)
-            .ok_or_else(|| anyhow!("database.url is not set"));
-    }
-    let catalog = wiring::postgres::catalog(config)?;
-    let placement = PgTenantDirectory::new(&catalog, Arc::new(UuidV7Ids))
-        .by_org(&OrgId::new(org))
-        .await?
-        .ok_or_else(|| anyhow!("no tenant for organization `{org}`"))?;
-    let shard = shards.remove(&placement.shard).ok_or_else(|| {
-        anyhow!(
-            "organization `{org}` is placed on shard {}, which is not configured",
-            placement.shard
-        )
-    })?;
-    Ok(shard.url.expose_secret().to_owned())
 }
 
 /// The anchor step, when it runs, on the tenant's database `url`.
