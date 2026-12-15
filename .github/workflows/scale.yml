@@ -79,6 +79,7 @@ on:
   pull_request:
     paths:
       - loadtest/chaos/**
+      - loadtest/local/**
       - loadtest/reference/**
       - loadtest/seed/**
       - loadtest/k6/**
@@ -125,6 +126,8 @@ jobs:
         run: python3 -m unittest discover -s loadtest/reference -p 'test_*.py' -v
       - name: Unit tests of the seed (stand-in CLI)
         run: python3 -m unittest discover -s loadtest/seed -p 'test_*.py' -v
+      - name: Unit tests of the k6 report tools
+        run: python3 -m unittest discover -s loadtest/k6/lib -p 'test_*.py' -v
       - name: Unit tests of the k6 report and tenants (pinned k6)
         run: |
           scripts/fetch_ops_tools.sh k6
@@ -134,7 +137,7 @@ jobs:
             -e LOADTEST_SEED=loadtest/k6/lib/testdata/seed-a.json \
             -e LOADTEST_TENANTS=loadtest/k6/lib/testdata/tenants.json loadtest/k6/lib/tenants_test.js
       - name: shellcheck
-        run: shellcheck -x loadtest/chaos/*.sh loadtest/reference/*.sh
+        run: shellcheck -x loadtest/chaos/*.sh loadtest/local/*.sh loadtest/reference/*.sh
 
   kind:
     if: github.event_name != 'pull_request' && inputs.suite != 'phase8' && inputs.suite != 'phase9'

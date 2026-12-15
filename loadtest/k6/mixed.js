@@ -3,9 +3,8 @@
 // 5xx count and failed checks are targets here; the download rate is reported, not checked,
 // because the other traffic shares the nodes.
 
-import crypto from 'k6/crypto';
-
 import { download as downloadFile, listFolder, upload as uploadFile } from './lib/api.js';
+import { freshBody } from './lib/body.js';
 import { settings } from './lib/config.js';
 import { constantVus, scenarioOptions, summaryWriter } from './lib/scenario.js';
 import { tenant } from './lib/tenants.js';
@@ -22,17 +21,7 @@ export const options = scenarioOptions(
   CHECKED,
 );
 
-// One random body per VU; its first 8 bytes change on every iteration, so the tenant's
-// deduplication never folds two uploads into one blob.
-const body = new Uint8Array(crypto.randomBytes(settings.profile.seed.upload_kib * 1024));
-
-function stamp(iteration) {
-  let value = iteration;
-  for (let i = 0; i < 8; i += 1) {
-    body[i] = value & 0xff;
-    value = Math.floor(value / 256);
-  }
-}
+const body = freshBody(settings.profile.seed.upload_kib);
 
 export function listing() {
   listFolder(tenant().seed.listing.folder_id, settings.profile.seed.page_size);
@@ -44,8 +33,7 @@ export function download() {
 }
 
 export function upload() {
-  stamp(__ITER);
-  uploadFile(tenant().seed.uploads.folder_id, `${settings.runId}-${__VU}-${__ITER}.bin`, body.buffer);
+  uploadFile(tenant().seed.uploads.folder_id, `${settings.runId}-${__VU}-${__ITER}.bin`, body(__ITER));
 }
 
 export const handleSummary = summaryWriter('mixed', CHECKED);

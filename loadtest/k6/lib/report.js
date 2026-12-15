@@ -36,6 +36,7 @@ export function measure(data) {
     download_bytes: bytes,
     download_mb_per_s: seconds > 0 ? round(bytes / MB / seconds, 3) : 0,
     uploads: metric(data, 'uploads', 'count') ?? 0,
+    upload_p95_ms: round(metric(data, 'upload_duration', 'p(95)'), 3),
   };
 }
 
