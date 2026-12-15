@@ -520,6 +520,10 @@ impl Tx for FakeTx {
         self
     }
 
+    fn usage_snapshots(&mut self) -> &mut dyn crate::ports::UsageSnapshotRepo {
+        self
+    }
+
     async fn gate_tenant(
         &mut self,
         tenant: TenantId,

@@ -346,4 +346,112 @@ impl UsageRepo for PgTx {
         .map_err(db_err)?;
         Ok(())
     }
+
+    async fn reconcile_due(
+        &mut self,
+        due_before: Timestamp,
+        limit: u32,
+    ) -> Result<Vec<TenantId>, AppError> {
+        let rows = sqlx::query_scalar!(
+            r#"SELECT tenant_id AS "tenant_id!" FROM (
+                   SELECT tenant_id, reconciled_at FROM tenant_usage
+                   WHERE reconciled_at IS NULL
+                   UNION ALL
+                   (SELECT tenant_id, reconciled_at FROM tenant_usage
+                    WHERE reconciled_at <= $1
+                    ORDER BY reconciled_at, tenant_id
+                    LIMIT $2)
+               ) due
+               WHERE tenant_id IN (SELECT tenant_id FROM tenant_residency WHERE state = 'active')
+               ORDER BY reconciled_at NULLS FIRST, tenant_id"#,
+            due_before,
+            i64::from(limit),
+        )
+        .fetch_all(self.conn())
+        .await
+        .map_err(db_err)?;
+        Ok(rows.into_iter().map(TenantId::from_uuid).collect())
+    }
+
+    async fn reconciled(
+        &mut self,
+        tenant: TenantId,
+        drift: UsageDelta,
+        at: Timestamp,
+    ) -> Result<TenantUsage, AppError> {
+        sqlx::query!(
+            "INSERT INTO tenant_usage (tenant_id, logical_bytes, reserved_bytes, peak_bytes,
+                                       reconciled_at, updated_at)
+             VALUES ($1, GREATEST($2::bigint, 0), GREATEST($3::bigint, 0),
+                     GREATEST($2::bigint, 0), $4, $4)
+             ON CONFLICT (tenant_id) DO UPDATE
+             SET logical_bytes = GREATEST(tenant_usage.logical_bytes + $2, 0),
+                 reserved_bytes = GREATEST(tenant_usage.reserved_bytes + $3, 0),
+                 peak_bytes = GREATEST(tenant_usage.peak_bytes, tenant_usage.logical_bytes + $2),
+                 reconciled_at = $4,
+                 updated_at = $4",
+            tenant.as_uuid(),
+            drift.logical,
+            drift.reserved,
+            at,
+        )
+        .execute(self.conn())
+        .await
+        .map_err(db_err)?;
+        let usage = self.tenant(tenant).await?;
+        usage.ok_or_else(|| AppError::internal("the tenant's usage row is missing"))
+    }
+
+    async fn correct_user(
+        &mut self,
+        tenant: TenantId,
+        subject: &SubjectId,
+        drift: UsageDelta,
+        at: Timestamp,
+    ) -> Result<Counters, AppError> {
+        let row = sqlx::query_as!(
+            UserRow,
+            "INSERT INTO user_usage (tenant_id, subject_id, logical_bytes, reserved_bytes,
+                                     updated_at)
+             VALUES ($1, $2, GREATEST($3::bigint, 0), GREATEST($4::bigint, 0), $5)
+             ON CONFLICT (tenant_id, subject_id) DO UPDATE
+             SET logical_bytes = GREATEST(user_usage.logical_bytes + $3, 0),
+                 reserved_bytes = GREATEST(user_usage.reserved_bytes + $4, 0),
+                 updated_at = $5
+             RETURNING logical_bytes, reserved_bytes, cap_bytes, level",
+            tenant.as_uuid(),
+            subject.as_str(),
+            drift.logical,
+            drift.reserved,
+            at,
+        )
+        .fetch_one(self.conn())
+        .await
+        .map_err(db_err)?;
+        Ok(Counters::from(row))
+    }
+
+    async fn delete_idle_users(&mut self, tenant: TenantId) -> Result<u64, AppError> {
+        let done = sqlx::query!(
+            "DELETE FROM user_usage
+             WHERE tenant_id = $1 AND logical_bytes = 0 AND reserved_bytes = 0
+               AND cap_bytes IS NULL",
+            tenant.as_uuid(),
+        )
+        .execute(self.conn())
+        .await
+        .map_err(db_err)?;
+        Ok(done.rows_affected())
+    }
+
+    async fn reset_peak(&mut self, tenant: TenantId) -> Result<(), AppError> {
+        sqlx::query!(
+            "UPDATE tenant_usage SET peak_bytes = logical_bytes WHERE tenant_id = $1",
+            tenant.as_uuid(),
+        )
+        .execute(self.conn())
+        .await
+        .map_err(db_err)?;
+        Ok(())
+    }
 }

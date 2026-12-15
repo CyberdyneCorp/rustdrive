@@ -399,6 +399,10 @@ impl Tx for PgTx {
         self
     }
 
+    fn usage_snapshots(&mut self) -> &mut dyn rustdrive_application::ports::UsageSnapshotRepo {
+        self
+    }
+
     fn ipfs_pins(&mut self) -> &mut dyn rustdrive_application::ports::IpfsPinRepo {
         self
     }
