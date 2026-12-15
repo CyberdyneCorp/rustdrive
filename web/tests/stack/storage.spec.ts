@@ -15,7 +15,7 @@ const RUN = Date.now().toString(36);
 const FOLDER = `Storage ${RUN}`;
 const FILE = `ledger ${RUN}.txt`;
 
-const panel = (page: Page) => page.getByRole('region', { name: 'Storage' });
+const panel = (page: Page) => page.getByRole('region', { name: 'Storage', exact: true });
 
 test('pin a file and see its CID, then archive it through the cost dialog', async ({ page }) => {
 	test.setTimeout(240_000);

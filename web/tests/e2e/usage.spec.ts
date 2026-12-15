@@ -48,7 +48,7 @@ test('the bar and a dismissible banner at 85 % of the cap, a permanent banner at
 	await page.route(/\/v1\/usage$/, (route) => json(route, figures));
 	await page.goto('/drives/drive-e2e');
 
-	const storage = page.getByRole('region', { name: 'Storage' });
+	const storage = page.getByRole('region', { name: 'Storage usage' });
 	await expect(storage).toContainText('8.5 GB of 10.0 GB');
 	await expect(storage).toContainText('62.0 GB of 100.0 GB');
 	const banner = page.getByTestId('usage-banner');
