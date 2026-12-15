@@ -266,6 +266,7 @@ pub fn s3_error(err: &AppError) -> S3Error {
 /// the whole body), and `QuotaExceeded` is a code S3 tools already print meaningfully. The
 /// message names the scope and the free bytes.
 fn quota_exceeded(err: &AppError) -> S3Error {
+    rustdrive_application::quota::metrics::count_refusal("s3", err);
     let code = S3ErrorCode::Custom("QuotaExceeded".into());
     let mut s3 = S3Error::with_message(code, err.detail().to_owned());
     s3.set_status_code(StatusCode::FORBIDDEN);

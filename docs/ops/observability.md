@@ -192,7 +192,7 @@ dashboards and alerts may name only metrics listed there (`scripts/check_metrics
 | `rustdrive_gc_orphans_deleted_total` | counter | | worker |
 | `rustdrive_gc_missing_objects` | gauge | | worker |
 | `rustdrive_gc_dry_run_bytes` | gauge | | worker |
-| `rustdrive_quota_refusals_total` | counter | `interface`, `scope` | api, s3, dav, mcp (after a quota refusal) |
+| `rustdrive_quota_refusals_total` | counter | `interface`, `scope` | api, s3, dav, mcp (after a quota refusal; `share` counts file-request uploads, served by api) |
 | `rustdrive_quota_plan_sync_failures_total` | counter | `reason` | worker |
 | `rustdrive_quota_plan_sync_age_seconds` | gauge | | worker |
 | `rustdrive_quota_unknown_plan_tenants` | gauge | | worker |

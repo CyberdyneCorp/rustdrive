@@ -3,13 +3,16 @@
 //! The plan sync and the reconcile record theirs on the worker that leads them; their gauges
 //! describe the holder's last pass, and a node that stops holding the lock resets them to zero,
 //! so `max()` over the nodes reads the current holder's value (as the GC gauges do). The
-//! refusal counter is the interfaces' to increment ([`record_refusal`]).
+//! refusal counter is the interfaces' to increment where they answer an error
+//! ([`count_refusal`]); a file request's anonymous refusal is counted where its figures are
+//! dropped.
 
 use std::time::Duration;
 
 use metrics::{counter, describe_counter, describe_gauge, describe_histogram, gauge, histogram};
 use rustdrive_domain::QuotaScope;
 
+use crate::error::AppError;
 use crate::ports::DirectoryError;
 
 pub const REFUSALS: &str = "rustdrive_quota_refusals_total";
@@ -96,10 +99,17 @@ pub(crate) fn record_reconcile_duration(took: Duration) {
     histogram!(RECONCILE_SECONDS).record(took.as_secs_f64());
 }
 
-/// Counts one refused write on `interface` (`api`, `s3`, `dav`, `mcp`, `share`): for the
-/// interfaces that map `quota_exceeded`.
+/// Counts one refused write on `interface` (`api`, `s3`, `dav`, `mcp`, `share`).
 pub fn record_refusal(interface: &'static str, scope: QuotaScope) {
     counter!(REFUSALS, "interface" => interface, "scope" => scope.as_str()).increment(1);
+}
+
+/// Counts `err` on `interface` when it is a quota refusal with its figures; any other error,
+/// or one whose figures were dropped (already counted), counts nothing.
+pub fn count_refusal(interface: &'static str, err: &AppError) {
+    if let Some(refusal) = err.quota_refusal() {
+        record_refusal(interface, refusal.scope);
+    }
 }
 
 #[cfg(test)]
@@ -154,6 +164,29 @@ mod tests {
             let worker = *name != REFUSALS;
             assert_eq!(exposed, worker && !conditional, "{name}");
         }
+    }
+
+    #[test]
+    fn only_a_refusal_with_its_figures_is_counted() {
+        let refusal = rustdrive_domain::Refusal {
+            scope: QuotaScope::User,
+            limit_bytes: 10,
+            used_bytes: 9,
+            required_bytes: 5,
+        };
+        let recorder = metrics_exporter_prometheus::PrometheusBuilder::new().build_recorder();
+        metrics::with_local_recorder(&recorder, || {
+            count_refusal("s3", &AppError::quota_exceeded(refusal));
+            count_refusal("s3", &AppError::quota_exceeded_anonymous());
+            count_refusal("s3", &AppError::not_found());
+        });
+        let rendered = recorder.handle().render();
+        let line = |l: &&str| l.starts_with(REFUSALS);
+        let lines: Vec<&str> = rendered.lines().filter(line).collect();
+        assert_eq!(lines.len(), 1, "{rendered}");
+        assert!(lines[0].contains("interface=\"s3\""), "{rendered}");
+        assert!(lines[0].contains("scope=\"user\""), "{rendered}");
+        assert!(lines[0].ends_with(" 1"), "{rendered}");
     }
 
     #[test]
