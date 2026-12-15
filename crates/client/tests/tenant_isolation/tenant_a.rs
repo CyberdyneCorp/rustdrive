@@ -187,6 +187,7 @@ impl TenantA {
             self.requests(alice).await,
             format!("{:?}", admin.list_metadata_schemas(&page).await.unwrap()),
             self.label_snapshot(alice).await,
+            caps(admin).await,
         ]);
         state
     }
@@ -445,4 +446,17 @@ async fn audit_hashes(admin: &Client) -> Vec<String> {
     let audit = admin.list_audit(&AuditQuery::default()).await.unwrap();
     assert!(!audit.entries.is_empty(), "A's audit log has entries");
     audit.entries.into_iter().map(|e| e.entry_hash).collect()
+}
+
+/// A's users with a storage cap: the sweep must store none. Usage itself may change, since
+/// mallory, a member of A, uploads to her own drive.
+async fn caps(admin: &Client) -> String {
+    let users = admin.list_user_usage(&Default::default()).await.unwrap();
+    let capped: Vec<_> = users
+        .users
+        .into_iter()
+        .filter(|u| u.cap_bytes.is_some())
+        .map(|u| (u.subject, u.cap_bytes))
+        .collect();
+    format!("caps: {capped:?}")
 }

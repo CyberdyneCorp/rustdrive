@@ -30,6 +30,7 @@ mod phase_five;
 mod phase_six;
 mod protocols;
 mod requests;
+mod usage;
 
 /// What an outsider's call must answer.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -44,6 +45,9 @@ enum Expect {
     /// The input is bound to tenant A (a cursor across tenants, a tenant confirmation): 400
     /// `invalid_request`, never a success.
     Invalid,
+    /// The input names one of A's users: 404, or 422 `invalid_subject` (not a user of the
+    /// outsider's tenant), never a success.
+    UnknownSubject,
 }
 
 /// One call and its answer, rendered as text (success) or kept as the error.
@@ -105,6 +109,8 @@ impl Case {
             Expect::NoLeak => error.is_none(),
             Expect::Refused => error.is_none_or(is_invalid),
             Expect::Invalid => error.is_some_and(is_invalid),
+            Expect::UnknownSubject => error
+                .is_some_and(|e| is_not_found(e) || e.code() == Some(ErrorCode::InvalidSubject)),
         };
         (!fine).then(|| format!("expected {:?}, got {:?}", self.expect, self.outcome))
     }
@@ -343,6 +349,7 @@ impl Attacker {
         cases.extend(self.phase_five(a).await);
         cases.extend(self.phase_six(a).await);
         cases.extend(self.operator(a).await);
+        cases.extend(self.usage().await);
         cases
     }
 
