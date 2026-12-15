@@ -11,7 +11,7 @@ use super::operator_plans::recorded_grant;
 use super::sync::{ChangeReason, Stored, changed};
 use super::{Meter, QuotaSettings, plan_sync_job, reevaluate, resolve};
 use crate::error::AppError;
-use crate::ports::{SnapshotQuery, TenantQuota, TenantUsage, UsageSnapshot};
+use crate::ports::{TenantQuota, TenantUsage};
 use crate::uow::{Tx, UnitOfWork};
 
 /// A tenant's plan cache and counters, for `quota status`.
@@ -150,25 +150,4 @@ pub async fn tenant(uow: &dyn UnitOfWork, org: &OrgId) -> Result<TenantId, AppEr
     let tenant = tenant_of(tx.as_mut(), org).await?;
     tx.rollback().await?;
     Ok(tenant)
-}
-
-/// Daily snapshots of `org` (or, with `None`, of every tenant the shard holds) between `from`
-/// and `to`, with each tenant's organization.
-pub async fn snapshots(
-    uow: &dyn UnitOfWork,
-    org: Option<&OrgId>,
-    (from, to): (time::Date, time::Date),
-) -> Result<Vec<(OrgId, UsageSnapshot)>, AppError> {
-    if from > to {
-        return Err(AppError::invalid("--from is after --to"));
-    }
-    let mut tx = uow.begin().await?;
-    let tenant = match org {
-        Some(org) => Some(tenant_of(tx.as_mut(), org).await?),
-        None => None,
-    };
-    let query = SnapshotQuery { tenant, from, to };
-    let rows = tx.usage_snapshots().list(&query).await?;
-    tx.rollback().await?;
-    Ok(rows)
 }

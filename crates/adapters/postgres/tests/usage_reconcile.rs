@@ -21,7 +21,7 @@ use rustdrive_application::ports::blob_store::ByteStream;
 use rustdrive_application::ports::id_gen::UuidV7Ids;
 use rustdrive_application::ports::kms::KmsKeyId;
 use rustdrive_application::ports::{
-    InitialPlan, SnapshotQuery, SyncedPlan, UsageDelta, UsageReconcileReader, UsageSnapshot,
+    DailyUsage, InitialPlan, SyncedPlan, UsageDelta, UsageReconcileReader,
 };
 use rustdrive_application::quota::{ReconcileSettings, UsageReconcile};
 use rustdrive_application::usecases::drives;
@@ -236,13 +236,12 @@ async fn corrections_and_the_reconcile_listing() {
 }
 
 #[tokio::test]
-async fn snapshots_insert_once_per_day_list_by_organization_and_prune() {
+async fn snapshots_insert_once_per_day_read_back_and_prune() {
     let Some(db) = shard_db().await else { return };
     let (a, b) = (insert_tenant(&db, 1).await, insert_tenant(&db, 2).await);
     let uow = PgUnitOfWork::new(&db);
     let mut tx = uow.begin().await.unwrap();
-    let snapshot = |day| UsageSnapshot {
-        tenant: a,
+    let snapshot = |day| DailyUsage {
         day,
         logical: 30,
         peak: 50,
@@ -253,46 +252,36 @@ async fn snapshots_insert_once_per_day_list_by_organization_and_prune() {
         limit: Some(1_000),
         taken_at: AT,
     };
+    let (old, new) = (date!(2025 - 11 - 01), date!(2026 - 12 - 13));
     let snaps = tx.usage_snapshots();
     assert_eq!(snaps.latest_day(a).await.unwrap(), None);
+    assert!(snaps.insert(a, &snapshot(new)).await.unwrap());
     assert!(
-        snaps
-            .insert(&snapshot(date!(2026 - 12 - 13)))
-            .await
-            .unwrap()
-    );
-    assert!(
-        !snaps
-            .insert(&snapshot(date!(2026 - 12 - 13)))
-            .await
-            .unwrap(),
+        !snaps.insert(a, &snapshot(new)).await.unwrap(),
         "one per day"
     );
-    assert!(
-        snaps
-            .insert(&snapshot(date!(2025 - 11 - 01)))
-            .await
-            .unwrap()
+    assert!(snaps.insert(a, &snapshot(old)).await.unwrap());
+    assert_eq!(snaps.latest_day(a).await.unwrap(), Some(new));
+    let (from, to) = (date!(2025 - 01 - 01), date!(2026 - 12 - 31));
+    let read = tx.usage_reports().snapshots(a, from, to).await.unwrap();
+    assert_eq!(
+        read,
+        [snapshot(old), snapshot(new)],
+        "oldest first, as written"
     );
     assert_eq!(
-        snaps.latest_day(a).await.unwrap(),
-        Some(date!(2026 - 12 - 13))
+        tx.usage_snapshots()
+            .prune(a, date!(2025 - 11 - 15))
+            .await
+            .unwrap(),
+        1
     );
-    let all = SnapshotQuery {
-        tenant: None,
-        from: date!(2025 - 01 - 01),
-        to: date!(2026 - 12 - 31),
-    };
-    let listed = snaps.list(&all).await.unwrap();
-    assert_eq!(listed.len(), 2);
-    assert_eq!(listed[0].0, OrgId::new("org-1"));
-    assert_eq!(listed[1].1, snapshot(date!(2026 - 12 - 13)));
-    assert_eq!(snaps.prune(a, date!(2025 - 11 - 15)).await.unwrap(), 1);
-    let only_b = SnapshotQuery {
-        tenant: Some(b),
-        ..all
-    };
-    assert_eq!(snaps.list(&only_b).await.unwrap(), Vec::new());
+    let read = tx.usage_reports().snapshots(a, from, to).await.unwrap();
+    assert_eq!(read, [snapshot(new)]);
+    assert_eq!(
+        tx.usage_reports().snapshots(b, from, to).await.unwrap(),
+        Vec::new()
+    );
     tx.commit().await.unwrap();
 }
 

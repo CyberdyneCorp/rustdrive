@@ -2,7 +2,9 @@
 //! task 3.6): reconcile one tenant's counters now (or only print the drift with `--dry-run`),
 //! and export daily usage snapshots, with physical bytes, as a table or CSV.
 //!
-//! The commands act through the database of the first configured shard, like `admin credits`.
+//! `reconcile` acts through the database of the first configured shard, like `admin credits`;
+//! `snapshots` reads every configured shard, like `admin report`, and fails when one does not
+//! answer rather than export a partial range.
 
 use std::fmt::Write as _;
 use std::sync::Arc;
@@ -10,15 +12,16 @@ use std::sync::Arc;
 use anyhow::{Context as _, bail};
 use clap::{Args, Subcommand};
 use rustdrive_application::ErrorCode;
-use rustdrive_application::ports::UsageSnapshot;
 use rustdrive_application::ports::clock::SystemClock;
 use rustdrive_application::quota::operator as quota;
 use rustdrive_application::quota::{Drift, UsageReconcile};
+use rustdrive_application::tenancy::reports::UsageSnapshotRow;
 use rustdrive_domain::{OrgId, PlanName};
 use rustdrive_postgres::PgUsageReconcileReader;
 use time::Date;
 use time::macros::format_description;
 
+use super::catalog::open_shards;
 use super::quota::{at, bytes};
 use crate::config::Config;
 use crate::wiring;
@@ -47,7 +50,7 @@ pub struct SnapshotsArgs {
     /// Organization ID of the tenant.
     #[arg(long)]
     pub tenant: Option<String>,
-    /// Every tenant of the shard.
+    /// Every tenant of every shard.
     #[arg(long)]
     pub all: bool,
     /// First day (YYYY-MM-DD, UTC).
@@ -138,17 +141,27 @@ fn render_drift(org: &str, drift: &Drift, dry_run: bool) -> String {
 }
 
 async fn snapshots(config: &Config, args: &SnapshotsArgs) -> anyhow::Result<()> {
-    let uow = wiring::postgres::unit_of_work(&wiring::postgres::database(config)?);
+    if args.from > args.to {
+        bail!("--from is after --to");
+    }
     let org = args.tenant.as_deref().map(OrgId::new);
-    let rows = match quota::snapshots(&*uow, org.as_ref(), (args.from, args.to)).await {
-        Err(err) if err.is(ErrorCode::NotFound) => {
-            bail!(
-                "no tenant for organization `{}`",
-                args.tenant.as_deref().unwrap_or_default()
-            )
+    let mut rows = Vec::new();
+    let mut held = false;
+    for shard in open_shards(config)? {
+        let failed = || format!("shard {} did not answer", shard.id);
+        if let Some(org) = &org {
+            let holdings = shard.admin.holdings().await.with_context(failed)?;
+            held |= holdings.iter().any(|h| h.org.as_ref() == Some(org));
         }
-        other => other?,
-    };
+        let found = shard
+            .admin
+            .usage_snapshots(org.as_ref(), args.from, args.to);
+        rows.extend(found.await.with_context(failed)?);
+    }
+    if let (Some(org), false) = (&org, held) {
+        bail!("no tenant for organization `{}`", org.as_str());
+    }
+    rows.sort_by(|a, b| (a.org.as_str(), a.day).cmp(&(b.org.as_str(), b.day)));
     let text = if args.csv {
         render_csv(&rows)
     } else {
@@ -171,19 +184,19 @@ fn field(value: &str) -> String {
     }
 }
 
-fn render_csv(rows: &[(OrgId, UsageSnapshot)]) -> String {
+fn render_csv(rows: &[UsageSnapshotRow]) -> String {
     let mut out = format!("{CSV_HEADER}\n");
-    for (org, s) in rows {
+    for s in rows {
         let fields = [
-            field(org.as_str()),
+            field(s.org.as_str()),
             s.day.to_string(),
-            s.logical.to_string(),
-            s.peak.to_string(),
-            s.reserved.to_string(),
-            s.physical.to_string(),
+            s.logical_bytes.to_string(),
+            s.peak_bytes.to_string(),
+            s.reserved_bytes.to_string(),
+            s.physical_bytes.to_string(),
             s.versions.to_string(),
             s.plan.as_ref().map_or("", PlanName::as_str).to_owned(),
-            s.limit.map(|l| l.to_string()).unwrap_or_default(),
+            s.limit_bytes.map(|l| l.to_string()).unwrap_or_default(),
             at(Some(s.taken_at)),
         ];
         out.push_str(&fields.join(","));
@@ -192,24 +205,24 @@ fn render_csv(rows: &[(OrgId, UsageSnapshot)]) -> String {
     out
 }
 
-fn render_table(rows: &[(OrgId, UsageSnapshot)]) -> String {
+fn render_table(rows: &[UsageSnapshotRow]) -> String {
     if rows.is_empty() {
         return "no snapshots\n".to_owned();
     }
-    rows.iter().fold(String::new(), |mut out, (org, s)| {
+    rows.iter().fold(String::new(), |mut out, s| {
         let _ = writeln!(
             out,
             "{} {}  used {}  peak {}  pending {}  physical {}  versions {}  plan {}  \
              limit {}  taken {}",
-            org.as_str(),
+            s.org.as_str(),
             s.day,
-            s.logical,
-            s.peak,
-            s.reserved,
-            s.physical,
+            s.logical_bytes,
+            s.peak_bytes,
+            s.reserved_bytes,
+            s.physical_bytes,
             s.versions,
             s.plan.as_ref().map_or("none", PlanName::as_str),
-            bytes(s.limit),
+            bytes(s.limit_bytes),
             at(Some(s.taken_at)),
         );
         out
@@ -293,17 +306,18 @@ mod tests {
         );
     }
 
-    fn snapshot(day: Date, plan: Option<&str>) -> UsageSnapshot {
-        UsageSnapshot {
+    fn snapshot(org: &str, day: Date, plan: Option<&str>) -> UsageSnapshotRow {
+        UsageSnapshotRow {
             tenant: TenantId::from_uuid(uuid::Uuid::from_u128(1)),
+            org: OrgId::new(org),
             day,
-            logical: 70,
-            peak: 80,
-            reserved: 5,
-            physical: 60,
+            logical_bytes: 70,
+            peak_bytes: 80,
+            reserved_bytes: 5,
+            physical_bytes: 60,
             versions: 3,
             plan: plan.map(|p| PlanName::parse(p).unwrap()),
-            limit: plan.map(|_| 100),
+            limit_bytes: plan.map(|_| 100),
             taken_at: datetime!(2026-12-15 03:00 UTC),
         }
     }
@@ -311,11 +325,8 @@ mod tests {
     #[test]
     fn the_csv_has_a_header_and_one_line_per_snapshot() {
         let rows = [
-            (
-                OrgId::new("org-a"),
-                snapshot(date!(2026 - 12 - 14), Some("pro")),
-            ),
-            (OrgId::new("org,b"), snapshot(date!(2026 - 12 - 14), None)),
+            snapshot("org-a", date!(2026 - 12 - 14), Some("pro")),
+            snapshot("org,b", date!(2026 - 12 - 14), None),
         ];
         assert_eq!(
             render_csv(&rows),
@@ -329,10 +340,7 @@ mod tests {
 
     #[test]
     fn the_table_lists_each_snapshot() {
-        let rows = [(
-            OrgId::new("org-a"),
-            snapshot(date!(2026 - 12 - 14), Some("pro")),
-        )];
+        let rows = [snapshot("org-a", date!(2026 - 12 - 14), Some("pro"))];
         assert_eq!(
             render_table(&rows),
             "org-a 2026-12-14  used 70  peak 80  pending 5  physical 60  versions 3  plan pro  \

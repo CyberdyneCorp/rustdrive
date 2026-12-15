@@ -208,8 +208,7 @@ pub use entitlement_directory::{DirectoryError, Entitlement, EntitlementDirector
 pub use quota_repo::{InitialPlan, QuotaRepo, TenantQuota};
 pub use quota_repo::{SyncHealth, SyncedPlan};
 pub use usage_reconcile::{
-    Figures, Measured, Measurement, SnapshotQuery, UsageReconcileReader, UsageSnapshot,
-    UsageSnapshotRepo,
+    Figures, Measured, Measurement, UsageReconcileReader, UsageSnapshotRepo,
 };
 pub use usage_repo::{Counters, TenantUsage, UsageDelta, UsageOutcome, UsageRepo};
-pub use usage_reports::{DailyUsage, PlanSyncState, UsageReports, UserSort};
+pub use usage_reports::{DailyUsage, UsageReports, UserSort};

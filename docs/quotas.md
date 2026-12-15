@@ -88,6 +88,9 @@ required. An anonymous file-request uploader gets the refusal without any figure
 | MCP | tool error naming the scope and the free bytes |
 | Public file-request upload | 507 without figures |
 
+Each refusal counts once in `rustdrive_quota_refusals_total{interface,scope}` (`api`, `s3`,
+`dav`, `mcp`, and `share` for a file-request upload) on the node that answered it.
+
 ## What keeps working at the limit
 
 Only operations that add bytes are refused: uploads, copies, version restores and
@@ -199,15 +202,19 @@ closing stored bytes, the day's peak, pending bytes, physical bytes (the active 
 deduplication), the version count, the plan and the effective limit. It then starts the new
 day's peak. A day missed because no worker ran over midnight is written at the next visit,
 with `taken_at` showing when; days missed entirely are not filled in. Snapshots older than
-`usage.snapshot_retention_days` (400) are pruned. Nothing is sent to Pyloros. Operators export
-them with `rustdrive admin usage snapshots (--tenant <org> | --all) --from <day> --to <day>
-[--csv]`. The CSV columns are `organization, day, logical_bytes, peak_bytes, reserved_bytes,
+`usage.snapshot_retention_days` (400) are pruned. Nothing is sent to Pyloros. Tenant admins
+read their tenant's days at `GET /v1/admin/usage/snapshots` ([usage API](api/usage.md)),
+operators every tenant's, with physical bytes, at `/v1/operator/usage/snapshots`
+([operator API](ops/operator-api.md)) or with `rustdrive admin usage snapshots (--tenant <org> |
+--all) --from <day> --to <day> [--csv]`. The CSV columns are `organization, day, logical_bytes, peak_bytes, reserved_bytes,
 physical_bytes, versions, plan, limit_bytes, taken_at`.
 
 ## Operator commands
 
-The commands act on the database of the first configured shard, like `admin credits`, and need
-no running server. An unknown organization exits non-zero.
+The commands need no running server. `usage snapshots` reads every configured shard, like
+`admin report`, and fails rather than export a partial range when one does not answer; the
+others act on the database of the first configured shard, like `admin credits`. An unknown
+organization exits non-zero.
 
 | Command | Does |
 | --- | --- |

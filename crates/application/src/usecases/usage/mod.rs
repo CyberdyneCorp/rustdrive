@@ -101,17 +101,15 @@ pub async fn admin_view(s: &Services, ctx: &RequestContext) -> Result<AdminUsage
     let mut tx = s.uow.begin().await?;
     let usage = read_view(tx.as_mut(), ctx).await?;
     let quota = tx.quotas().get(ctx.tenant).await?;
-    let sync = tx.usage_reports().plan_sync_state(ctx.tenant).await?;
     tx.rollback().await?;
-    let sync = sync.unwrap_or_default();
     Ok(AdminUsageView {
         usage,
         plan_status: quota
             .as_ref()
             .map_or(PlanStatus::Fallback, |q| q.plan_status),
-        entitlement_expires_at: sync.entitlement_expires_at,
+        entitlement_expires_at: quota.as_ref().and_then(|q| q.entitlement_expires_at),
         synced_at: quota.as_ref().and_then(|q| q.synced_at),
-        sync_error: sync.sync_error,
+        sync_error: quota.as_ref().and_then(|q| q.sync_error.clone()),
         override_bytes: quota.as_ref().and_then(|q| q.override_bytes),
         override_reason: quota.and_then(|q| q.override_reason),
     })

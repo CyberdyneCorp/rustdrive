@@ -13,10 +13,9 @@ use std::time::Duration;
 use async_trait::async_trait;
 use rustdrive_application::AppError;
 use rustdrive_application::ports::{
-    Figures, Measured, Measurement, SnapshotQuery, UsageReconcileReader, UsageSnapshot,
-    UsageSnapshotRepo,
+    DailyUsage, Figures, Measured, Measurement, UsageReconcileReader, UsageSnapshotRepo,
 };
-use rustdrive_domain::{OrgId, PlanName, SubjectId, TenantId};
+use rustdrive_domain::{PlanName, SubjectId, TenantId};
 use sqlx::types::time::Date;
 use sqlx::{Executor as _, PgPool};
 
@@ -160,39 +159,6 @@ fn measurement(users: Vec<UserFigures>, totals: &TenantFigures) -> Measurement {
     }
 }
 
-/// A `usage_snapshots` row with its tenant's organization.
-struct SnapshotRow {
-    org_id: String,
-    tenant_id: uuid::Uuid,
-    day: Date,
-    logical_bytes: i64,
-    peak_bytes: i64,
-    reserved_bytes: i64,
-    physical_bytes: i64,
-    versions: i64,
-    plan: Option<String>,
-    limit_bytes: Option<i64>,
-    taken_at: rustdrive_domain::Timestamp,
-}
-
-impl From<SnapshotRow> for (OrgId, UsageSnapshot) {
-    fn from(row: SnapshotRow) -> Self {
-        let snapshot = UsageSnapshot {
-            tenant: TenantId::from_uuid(row.tenant_id),
-            day: row.day,
-            logical: bytes(row.logical_bytes),
-            peak: bytes(row.peak_bytes),
-            reserved: bytes(row.reserved_bytes),
-            physical: bytes(row.physical_bytes),
-            versions: bytes(row.versions),
-            plan: row.plan.and_then(|p| PlanName::parse(&p).ok()),
-            limit: row.limit_bytes.map(bytes),
-            taken_at: row.taken_at,
-        };
-        (OrgId::new(row.org_id), snapshot)
-    }
-}
-
 #[async_trait]
 impl UsageSnapshotRepo for PgTx {
     async fn latest_day(&mut self, tenant: TenantId) -> Result<Option<Date>, AppError> {
@@ -205,14 +171,14 @@ impl UsageSnapshotRepo for PgTx {
         .map_err(db_err)
     }
 
-    async fn insert(&mut self, s: &UsageSnapshot) -> Result<bool, AppError> {
+    async fn insert(&mut self, tenant: TenantId, s: &DailyUsage) -> Result<bool, AppError> {
         let done = sqlx::query!(
             "INSERT INTO usage_snapshots (tenant_id, day, logical_bytes, peak_bytes,
                                           reserved_bytes, physical_bytes, versions, plan,
                                           limit_bytes, taken_at)
              VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9, $10)
              ON CONFLICT (tenant_id, day) DO NOTHING",
-            s.tenant.as_uuid(),
+            tenant.as_uuid(),
             s.day,
             to_db(s.logical)?,
             to_db(s.peak)?,
@@ -239,30 +205,5 @@ impl UsageSnapshotRepo for PgTx {
         .await
         .map_err(db_err)?;
         Ok(done.rows_affected())
-    }
-
-    async fn list(
-        &mut self,
-        query: &SnapshotQuery,
-    ) -> Result<Vec<(OrgId, UsageSnapshot)>, AppError> {
-        let rows = sqlx::query_as!(
-            SnapshotRow,
-            r#"SELECT t.org_id, s.tenant_id, s.day, s.logical_bytes, s.peak_bytes,
-                      s.reserved_bytes, s.physical_bytes, s.versions, s.plan, s.limit_bytes,
-                      s.taken_at
-               FROM usage_snapshots s JOIN tenants t ON t.id = s.tenant_id
-               WHERE ($1::uuid IS NULL OR s.tenant_id = $1)
-                 AND s.tenant_id IN (SELECT tenant_id FROM tenant_residency
-                                     WHERE state = 'active')
-                 AND s.day BETWEEN $2 AND $3
-               ORDER BY t.org_id, s.day"#,
-            query.tenant.map(|t| t.as_uuid()),
-            query.from,
-            query.to,
-        )
-        .fetch_all(self.conn())
-        .await
-        .map_err(db_err)?;
-        Ok(rows.into_iter().map(Into::into).collect())
     }
 }

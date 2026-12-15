@@ -27,7 +27,7 @@ use super::{Meter, metrics, reevaluate};
 use crate::error::AppError;
 use crate::jobs::SingletonTask;
 use crate::ports::singleton_lock::SingletonGuard;
-use crate::ports::{Clock, Measurement, UsageDelta, UsageReconcileReader, UsageSnapshot};
+use crate::ports::{Clock, DailyUsage, Measurement, UsageDelta, UsageReconcileReader};
 use crate::uow::{Tx, UnitOfWork};
 
 /// `usage.*` as the reconcile reads them (Q20).
@@ -217,8 +217,7 @@ impl UsageReconcile {
         if utc_day(row.created_at) > yesterday {
             return Ok(());
         }
-        let snapshot = UsageSnapshot {
-            tenant,
+        let snapshot = DailyUsage {
             day: yesterday,
             logical: usage.counters.logical,
             peak: usage.peak.max(usage.counters.logical),
@@ -229,7 +228,7 @@ impl UsageReconcile {
             limit: usage.counters.limit,
             taken_at: now,
         };
-        tx.usage_snapshots().insert(&snapshot).await?;
+        tx.usage_snapshots().insert(tenant, &snapshot).await?;
         tx.usage().reset_peak(tenant).await
     }
 

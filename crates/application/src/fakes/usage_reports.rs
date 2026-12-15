@@ -1,5 +1,5 @@
-//! `UsageReports` over the fake state: users from the usage table, plan sync state and
-//! snapshots from their own table, which tests seed.
+//! `UsageReports` over the fake state: users from the usage table and snapshots from their
+//! own table, which the reconcile's [`crate::ports::UsageSnapshotRepo`] writes and tests seed.
 
 use std::collections::BTreeMap;
 
@@ -11,12 +11,11 @@ use super::FakeTx;
 use crate::error::AppError;
 use crate::ports::page::{Page, PageCursor, PageRequest};
 use crate::ports::usage_reports::UserUsage;
-use crate::ports::{DailyUsage, PlanSyncState, UsageReports, UserSort};
+use crate::ports::{DailyUsage, UsageReports, UserSort};
 
-/// What the plan sync and the reconcile would have written, as a test seeds it.
+/// The daily snapshots (`usage_snapshots`), by tenant and day.
 #[derive(Debug, Clone, Default)]
 pub struct UsageReportTable {
-    pub sync: BTreeMap<TenantId, PlanSyncState>,
     pub snapshots: BTreeMap<(TenantId, Date), DailyUsage>,
 }
 
@@ -62,24 +61,6 @@ impl UsageReports for FakeTx {
         let items = all.get(start..end).unwrap_or_default().to_vec();
         let next = (end < all.len()).then(|| PageCursor(end.to_string()));
         Ok(Page { items, next })
-    }
-
-    async fn plan_sync_state(
-        &mut self,
-        tenant: TenantId,
-    ) -> Result<Option<PlanSyncState>, AppError> {
-        let state = self.state();
-        if !state.usage.tenants.contains_key(&tenant) {
-            return Ok(None);
-        }
-        Ok(Some(
-            state
-                .usage_reports
-                .sync
-                .get(&tenant)
-                .cloned()
-                .unwrap_or_default(),
-        ))
     }
 
     async fn snapshots(

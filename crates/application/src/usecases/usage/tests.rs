@@ -106,13 +106,7 @@ async fn the_admin_view_adds_the_plans_state() {
         row.plan_status = Some(PlanStatus::Operator);
         row.override_bytes = Some(200);
         row.override_reason = Some("pilot".into());
-        state.usage_reports.sync.insert(
-            world.tenant(),
-            crate::ports::PlanSyncState {
-                entitlement_expires_at: None,
-                sync_error: Some("pyloros: 503".into()),
-            },
-        );
+        row.sync_error = Some("pyloros: 503".into());
     }
     let admin = admin_view(&world.services, &world.admin_ctx("root"))
         .await

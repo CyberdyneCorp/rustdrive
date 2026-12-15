@@ -4,17 +4,18 @@
 //! `versions` and the open upload sessions in one `REPEATABLE READ, READ ONLY` transaction of
 //! its own: every counter change commits with the rows it counts, so `computed - counted` is
 //! exactly the drift at that instant, whatever commits meanwhile. It takes no lock a writer
-//! waits for. [`UsageSnapshotRepo`] (in `Tx`) keeps one row per tenant and UTC day.
+//! waits for. [`UsageSnapshotRepo`] (in `Tx`) writes one row per tenant and UTC day;
+//! [`crate::ports::UsageReports::snapshots`] reads them.
 
 use std::fmt;
 use std::time::Duration;
 
 use async_trait::async_trait;
-use rustdrive_domain::{OrgId, PlanName, SubjectId, TenantId, Timestamp};
+use rustdrive_domain::{SubjectId, TenantId};
 use time::Date;
 
 use crate::error::AppError;
-use crate::ports::UsageDelta;
+use crate::ports::{DailyUsage, UsageDelta};
 
 /// Stored (logical) and reserved bytes.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
@@ -71,50 +72,17 @@ pub trait UsageReconcileReader: Send + Sync + fmt::Debug {
     async fn measure(&self, tenant: TenantId, timeout: Duration) -> Result<Measurement, AppError>;
 }
 
-/// One tenant's usage on one UTC day (`usage_snapshots`).
-#[derive(Debug, Clone, PartialEq, Eq)]
-pub struct UsageSnapshot {
-    pub tenant: TenantId,
-    pub day: Date,
-    /// The day's closing stored bytes.
-    pub logical: u64,
-    pub peak: u64,
-    pub reserved: u64,
-    pub physical: u64,
-    pub versions: u64,
-    pub plan: Option<PlanName>,
-    /// The effective limit; `None`: unlimited.
-    pub limit: Option<u64>,
-    /// When it was taken: after the day ended, late when no worker ran at midnight.
-    pub taken_at: Timestamp,
-}
-
-/// Which snapshots to list.
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
-pub struct SnapshotQuery {
-    /// One tenant; `None`: every tenant resident `active` on the shard.
-    pub tenant: Option<TenantId>,
-    pub from: Date,
-    pub to: Date,
-}
-
 #[async_trait]
 pub trait UsageSnapshotRepo: Send {
     /// The tenant's latest snapshot day; `None` without any.
     async fn latest_day(&mut self, tenant: TenantId) -> Result<Option<Date>, AppError>;
 
-    /// Stores `snapshot` unless its day is already recorded; returns whether it did.
-    async fn insert(&mut self, snapshot: &UsageSnapshot) -> Result<bool, AppError>;
+    /// Stores `tenant`'s `snapshot` unless its day is already recorded; returns whether it
+    /// did. [`crate::ports::UsageReports::snapshots`] reads them.
+    async fn insert(&mut self, tenant: TenantId, snapshot: &DailyUsage) -> Result<bool, AppError>;
 
     /// Deletes the tenant's snapshots of days before `before`; returns how many.
     async fn prune(&mut self, tenant: TenantId, before: Date) -> Result<u64, AppError>;
-
-    /// The snapshots of `query`, each with its tenant's organization, by organization then
-    /// day.
-    async fn list(
-        &mut self,
-        query: &SnapshotQuery,
-    ) -> Result<Vec<(OrgId, UsageSnapshot)>, AppError>;
 }
 
 #[cfg(test)]

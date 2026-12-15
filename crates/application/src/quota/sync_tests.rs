@@ -817,9 +817,9 @@ async fn the_reconcile_skips_a_tenant_not_active_here() {
     assert_eq!(tenant_bytes(&env.world, env.tenant()).await.0, 15);
 }
 
-async fn snapshots(env: &Env) -> Vec<crate::ports::UsageSnapshot> {
+async fn snapshots(env: &Env) -> Vec<crate::ports::DailyUsage> {
     let state = env.world.uow.state().await;
-    state.usage.snapshots.values().cloned().collect()
+    state.usage_reports.snapshots.values().cloned().collect()
 }
 
 /// Task 3.5: across midnight the first reconcile writes the day that ended, with its peak and
@@ -910,7 +910,7 @@ async fn a_late_snapshot_carries_its_time_and_old_ones_are_pruned() {
     kept.day = date!(2025 - 11 - 15);
     for s in [&old, &kept] {
         let mut tx = env.world.uow.begin().await.unwrap();
-        tx.usage_snapshots().insert(s).await.unwrap();
+        tx.usage_snapshots().insert(env.tenant(), s).await.unwrap();
         tx.commit().await.unwrap();
     }
     env.world.clock.set(datetime!(2026-12-19 02:00 UTC));

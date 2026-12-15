@@ -1,6 +1,6 @@
 //! `UsageRepo`, `QuotaRepo` and `UsageSnapshotRepo` over the fake state: the counters, caps,
 //! plan cache and snapshots of `tenant_usage`, `user_usage`, `tenant_quotas` and
-//! `usage_snapshots`, with the Postgres adapter's rules (conditional increases, decreases
+//! `usage_snapshots` (kept in the [`super::UsageReportTable`] that `UsageReports` reads), with the Postgres adapter's rules (conditional increases, decreases
 //! floored at zero, a missing tenant row created unreconciled). Listings ignore residency, as a
 //! listing taken just before a fence does; the gate refuses. The fake unit of work is also the
 //! reconcile's [`UsageReconcileReader`], summing the fake versions and sessions.
@@ -10,17 +10,17 @@ use std::time::Duration;
 
 use async_trait::async_trait;
 use rustdrive_domain::{
-    BlobState, Level, OrgId, PlanName, PlanStatus, QuotaScope, Refusal, SubjectId, TenantId,
-    Timestamp, UploadState, quota,
+    BlobState, Level, PlanName, PlanStatus, QuotaScope, Refusal, SubjectId, TenantId, Timestamp,
+    UploadState, quota,
 };
 use time::Date;
 
 use super::{FakeState, FakeTx, FakeUnitOfWork};
 use crate::error::AppError;
 use crate::ports::{
-    Counters, Figures, InitialPlan, Measured, Measurement, QuotaRepo, SnapshotQuery, SyncHealth,
+    Counters, DailyUsage, Figures, InitialPlan, Measured, Measurement, QuotaRepo, SyncHealth,
     SyncedPlan, TenantQuota, TenantUsage, UsageDelta, UsageOutcome, UsageReconcileReader,
-    UsageRepo, UsageSnapshot, UsageSnapshotRepo,
+    UsageRepo, UsageSnapshotRepo,
 };
 
 /// A `tenant_usage` row joined with its `tenant_quotas` row.
@@ -66,7 +66,6 @@ pub struct UserRow {
 pub struct UsageTable {
     pub tenants: BTreeMap<TenantId, QuotaRow>,
     pub users: BTreeMap<(TenantId, SubjectId), UserRow>,
-    pub snapshots: BTreeMap<(TenantId, Date), UsageSnapshot>,
 }
 
 impl UsageTable {
@@ -457,7 +456,7 @@ impl QuotaRepo for FakeTx {
 #[async_trait]
 impl UsageSnapshotRepo for FakeTx {
     async fn latest_day(&mut self, tenant: TenantId) -> Result<Option<Date>, AppError> {
-        let snapshots = &self.state().usage.snapshots;
+        let snapshots = &self.state().usage_reports.snapshots;
         Ok(snapshots
             .keys()
             .filter(|(t, _)| *t == tenant)
@@ -465,9 +464,9 @@ impl UsageSnapshotRepo for FakeTx {
             .max())
     }
 
-    async fn insert(&mut self, snapshot: &UsageSnapshot) -> Result<bool, AppError> {
-        let key = (snapshot.tenant, snapshot.day);
-        let snapshots = &mut self.state().usage.snapshots;
+    async fn insert(&mut self, tenant: TenantId, snapshot: &DailyUsage) -> Result<bool, AppError> {
+        let key = (tenant, snapshot.day);
+        let snapshots = &mut self.state().usage_reports.snapshots;
         if snapshots.contains_key(&key) {
             return Ok(false);
         }
@@ -476,30 +475,10 @@ impl UsageSnapshotRepo for FakeTx {
     }
 
     async fn prune(&mut self, tenant: TenantId, before: Date) -> Result<u64, AppError> {
-        let snapshots = &mut self.state().usage.snapshots;
+        let snapshots = &mut self.state().usage_reports.snapshots;
         let count = snapshots.len();
         snapshots.retain(|(t, day), _| *t != tenant || *day >= before);
         Ok((count - snapshots.len()) as u64)
-    }
-
-    async fn list(
-        &mut self,
-        query: &SnapshotQuery,
-    ) -> Result<Vec<(OrgId, UsageSnapshot)>, AppError> {
-        let state = self.state();
-        let mut rows: Vec<(OrgId, UsageSnapshot)> = state
-            .usage
-            .snapshots
-            .values()
-            .filter(|s| query.tenant.is_none_or(|t| t == s.tenant))
-            .filter(|s| s.day >= query.from && s.day <= query.to)
-            .filter_map(|s| {
-                let org = state.tenants.tenants.get(&s.tenant)?.org.clone();
-                Some((org, s.clone()))
-            })
-            .collect();
-        rows.sort_by(|a, b| (a.0.as_str(), a.1.day).cmp(&(b.0.as_str(), b.1.day)));
-        Ok(rows)
     }
 }
 
