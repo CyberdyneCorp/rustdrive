@@ -41,6 +41,8 @@ pub mod routing;
 pub mod moves;
 // tui-console: the read-only operator API (K13).
 pub mod operator;
+// Quotas: the plan sync and the reconcile.
+pub mod quotas;
 
 use std::sync::Arc;
 

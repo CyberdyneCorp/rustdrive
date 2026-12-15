@@ -248,9 +248,10 @@ impl UsageReconcile {
             let mut tx = self.uow.begin().await?;
             let tenants = tx.quotas().sync_health().await?.tenants;
             let due_before = now - self.settings.interval;
-            tx.usage()
-                .reconcile_due(due_before, self.batch(tenants))
-                .await?
+            let batch = self.batch(tenants);
+            let due = tx.usage().reconcile_due(due_before, batch).await?;
+            tx.rollback().await?;
+            due
         };
         for tenant in due {
             if !guard.still_held().await {

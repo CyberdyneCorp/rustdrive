@@ -59,6 +59,9 @@ use rustdrive_application::ports::job_queue::{Claim, KindLimit};
 use rustdrive_application::ports::kms::{KeyMaterial, KmsKeyId};
 use rustdrive_application::ports::{BlobStore, Clock, IpfsPort};
 use rustdrive_application::publishing::Publishing;
+use rustdrive_application::quota::{
+    OperatorPlans, PlanSync, ReconcileSettings, SyncSettings, UsageReconcile,
+};
 use rustdrive_application::usecases::anchoring::{AnchorPorts, AnchorScan, AnchorSettings};
 use rustdrive_application::usecases::arweave::reconcile::ArchiveReconcile;
 use rustdrive_application::usecases::arweave::upload::ArchiveJobPorts;
@@ -85,7 +88,7 @@ use rustdrive_domain::{EventKind, EventSeq, IpnsName, NodeId, OrgId, Role, Scope
 use rustdrive_domain::{SubjectId, TenantId};
 use rustdrive_postgres::{
     Database, DbSettings, PgAuditLog, PgAuditVerifyProgress, PgAuthz, PgBlobHolds, PgRateLimiter,
-    PgSearchIndex, PgUnitOfWork,
+    PgSearchIndex, PgUnitOfWork, PgUsageReconcileReader,
 };
 use sqlx::types::time::OffsetDateTime;
 use sqlx::{Connection, PgPool};
@@ -202,6 +205,8 @@ async fn shard_bound_work_leaves_a_tenant_the_shard_does_not_hold_alone() {
         "ipfs_pins",
         "arweave_archives",
         "audit_anchors",
+        "tenant_quotas",
+        "tenant_usage",
     ] {
         assert!(changed.contains(table), "active: {table} did not change");
     }
@@ -213,7 +218,7 @@ async fn shard_bound_work_leaves_a_tenant_the_shard_does_not_hold_alone() {
 
 /// The singletons that list in one transaction and write each item in another, with what the
 /// item's write changes once X is `active` again.
-const LIST_THEN_WRITE: [(&str, &str); 8] = [
+const LIST_THEN_WRITE: [(&str, &str); 10] = [
     ("trash.purge", "nodes"),
     ("virus_scan.sweep", "nodes"),
     ("upload.expiry", "uploads"),
@@ -222,6 +227,8 @@ const LIST_THEN_WRITE: [(&str, &str); 8] = [
     ("rebac.backfill", "rebac_backfill_progress"),
     ("audit.anchor_scan", "audit_anchors"),
     ("audit.verify", "audit_verify_progress"),
+    ("quotas.plan_sync", "tenant_quotas"),
+    ("usage.reconcile", "tenant_usage"),
 ];
 
 #[tokio::test]
@@ -951,7 +958,28 @@ fn singletons(w: &World) -> Vec<Arc<dyn SingletonTask>> {
         Arc::new(verify),
     ];
     tasks.extend(publishing_singletons(w));
+    tasks.extend(quota_singletons(w));
     tasks
+}
+
+/// The quotas singletons, with the operator plan source.
+fn quota_singletons(w: &World) -> [Arc<dyn SingletonTask>; 2] {
+    let quotas = w.services.settings.quotas.clone();
+    let sync = PlanSync::new(
+        w.uow(),
+        Arc::new(OperatorPlans::new(w.uow())),
+        w.clock.clone(),
+        quotas.clone(),
+        SyncSettings::default(),
+    );
+    let reconcile = UsageReconcile::new(
+        w.uow(),
+        Arc::new(PgUsageReconcileReader::new(&w.db)),
+        w.clock.clone(),
+        quotas.levels,
+        ReconcileSettings::default(),
+    );
+    [Arc::new(sync), Arc::new(reconcile)]
 }
 
 /// The phase-6 singletons, with IPFS and Arweave on (in-memory fakes).
