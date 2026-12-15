@@ -19,6 +19,7 @@ use rustdrive_domain::{
     EventKind, JobId, Level, NewEvent, Permission, PlanName, PlanStatus, Rate, Scope, SubjectId,
     Timestamp,
 };
+use time::macros::format_description;
 use time::{Date, Duration, UtcOffset};
 
 use crate::context::RequestContext;
@@ -231,6 +232,18 @@ pub fn snapshot_range(
         )));
     }
     Ok((from, to))
+}
+
+/// A `YYYY-MM-DD` day; 400 `invalid_request` otherwise.
+pub fn parse_day(day: &str) -> Result<Date, AppError> {
+    Date::parse(day, format_description!("[year]-[month]-[day]"))
+        .map_err(|_| AppError::invalid(format!("`{day}` is not a YYYY-MM-DD day")))
+}
+
+/// `day` as `YYYY-MM-DD`.
+pub fn format_day(day: Date) -> Result<String, AppError> {
+    day.format(format_description!("[year]-[month]-[day]"))
+        .map_err(|e| AppError::internal(format!("a day does not format: {e}")))
 }
 
 /// 403 without `drive.admin.quotas` or the admin scope, recording the denial as `operation`.

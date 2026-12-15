@@ -12,6 +12,7 @@ use utoipa::openapi::security::{HttpAuthScheme, HttpBuilder, SecurityScheme};
 
 use rustdrive_api_types::annotations::Anchor;
 use rustdrive_api_types::files::{OrderBy, UploadType};
+use rustdrive_api_types::usage::UserUsageSort;
 use rustdrive_domain::search::fields::KEYWORDS;
 use rustdrive_domain::search::{FIELDS, FieldSpec, MAX_IN_VALUES, MAX_QUERY_CHARS, MAX_TERMS};
 
@@ -28,7 +29,7 @@ use crate::routes;
     ),
     // Enums used only in query parameters are not collected from the routes.
     // `Anchor` is named by requests that take the anchor as raw JSON (validated to 422).
-    components(schemas(OrderBy, UploadType, Anchor)),
+    components(schemas(OrderBy, UploadType, Anchor, UserUsageSort)),
     modifiers(&BearerAuth, &FilterFields),
     tags(
         (name = "files", description = "Files, folders and shortcuts"),
@@ -47,6 +48,7 @@ use crate::routes;
         (name = "comments", description = "Threaded comments with mentions"),
         (name = "access-keys", description = "S3 access keys and WebDAV app passwords"),
         (name = "account", description = "The caller"),
+        (name = "usage", description = "Storage usage, limits and per-user caps"),
         (name = "webhooks", description = "Signed webhook subscriptions and their delivery log"),
         (name = "hooks", description = "WebAssembly upload hook components and bindings"),
         (name = "storage", description = "IPFS pins, Arweave archives and per-file storage state"),
