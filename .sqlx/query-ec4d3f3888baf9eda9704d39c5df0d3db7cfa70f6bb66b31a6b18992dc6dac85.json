@@ -1,0 +1,95 @@
+{
+  "db_name": "PostgreSQL",
+  "query": "SELECT u.logical_bytes, u.reserved_bytes, u.peak_bytes, u.level, u.reconciled_at,\n                      COALESCE(q.override_bytes, q.plan_limit_bytes) AS limit_bytes,\n                      q.plan AS \"plan?\"\n               FROM tenant_usage u\n               LEFT JOIN tenant_quotas q ON q.tenant_id = u.tenant_id\n               WHERE u.tenant_id = $1",
+  "describe": {
+    "columns": [
+      {
+        "ordinal": 0,
+        "name": "logical_bytes",
+        "type_info": "Int8",
+        "origin": {
+          "Table": {
+            "table": "tenant_usage",
+            "name": "logical_bytes"
+          }
+        }
+      },
+      {
+        "ordinal": 1,
+        "name": "reserved_bytes",
+        "type_info": "Int8",
+        "origin": {
+          "Table": {
+            "table": "tenant_usage",
+            "name": "reserved_bytes"
+          }
+        }
+      },
+      {
+        "ordinal": 2,
+        "name": "peak_bytes",
+        "type_info": "Int8",
+        "origin": {
+          "Table": {
+            "table": "tenant_usage",
+            "name": "peak_bytes"
+          }
+        }
+      },
+      {
+        "ordinal": 3,
+        "name": "level",
+        "type_info": "Int2",
+        "origin": {
+          "Table": {
+            "table": "tenant_usage",
+            "name": "level"
+          }
+        }
+      },
+      {
+        "ordinal": 4,
+        "name": "reconciled_at",
+        "type_info": "Timestamptz",
+        "origin": {
+          "Table": {
+            "table": "tenant_usage",
+            "name": "reconciled_at"
+          }
+        }
+      },
+      {
+        "ordinal": 5,
+        "name": "limit_bytes",
+        "type_info": "Int8",
+        "origin": "Expression"
+      },
+      {
+        "ordinal": 6,
+        "name": "plan?",
+        "type_info": "Text",
+        "origin": {
+          "Table": {
+            "table": "tenant_quotas",
+            "name": "plan"
+          }
+        }
+      }
+    ],
+    "parameters": {
+      "Left": [
+        "Uuid"
+      ]
+    },
+    "nullable": [
+      false,
+      false,
+      false,
+      false,
+      true,
+      null,
+      true
+    ]
+  },
+  "hash": "ec4d3f3888baf9eda9704d39c5df0d3db7cfa70f6bb66b31a6b18992dc6dac85"
+}

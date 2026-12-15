@@ -27,6 +27,7 @@ pub mod lock;
 pub mod metadata;
 pub mod name;
 pub mod node;
+pub mod quota;
 pub mod rate;
 pub mod rebac;
 pub mod search;
@@ -68,6 +69,7 @@ pub use metadata::{
 };
 pub use name::NodeName;
 pub use node::{NewNode, Node, NodeKind, Trash};
+pub use quota::{Level, LevelPolicy, PlanName, PlanStatus, QuotaScope, Refusal};
 pub use rate::{Rate, TokenBucket};
 pub use rebac::{
     BulkCheck, Check, Lookup, ObjectRef, ObjectType, RelSubject, Relation, Relationship,

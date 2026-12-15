@@ -76,10 +76,13 @@ pub enum ErrorCode {
     /// T5): the router re-reads the placement and retries once. Internal: a client sees
     /// `shard_unavailable` instead.
     TenantNotHere,
+    /// The operation would take the tenant's stored plus reserved bytes over its limit, or the
+    /// acting user's over their cap (507, quotas Q16). Nothing was stored.
+    QuotaExceeded,
 }
 
 impl ErrorCode {
-    pub const ALL: [ErrorCode; 44] = [
+    pub const ALL: [ErrorCode; 45] = [
         ErrorCode::InvalidRequest,
         ErrorCode::Unauthenticated,
         ErrorCode::InsufficientScope,
@@ -124,6 +127,7 @@ impl ErrorCode {
         ErrorCode::TenantMoving,
         ErrorCode::ShardUnavailable,
         ErrorCode::TenantNotHere,
+        ErrorCode::QuotaExceeded,
     ];
 
     pub fn as_str(self) -> &'static str {
@@ -172,6 +176,7 @@ impl ErrorCode {
             ErrorCode::TenantMoving => "tenant_moving",
             ErrorCode::ShardUnavailable => "shard_unavailable",
             ErrorCode::TenantNotHere => "tenant_not_here",
+            ErrorCode::QuotaExceeded => "quota_exceeded",
         }
     }
 }
@@ -239,6 +244,9 @@ pub enum ProblemExtra {
     Mismatch(String),
     /// `insufficient_credits`: the tenant's balance and the estimate, in winston.
     Credits { balance: u64, required: u64 },
+    /// `quota_exceeded`: the scope, its limit, its stored plus reserved bytes and the bytes
+    /// the operation needed (quotas Q16).
+    Quota(rustdrive_domain::Refusal),
 }
 
 /// A failed use case or port call.
@@ -432,6 +440,45 @@ impl AppError {
             required: required.get(),
         });
         e
+    }
+
+    /// 507 `quota_exceeded`: the operation would exceed the tenant's limit or the acting
+    /// user's cap (quotas Q16). Nothing was stored; deleting frees space.
+    pub fn quota_exceeded(refusal: rustdrive_domain::Refusal) -> Self {
+        let detail = match refusal.scope {
+            rustdrive_domain::QuotaScope::Tenant => format!(
+                "the organization's storage limit is reached: {} of {} bytes free, {} needed",
+                refusal.free_bytes(),
+                refusal.limit_bytes,
+                refusal.required_bytes
+            ),
+            rustdrive_domain::QuotaScope::User => format!(
+                "your storage cap is reached: {} of {} bytes free, {} needed",
+                refusal.free_bytes(),
+                refusal.limit_bytes,
+                refusal.required_bytes
+            ),
+        };
+        let mut e = Self::new(ErrorCode::QuotaExceeded, detail);
+        e.extra = Some(ProblemExtra::Quota(refusal));
+        e
+    }
+
+    /// 507 `quota_exceeded` for an anonymous uploader (a file request): no scope, no figures
+    /// (file-requests spec).
+    pub fn quota_exceeded_anonymous() -> Self {
+        Self::new(
+            ErrorCode::QuotaExceeded,
+            "the file request cannot accept files now",
+        )
+    }
+
+    /// The refusal of a `quota_exceeded` error.
+    pub fn quota_refusal(&self) -> Option<rustdrive_domain::Refusal> {
+        match &self.extra {
+            Some(ProblemExtra::Quota(refusal)) => Some(*refusal),
+            _ => None,
+        }
     }
 
     /// 409 `confirmation_invalid`: the token was used, expired, or confirms another request

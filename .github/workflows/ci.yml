@@ -388,6 +388,8 @@ jobs:
       - run: python3 scripts/check_dependency_direction.py
       # Phase 6 (decision C27): plaintext reaches IPFS or Arweave only through a site publish.
       - run: python3 scripts/check_plaintext_boundary.py
+      # Quotas (Q9): a version's blob reference and its usage bytes change together.
+      - run: python3 scripts/check_version_accounting.py
 
   openspec:
     runs-on: ubuntu-24.04

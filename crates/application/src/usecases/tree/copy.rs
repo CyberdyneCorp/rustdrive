@@ -18,11 +18,13 @@ use rustdrive_domain::{
 
 use super::create::created_event;
 use super::{Listing, NodeView, ensure_name_free, free_name, list_all, lock_node, reload, view};
+use crate::content::{Charge, reference_version};
 use crate::context::RequestContext;
 use crate::error::AppError;
 use crate::outbox::tuples::enqueue_parents;
 use crate::outbox::undo::RemoveCreated;
 use crate::ports::OutboxId;
+use crate::quota::{self, Meter};
 use crate::uow::Tx;
 use crate::usecases::{Services, access, locks};
 
@@ -37,11 +39,12 @@ pub struct CopyNode {
 }
 
 /// Copies `source` (with its live subtree for a folder) and records one `file.created` for the
-/// copy, with `copy_of` naming the source.
+/// copy, with `copy_of` naming the source. Each copied version counts against the copier.
 ///
 /// Needs read access to the source and write access to the target folder. Fails with
 /// `depth_limit` when the copied subtree would end up past the nesting limit, `invalid_request`
-/// across drives, `conflict` for a trashed source.
+/// across drives, `conflict` for a trashed source, `quota_exceeded` when the copied versions do
+/// not fit the tenant's limit or the copier's cap (nothing is copied).
 pub async fn copy_node(
     s: &Services,
     ctx: &RequestContext,
@@ -76,6 +79,15 @@ async fn source_parent(
     let node = reload(tx.as_mut(), ctx.tenant, source).await?;
     node.parent
         .ok_or_else(|| AppError::invalid("a drive root has no parent; name the target folder"))
+}
+
+/// The bytes a copy of `source` with `subtree` adds: the current versions of its live files.
+fn copied_bytes(source: &Node, subtree: &[Node]) -> u64 {
+    std::iter::once(source)
+        .chain(subtree.iter().filter(|n| !n.is_trashed()))
+        .filter(|n| n.current_version.is_some())
+        .map(|n| n.size)
+        .fold(0u64, u64::saturating_add)
 }
 
 struct Copier<'a> {
@@ -113,6 +125,9 @@ impl Copier<'_> {
         } else {
             Vec::new()
         };
+        // The fast check by the copied files' total (Q11); each copied version is charged.
+        let total = copied_bytes(&source, &subtree);
+        quota::precheck(tx, tenant, &self.ctx.subject, total).await?;
         let copy = self.copy_one(tx, &source, &target, name.clone()).await?;
         let mut copies = vec![copy.clone()];
         copies.extend(self.copy_subtree(tx, &source, &copy, subtree).await?);
@@ -195,7 +210,8 @@ impl Copier<'_> {
         tx.tree().insert(&node).await?;
         if let Some(version) = version {
             tx.versions().insert(&version).await?;
-            tx.blobs().add_refs(node.tenant, version.blob, 1).await?;
+            let meter = Meter::new(&self.s.settings.quotas.levels, Some(&self.ctx.subject), now);
+            reference_version(tx, meter, &version, Charge::Checked).await?;
         }
         let by = &self.ctx.subject;
         tx.metadata()

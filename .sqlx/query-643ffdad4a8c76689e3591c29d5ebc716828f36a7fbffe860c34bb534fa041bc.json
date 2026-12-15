@@ -1,0 +1,95 @@
+{
+  "db_name": "PostgreSQL",
+  "query": "WITH q AS (\n                   SELECT COALESCE(override_bytes, plan_limit_bytes) AS lim, plan\n                   FROM tenant_quotas WHERE tenant_id = $1\n               )\n               UPDATE tenant_usage u\n               SET logical_bytes = GREATEST(0, u.logical_bytes + $2),\n                   reserved_bytes = GREATEST(0, u.reserved_bytes + $3),\n                   peak_bytes = GREATEST(u.peak_bytes, u.logical_bytes + $2),\n                   updated_at = $6\n               WHERE u.tenant_id = $1\n                 AND (NOT $4 OR u.reconciled_at IS NULL\n                      OR (SELECT lim FROM q) IS NULL\n                      OR u.logical_bytes + u.reserved_bytes + $5 <= (SELECT lim FROM q))\n               RETURNING u.logical_bytes, u.reserved_bytes, u.peak_bytes, u.level,\n                         u.reconciled_at, (SELECT lim FROM q) AS limit_bytes,\n                         (SELECT plan FROM q) AS plan",
+  "describe": {
+    "columns": [
+      {
+        "ordinal": 0,
+        "name": "logical_bytes",
+        "type_info": "Int8",
+        "origin": {
+          "Table": {
+            "table": "tenant_usage",
+            "name": "logical_bytes"
+          }
+        }
+      },
+      {
+        "ordinal": 1,
+        "name": "reserved_bytes",
+        "type_info": "Int8",
+        "origin": {
+          "Table": {
+            "table": "tenant_usage",
+            "name": "reserved_bytes"
+          }
+        }
+      },
+      {
+        "ordinal": 2,
+        "name": "peak_bytes",
+        "type_info": "Int8",
+        "origin": {
+          "Table": {
+            "table": "tenant_usage",
+            "name": "peak_bytes"
+          }
+        }
+      },
+      {
+        "ordinal": 3,
+        "name": "level",
+        "type_info": "Int2",
+        "origin": {
+          "Table": {
+            "table": "tenant_usage",
+            "name": "level"
+          }
+        }
+      },
+      {
+        "ordinal": 4,
+        "name": "reconciled_at",
+        "type_info": "Timestamptz",
+        "origin": {
+          "Table": {
+            "table": "tenant_usage",
+            "name": "reconciled_at"
+          }
+        }
+      },
+      {
+        "ordinal": 5,
+        "name": "limit_bytes",
+        "type_info": "Int8",
+        "origin": "Expression"
+      },
+      {
+        "ordinal": 6,
+        "name": "plan",
+        "type_info": "Text",
+        "origin": "Expression"
+      }
+    ],
+    "parameters": {
+      "Left": [
+        "Uuid",
+        "Int8",
+        "Int8",
+        "Bool",
+        "Int8",
+        "Timestamptz"
+      ]
+    },
+    "nullable": [
+      false,
+      false,
+      false,
+      false,
+      true,
+      null,
+      null
+    ]
+  },
+  "hash": "643ffdad4a8c76689e3591c29d5ebc716828f36a7fbffe860c34bb534fa041bc"
+}

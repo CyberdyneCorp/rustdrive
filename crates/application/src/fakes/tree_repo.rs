@@ -3,14 +3,14 @@ use std::collections::{BTreeMap, BTreeSet};
 
 use async_trait::async_trait;
 use rustdrive_domain::{
-    BlobId, DriveId, Node, NodeId, NodeName, SubjectId, TenantId, Timestamp, Trash,
+    DriveId, Node, NodeId, NodeName, SubjectId, TenantId, Timestamp, Trash, Version,
 };
 
 use super::{FakeTx, paginate};
 use crate::error::{AppError, ErrorCode};
 use crate::ports::TreeRepo;
 use crate::ports::page::{Page, PageCursor, PageRequest};
-use crate::ports::tree_repo::{ChildOrder, ChildOrderKey, ChildQuery, DeletedNode};
+use crate::ports::tree_repo::{ChildOrder, ChildOrderKey, ChildQuery, DeletedNode, DeletedVersion};
 
 #[derive(Debug, Clone, Default)]
 pub struct NodeTable {
@@ -452,12 +452,12 @@ impl TreeRepo for FakeTx {
         doomed.insert(0, root);
         let mut deleted = Vec::with_capacity(doomed.len());
         for node in doomed {
-            let blobs: Vec<BlobId> = state
+            let versions: Vec<DeletedVersion> = state
                 .versions
                 .versions
                 .values()
                 .filter(|v| v.tenant == tenant && v.node == node.id)
-                .map(|v| v.blob)
+                .map(deleted_version)
                 .collect();
             state.versions.versions.retain(|_, v| v.node != node.id);
             state
@@ -469,7 +469,7 @@ impl TreeRepo for FakeTx {
             state.tree.purging.remove(&node.id);
             deleted.push(DeletedNode {
                 node: node.id,
-                blobs,
+                versions,
             });
         }
         Ok(deleted)
@@ -517,12 +517,12 @@ impl TreeRepo for FakeTx {
         }
         let mut deleted = Vec::with_capacity(doomed.len());
         for node in doomed {
-            let blobs: Vec<BlobId> = state
+            let versions: Vec<DeletedVersion> = state
                 .versions
                 .versions
                 .values()
                 .filter(|v| v.tenant == tenant && v.node == node)
-                .map(|v| v.blob)
+                .map(deleted_version)
                 .collect();
             state.versions.versions.retain(|_, v| v.node != node);
             state
@@ -532,7 +532,7 @@ impl TreeRepo for FakeTx {
             state.tree.nodes.remove(&node);
             state.tree.quarantined.remove(&node);
             state.tree.purging.remove(&node);
-            deleted.push(DeletedNode { node, blobs });
+            deleted.push(DeletedNode { node, versions });
         }
         Ok(deleted)
     }
@@ -655,6 +655,14 @@ impl TreeRepo for FakeTx {
 
 fn trashed_at(n: &Node) -> Option<Timestamp> {
     n.trash.as_ref().map(|t| t.at)
+}
+
+fn deleted_version(version: &Version) -> DeletedVersion {
+    DeletedVersion {
+        blob: version.blob,
+        size: version.size,
+        created_by: version.created_by.clone(),
+    }
 }
 
 #[cfg(test)]

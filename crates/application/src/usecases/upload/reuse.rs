@@ -8,6 +8,7 @@ use rustdrive_domain::{Access, Blob, BlobState, NodeId, NodeKind, Scope, UploadT
 use super::commit::{NewContent, record_version};
 use super::simple::Uploaded;
 use super::target::{self, Placement};
+use crate::content::Charge;
 use crate::context::RequestContext;
 use crate::error::{AppError, ErrorCode};
 use crate::outbox::undo::RemoveCreated;
@@ -75,6 +76,7 @@ pub async fn reuse_content(
         blob: &current,
         mime_type: &mime_type,
         accepted: &accepted,
+        charge: Charge::Checked,
     };
     let (node, version, pending) = record_version(s, ctx, tx.as_mut(), content).await?;
     tx.commit().await?;

@@ -55,7 +55,8 @@ impl EventQuery {
         match event.kind.feed_visibility() {
             FeedVisibility::Readers => true,
             FeedVisibility::Actor => event.actor.as_ref() == Some(caller),
-            FeedVisibility::Hidden => false,
+            // Quota events reach the feed with the quota endpoints (quotas group 4).
+            FeedVisibility::Hidden | FeedVisibility::Quota => false,
         }
     }
 }

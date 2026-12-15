@@ -1,0 +1,70 @@
+{
+  "db_name": "PostgreSQL",
+  "query": "INSERT INTO user_usage AS u\n                   (tenant_id, subject_id, logical_bytes, reserved_bytes, updated_at)\n               VALUES ($1, $2, GREATEST(0, $3::bigint), GREATEST(0, $4::bigint), $7)\n               ON CONFLICT (tenant_id, subject_id) DO UPDATE\n               SET logical_bytes = GREATEST(0, u.logical_bytes + $3),\n                   reserved_bytes = GREATEST(0, u.reserved_bytes + $4),\n                   updated_at = $7\n               WHERE NOT $5 OR u.cap_bytes IS NULL\n                  OR u.logical_bytes + u.reserved_bytes + $6 <= u.cap_bytes\n               RETURNING u.logical_bytes, u.reserved_bytes, u.cap_bytes, u.level",
+  "describe": {
+    "columns": [
+      {
+        "ordinal": 0,
+        "name": "logical_bytes",
+        "type_info": "Int8",
+        "origin": {
+          "Table": {
+            "table": "user_usage",
+            "name": "logical_bytes"
+          }
+        }
+      },
+      {
+        "ordinal": 1,
+        "name": "reserved_bytes",
+        "type_info": "Int8",
+        "origin": {
+          "Table": {
+            "table": "user_usage",
+            "name": "reserved_bytes"
+          }
+        }
+      },
+      {
+        "ordinal": 2,
+        "name": "cap_bytes",
+        "type_info": "Int8",
+        "origin": {
+          "Table": {
+            "table": "user_usage",
+            "name": "cap_bytes"
+          }
+        }
+      },
+      {
+        "ordinal": 3,
+        "name": "level",
+        "type_info": "Int2",
+        "origin": {
+          "Table": {
+            "table": "user_usage",
+            "name": "level"
+          }
+        }
+      }
+    ],
+    "parameters": {
+      "Left": [
+        "Uuid",
+        "Text",
+        "Int8",
+        "Int8",
+        "Bool",
+        "Int8",
+        "Timestamptz"
+      ]
+    },
+    "nullable": [
+      false,
+      false,
+      true,
+      false
+    ]
+  },
+  "hash": "ace0f5e5442467cfce5213cf2893632e5a28efd3031f2f950ad45435d17fd382"
+}

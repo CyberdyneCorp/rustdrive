@@ -14,6 +14,7 @@ use super::commit::{NewContent, discard, record_version};
 use super::resumable::{Progress, completed_parts, current, locked, progress, terminate_upload};
 use super::state::{self, Saved};
 use super::target::{self, Placement};
+use crate::content::Charge;
 use crate::content::gc::keep_new_object;
 use crate::content::naming::upload_blob_key;
 use crate::content::{
@@ -213,6 +214,10 @@ async fn commit(
         blob: &blob,
         mime_type: &upload.mime_type,
         accepted,
+        charge: Charge::Settled {
+            reserver: &before.created_by,
+            length: before.length,
+        },
     };
     let (node, _, pending) = record_version(s, ctx, tx.as_mut(), content).await?;
     upload.state = UploadState::Completed;

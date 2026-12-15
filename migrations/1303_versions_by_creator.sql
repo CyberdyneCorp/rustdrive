@@ -1,0 +1,12 @@
+-- no-transaction
+-- Quotas and usage metering (decision Q9): a user's stored bytes, summed by the reconcile per
+-- version creator (`versions.created_by`, the uploader rule of Q8).
+--
+-- `CREATE INDEX CONCURRENTLY` cannot run inside a transaction, so this file is marked
+-- `-- no-transaction` (its first line, read by sqlx) and holds this one statement only, like
+-- 1100 and 1291.
+--
+-- Duration: two scans of `versions`, without blocking reads or writes; each phase first waits
+-- for every older transaction to end. An interrupted build leaves an invalid index that
+-- `IF NOT EXISTS` keeps: drop `versions_by_creator` and run the migration again.
+CREATE INDEX CONCURRENTLY IF NOT EXISTS versions_by_creator ON versions (tenant_id, created_by);

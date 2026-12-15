@@ -1,0 +1,18 @@
+{
+  "db_name": "PostgreSQL",
+  "query": "INSERT INTO user_usage (tenant_id, subject_id, cap_bytes, cap_set_by, cap_set_at,\n                                     updated_at)\n             VALUES ($1, $2, $3, $4, $5, $5)\n             ON CONFLICT (tenant_id, subject_id) DO UPDATE\n             SET cap_bytes = EXCLUDED.cap_bytes, cap_set_by = EXCLUDED.cap_set_by,\n                 cap_set_at = EXCLUDED.cap_set_at, updated_at = EXCLUDED.updated_at",
+  "describe": {
+    "columns": [],
+    "parameters": {
+      "Left": [
+        "Uuid",
+        "Text",
+        "Int8",
+        "Text",
+        "Timestamptz"
+      ]
+    },
+    "nullable": []
+  },
+  "hash": "f85945144773635ac0585a085c25f32385a7051ed4386e79110381c4c4d9ba2c"
+}

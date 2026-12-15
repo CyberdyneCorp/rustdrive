@@ -21,7 +21,9 @@ use std::collections::BTreeMap;
 use async_trait::async_trait;
 use rustdrive_application::ports::TreeRepo;
 use rustdrive_application::ports::page::{Page, PageCursor, PageRequest};
-use rustdrive_application::ports::tree_repo::{ChildOrderKey, ChildQuery, DeletedNode};
+use rustdrive_application::ports::tree_repo::{
+    ChildOrderKey, ChildQuery, DeletedNode, DeletedVersion,
+};
 use rustdrive_application::{AppError, ErrorCode};
 use rustdrive_domain::{
     BlobId, DriveId, Node, NodeId, NodeKind, NodeName, SubjectId, TenantId, Timestamp, Trash,
@@ -771,7 +773,8 @@ impl TreeRepo for PgTx {
         id: NodeId,
     ) -> Result<Vec<DeletedNode>, AppError> {
         let rows = sqlx::query!(
-            r#"SELECT d.id, d.depth, v.blob_id AS "blob_id?"
+            r#"SELECT d.id, d.depth, v.blob_id AS "blob_id?", v.size AS "size?",
+                      v.created_by AS "created_by?"
                FROM nodes r
                JOIN nodes d ON d.tenant_id = r.tenant_id AND d.path <@ r.path
                LEFT JOIN versions v ON v.tenant_id = d.tenant_id AND v.node_id = d.id
@@ -787,13 +790,13 @@ impl TreeRepo for PgTx {
             return Err(AppError::not_found());
         }
         let mut order = Vec::new();
-        let mut blobs: BTreeMap<Uuid, Vec<BlobId>> = BTreeMap::new();
+        let mut versions: BTreeMap<Uuid, Vec<DeletedVersion>> = BTreeMap::new();
         for row in rows {
-            let entry = blobs.entry(row.id).or_insert_with(|| {
+            let entry = versions.entry(row.id).or_insert_with(|| {
                 order.push(row.id);
                 Vec::new()
             });
-            entry.extend(row.blob_id.map(BlobId::from_uuid));
+            entry.extend(deleted_version(row.blob_id, row.size, row.created_by));
         }
         // One statement, so the parent foreign key is checked once every node is gone.
         // Versions and stars go with their nodes (ON DELETE CASCADE).
@@ -809,7 +812,7 @@ impl TreeRepo for PgTx {
             .into_iter()
             .map(|node| DeletedNode {
                 node: NodeId::from_uuid(node),
-                blobs: blobs.remove(&node).unwrap_or_default(),
+                versions: versions.remove(&node).unwrap_or_default(),
             })
             .collect())
     }
@@ -887,7 +890,8 @@ impl TreeRepo for PgTx {
             r#"WITH gone AS (
                    DELETE FROM nodes WHERE tenant_id = $1 AND id = ANY($2) RETURNING id
                )
-               SELECT g.id AS "id!", v.blob_id AS "blob_id?"
+               SELECT g.id AS "id!", v.blob_id AS "blob_id?", v.size AS "size?",
+                      v.created_by AS "created_by?"
                FROM gone g
                LEFT JOIN versions v ON v.tenant_id = $1 AND v.node_id = g.id"#,
             tenant.as_uuid(),
@@ -896,16 +900,16 @@ impl TreeRepo for PgTx {
         .fetch_all(self.conn())
         .await
         .map_err(db_err)?;
-        let mut deleted: BTreeMap<Uuid, Vec<BlobId>> = BTreeMap::new();
+        let mut deleted: BTreeMap<Uuid, Vec<DeletedVersion>> = BTreeMap::new();
         for row in rows {
-            let blobs = deleted.entry(row.id).or_default();
-            blobs.extend(row.blob_id.map(BlobId::from_uuid));
+            let versions = deleted.entry(row.id).or_default();
+            versions.extend(deleted_version(row.blob_id, row.size, row.created_by));
         }
         Ok(deleted
             .into_iter()
-            .map(|(node, blobs)| DeletedNode {
+            .map(|(node, versions)| DeletedNode {
                 node: NodeId::from_uuid(node),
-                blobs,
+                versions,
             })
             .collect())
     }
@@ -1103,6 +1107,19 @@ async fn set_quarantined(
         return Err(AppError::not_found());
     }
     Ok(())
+}
+
+/// A deleted version from a `LEFT JOIN versions` row: `None` for a node without versions.
+fn deleted_version(
+    blob: Option<Uuid>,
+    size: Option<i64>,
+    created_by: Option<String>,
+) -> Option<DeletedVersion> {
+    Some(DeletedVersion {
+        blob: BlobId::from_uuid(blob?),
+        size: u64::try_from(size?).unwrap_or(0),
+        created_by: SubjectId::new(created_by?),
+    })
 }
 
 #[cfg(test)]

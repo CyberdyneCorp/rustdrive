@@ -8,11 +8,13 @@ use rustdrive_domain::{
 };
 
 use super::target::Placement;
+use crate::content::{Charge, reference_version};
 use crate::context::RequestContext;
 use crate::error::AppError;
 use crate::outbox::tuples::enqueue_parents;
 use crate::ports::BlobStore;
 use crate::ports::OutboxId;
+use crate::quota::Meter;
 use crate::uow::Tx;
 use crate::usecases::hooks::pre_commit::Accepted;
 use crate::usecases::hooks::{apply, post_commit};
@@ -25,13 +27,18 @@ pub(super) struct NewContent<'a> {
     pub mime_type: &'a str,
     /// What the pre-commit hooks accepted: the IDs they saw and their writes.
     pub accepted: &'a Accepted,
+    /// How the version's bytes count (quotas Q10): checked for an upload without a
+    /// reservation, settled for a resumable session's commit.
+    pub charge: Charge<'a>,
 }
 
-/// Adds a version referencing `content.blob` (one more reference), makes it the current
-/// version of a new or existing file with the IDs the pre-commit hooks saw, applies the hooks'
-/// writes, appends the event and enqueues the post-commit hooks. A WebDAV lock of someone else
-/// on the file (or, for a new file, its folder) is 423 `locked`. A new file's `parent`
-/// relationship is enqueued; the caller commits and delivers it.
+/// Adds a version referencing `content.blob` (one more reference, its bytes counted per
+/// `content.charge`), makes it the current version of a new or existing file with the IDs the
+/// pre-commit hooks saw, applies the hooks' writes, appends the event and enqueues the
+/// post-commit hooks. A WebDAV lock of someone else on the file (or, for a new file, its
+/// folder) is 423 `locked`; a checked charge past the tenant's limit or the uploader's cap is
+/// 507 `quota_exceeded`. A new file's `parent` relationship is enqueued; the caller commits and
+/// delivers it.
 pub(super) async fn record_version(
     s: &Services,
     ctx: &RequestContext,
@@ -43,6 +50,7 @@ pub(super) async fn record_version(
         blob,
         mime_type,
         accepted,
+        charge,
     } = content;
     let at = s.clock.now();
     let target = match &placement {
@@ -50,8 +58,7 @@ pub(super) async fn record_version(
         Placement::NewVersion { file } => file.id,
     };
     locks::ensure_writable(tx, ctx, target, at).await?;
-    tx.blobs().add_refs(ctx.tenant, blob.id, 1).await?;
-    let content = (blob, mime_type, accepted);
+    let content = (blob, mime_type, accepted, charge);
     let (node, version, pending) = match placement {
         Placement::NewFile { parent, name } => {
             insert_file(s, ctx, tx, (parent, name), content, at).await?
@@ -65,8 +72,24 @@ pub(super) async fn record_version(
     Ok((node, version, pending))
 }
 
-/// A blob and its type, with what the pre-commit hooks accepted.
-type Accepting<'a> = (&'a Blob, &'a str, &'a Accepted);
+/// A blob and its type, with what the pre-commit hooks accepted and how its bytes count.
+type Accepting<'a> = (&'a Blob, &'a str, &'a Accepted, Charge<'a>);
+
+/// Counts `version`: its bytes against its creator, one more reference to its blob.
+async fn account(
+    s: &Services,
+    ctx: &RequestContext,
+    tx: &mut dyn Tx,
+    version: &Version,
+    charge: Charge<'_>,
+) -> Result<(), AppError> {
+    let meter = Meter::new(
+        &s.settings.quotas.levels,
+        Some(&ctx.subject),
+        version.created_at,
+    );
+    reference_version(tx, meter, version, charge).await
+}
 
 /// Inserts the new file `name` in `parent` with its first version.
 async fn insert_file(
@@ -74,7 +97,7 @@ async fn insert_file(
     ctx: &RequestContext,
     tx: &mut dyn Tx,
     (parent, name): (Node, NodeName),
-    (blob, mime_type, accepted): Accepting<'_>,
+    (blob, mime_type, accepted, charge): Accepting<'_>,
     at: Timestamp,
 ) -> Result<(Node, Version, Vec<OutboxId>), AppError> {
     let new = NewNode {
@@ -88,6 +111,7 @@ async fn insert_file(
     let version = current_version(ctx, &mut node, (blob, mime_type), (accepted, 1, at));
     tx.tree().insert(&node).await?;
     tx.versions().insert(&version).await?;
+    account(s, ctx, tx, &version, charge).await?;
     apply::apply(s, tx, &node, &version, &accepted.writes).await?;
     let event = created_event(ctx, &node, &version).field("parent", parent.id.to_string());
     tx.events().append(&event).await?;
@@ -101,7 +125,7 @@ async fn insert_version(
     ctx: &RequestContext,
     tx: &mut dyn Tx,
     file: Node,
-    (blob, mime_type, accepted): Accepting<'_>,
+    (blob, mime_type, accepted, charge): Accepting<'_>,
     at: Timestamp,
 ) -> Result<(Node, Version), AppError> {
     let mut node = file;
@@ -109,6 +133,7 @@ async fn insert_version(
     let version = current_version(ctx, &mut node, (blob, mime_type), (accepted, number, at));
     node.touch(at);
     tx.versions().insert(&version).await?;
+    account(s, ctx, tx, &version, charge).await?;
     tx.tree().update(&node).await?;
     apply::apply(s, tx, &node, &version, &accepted.writes).await?;
     tx.events()

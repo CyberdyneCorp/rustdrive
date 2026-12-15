@@ -1,7 +1,8 @@
 //! The content pipeline shared by upload, download, copy, versions and keys.
 //!
 //! Nothing here touches the database except through the repositories it is handed, and nothing
-//! here decides policy (dedup, confidential folders, quotas): the use cases do. This module only
+//! here decides policy (dedup, confidential folders, quotas): the use cases do; the version
+//! accounting only applies the [`crate::quota`] rules the use case picks. This module only
 //! turns plaintext into stored ciphertext and back, with the tenant's keys.
 //!
 //! | Piece | What it does |
@@ -12,6 +13,7 @@
 //! | [`StagingWriter`], [`encrypt_to_staging`] | Streams plaintext → segmented AEAD → a multipart upload, with bounded memory; resumable across requests and nodes |
 //! | [`read_range`], [`read_plan`] | Plaintext range → ciphertext segments → verified plaintext stream that fails on any integrity error |
 //! | [`RangeSpec`] | HTTP-style byte ranges (`a-b`, `a-`, `-n`) resolved against a blob's plaintext size, with 416 |
+//! | [`reference_version`], [`release_versions`] | A version's blob reference and its bytes in the usage counters, changed together (quotas Q9) |
 //! | [`gc`] | Blob GC: collects unreferenced blobs after a grace period and reconciles the store with the rows (phase 7) |
 //!
 //! # Keys
@@ -46,6 +48,7 @@
 //!   key with a server-side copy ([`promote_staged`], streamed in parts above
 //!   [`MAX_SINGLE_COPY`]) or discarded ([`discard_staged`]) when the locator already exists.
 
+mod accounting;
 pub mod gc;
 mod keys;
 pub mod naming;
@@ -56,6 +59,7 @@ mod staging;
 #[cfg(test)]
 mod tests;
 
+pub use accounting::{Charge, reference_version, release_versions};
 pub use keys::{ContentKeys, DEFAULT_KEY_TTL, WriteKeys, cipher_kind};
 pub use read::{PlainStream, RangeSpec, read_plan, read_range};
 pub use staged_read::staged_blob;

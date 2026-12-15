@@ -1,4 +1,4 @@
-"""Registers Rustdrive in Pyloros: scopes, resources, clients, roles, permissions and the ReBAC model.
+"""Registers Rustdrive in Pyloros: scopes, the product, resources, clients, roles, permissions and the ReBAC model.
 
 Idempotent: every object is read first and only created or updated when it is missing or
 differs from the desired state below. A second run prints "no changes" and never rotates the
@@ -68,6 +68,7 @@ PRODUCT_PERMISSIONS = {
     "drive.admin.jobs": "List and requeue background jobs",
     "drive.admin.groups": "Create groups and manage their members",
     "drive.admin.metadata_schemas": "Register metadata schemas",
+    "drive.admin.quotas": "Set user storage caps and read tenant usage",
 }
 # Installation-wide permissions (tui-console K11). They count only in the operator organization
 # and no product role implies them, so the tenant admin role never grants one.
@@ -81,6 +82,14 @@ ROLE_PERMISSIONS = {
     "member": ["drive.create_shared"],
     "guest": [],
     "operator": sorted(INSTALL_PERMISSIONS),
+}
+
+# The product whose organization entitlements name a tenant's plan (quotas Q2,
+# `quotas.product_key`). Pyloros grants entitlements only for a registered, active product.
+PRODUCT = {
+    "key": "rustdrive",
+    "name": "Rustdrive",
+    "description": "Rustdrive storage plans (the entitlement's plan sets the tenant's limit)",
 }
 
 # The web app's dev server (npm run dev) and the compose `web` profile (deploy/web).
@@ -337,6 +346,30 @@ def ensure_role_permissions(cli: Cyberauth, report: Report, service_client_id: s
         report.changed(label)
 
 
+def ensure_product(cli: Cyberauth, report: Report) -> None:
+    """Registers PRODUCT, or reactivates and redescribes it when it drifted."""
+    listed = cli.run("products", "list", "--all")["products"]
+    current = next((p for p in listed if p.get("key") == PRODUCT["key"]), None)
+    key = PRODUCT["key"]
+    if current is None:
+        cli.run("products", "create", "--key", key, "--name", PRODUCT["name"], "--description", PRODUCT["description"])
+        report.changed(f"product {key} created")
+        return
+    same = (
+        current.get("name") == PRODUCT["name"]
+        and current.get("description") == PRODUCT["description"]
+        and current.get("active")
+    )
+    if same:
+        report.unchanged(f"product {key}")
+        return
+    cli.run(
+        "products", "update", key, "--name", PRODUCT["name"], "--description", PRODUCT["description"],
+        "--active", "true",
+    )
+    report.changed(f"product {key} updated")
+
+
 def stored_service_token(url: str, env_file: Path) -> str:
     """--check: a rebac:read token for the service client whose credentials are in the env file."""
     stored = read_env(env_file)
@@ -446,6 +479,7 @@ def run(args: argparse.Namespace) -> int:
         admin_session(cli, email, password)  # stops here, before any change, without admin rights
         issuer = cli.run("discovery")["issuer"]
         ensure_scopes(cli, report)
+        ensure_product(cli, report)
         ensure_resources(cli, report, args.public_url.rstrip("/"))
         ids, secret = ensure_clients(
             cli, report, redirect_uris, stored.get(SERVICE_SECRET_KEY), args.rotate_service_secret,

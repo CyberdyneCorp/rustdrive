@@ -14,13 +14,16 @@ use super::naming::Uploader;
 use super::public::{creator_ctx, resolve};
 use super::sniff::sniff;
 use crate::content::gc::keep_new_object;
-use crate::content::{StagedBlob, WriteKeys, copy_staged, encrypt_to_staging};
+use crate::content::{
+    Charge, StagedBlob, WriteKeys, copy_staged, encrypt_to_staging, reference_version,
+};
 use crate::context::RequestContext;
 use crate::error::{AppError, ErrorCode};
 use crate::outbox::tuples::enqueue_parents;
 use crate::outbox::{Compensation, GraphUndo};
 use crate::ports::blob_store::ByteStream;
 use crate::ports::{OutboxId, RateKey};
+use crate::quota::Meter;
 use crate::uow::Tx;
 use crate::usecases::Services;
 use crate::usecases::hooks::apply;
@@ -332,8 +335,8 @@ async fn try_commit(
         .await?
         .ok_or_else(|| AppError::link_gone(LinkGone::NodeGone))?;
     let name = free_name(tx.as_mut(), &parent, &file.name, taken).await?;
-    let (node, version) = new_file(s, request, &parent, name.clone(), (file, accepted), now)?;
-    reference_blob(s, tx.as_mut(), file).await?;
+    let (node, mut version) = new_file(s, request, &parent, name.clone(), (file, accepted), now)?;
+    version.blob = store_blob(s, tx.as_mut(), file).await?;
     if let Err(e) = tx.tree().insert(&node).await {
         if e.code() == ErrorCode::NameConflict {
             taken.insert(name);
@@ -341,6 +344,11 @@ async fn try_commit(
         return Err(e);
     }
     tx.versions().insert(&version).await?;
+    // Counts against the request's creator; an anonymous uploader learns no figure (Q16).
+    let meter = Meter::new(&s.settings.quotas.levels, None, now);
+    reference_version(tx.as_mut(), meter, &version, Charge::Checked)
+        .await
+        .map_err(anonymous_refusal)?;
     apply::apply(s, tx.as_mut(), &node, &version, &accepted.writes).await?;
     quarantine(s, tx.as_mut(), &node, now).await?;
     let upload = RequestUpload {
@@ -363,13 +371,22 @@ async fn try_commit(
     })
 }
 
-/// Inserts the file's blob, keeps its object under the object-key lock (blob GC may have
-/// deleted a key it shares with a collected blob) and adds the file's reference.
-async fn reference_blob(s: &Services, tx: &mut dyn Tx, file: &Incoming) -> Result<(), AppError> {
+/// Inserts the file's blob and keeps its object under the object-key lock (blob GC may have
+/// deleted a key it shares with a collected blob). Returns the stored blob's ID; the version
+/// adds its reference.
+async fn store_blob(s: &Services, tx: &mut dyn Tx, file: &Incoming) -> Result<BlobId, AppError> {
     let stored = tx.blobs().insert_or_get(&file.blob).await?;
     keep_new_object(tx, &*s.blobs, &stored, &file.staged).await?;
-    tx.blobs().add_refs(stored.tenant, stored.id, 1).await?;
-    Ok(())
+    Ok(stored.id)
+}
+
+/// A quota refusal as the anonymous uploader sees it: no figures (file-requests spec).
+fn anonymous_refusal(err: AppError) -> AppError {
+    if err.code() == ErrorCode::QuotaExceeded {
+        AppError::quota_exceeded_anonymous()
+    } else {
+        err
+    }
 }
 
 /// Hides the new file until its scan job clears it.
@@ -476,7 +493,13 @@ impl Compensation for RemoveUpload {
             return Ok(GraphUndo::Keep);
         }
         tx.file_requests().remove_upload(&self.upload).await?;
-        delete_subtree_rows(tx, tenant, id).await?;
+        delete_subtree_rows(
+            tx,
+            Meter::counters_only(self.upload.received_at),
+            tenant,
+            id,
+        )
+        .await?;
         Ok(GraphUndo::Revert)
     }
 }

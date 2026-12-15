@@ -42,6 +42,7 @@ use crate::ports::blob_store::ByteStream;
 use crate::ports::id_gen::UuidV7Ids;
 use crate::ports::job_queue::{Job, NewJob};
 use crate::ports::{BlobStore, IdGen, ScanVerdict, VirusScanPort};
+use crate::quota::Meter;
 use crate::uow::{Tx, UnitOfWork};
 use crate::usecases::hooks::post_commit;
 use crate::usecases::tree::delete_subtree_rows;
@@ -241,7 +242,10 @@ pub(crate) async fn remove_quarantined(tx: &mut dyn Tx, node: &Node) -> Result<u
     if let Some(upload) = upload {
         tx.file_requests().remove_upload(&upload).await?;
     }
-    let below = delete_subtree_rows(tx, node.tenant, node.id).await?;
+    // A quarantined file nobody saw: its bytes go, its creator's level waits for their next
+    // change.
+    let meter = Meter::counters_only(node.updated_at);
+    let below = delete_subtree_rows(tx, meter, node.tenant, node.id).await?;
     enqueue(tx, vec![RelationshipOp::Delete(parent_of(node)?)]).await?;
     Ok(below.len() + 1)
 }

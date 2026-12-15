@@ -36,7 +36,7 @@ const PHASE_9: i64 = 1200;
 const W1_CORE: [i64; 7] = [1200, 1201, 1202, 1203, 1204, 1205, 1206];
 
 /// Every table a move publishes: the copied tables of the manifest and the marker table.
-const PUBLISHED: usize = 56 + 1;
+const PUBLISHED: usize = 60 + 1;
 
 /// The manifest's copied tables: the ones a move publishes, besides `move_markers`.
 fn copied_tables() -> BTreeSet<String> {
@@ -166,7 +166,7 @@ async fn phase_9_migrations_apply_on_a_phase_8_shard_once() {
          WHERE tgname = 'rustdrive_move_track_applied' AND tgenabled = 'R'",
     )
     .await;
-    assert_eq!(tracked, 56, "one replica-only trigger per copied table");
+    assert_eq!(tracked, 60, "one replica-only trigger per copied table");
 }
 
 #[tokio::test]

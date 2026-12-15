@@ -3,7 +3,7 @@
 
 use axum::body::Body;
 use axum::http::HeaderMap;
-use axum::http::header::CONTENT_TYPE;
+use axum::http::header::{CONTENT_LENGTH, CONTENT_TYPE};
 use futures::TryStreamExt;
 use rustdrive_api_types::files::{File, FileKind, SimpleUploadQuery};
 pub(crate) use rustdrive_application::metrics::Interface;
@@ -34,7 +34,12 @@ pub(crate) async fn upload_file(
         mime_type: mime_type(headers.get(CONTENT_TYPE)),
         body: counted(Interface::Api, body),
     };
-    let uploaded = uc::simple_upload(&services, &ctx, cmd).await?;
+    // A declared length that does not fit the quota is refused before the body is read.
+    let declared = headers
+        .get(CONTENT_LENGTH)
+        .and_then(|v| v.to_str().ok())
+        .and_then(|v| v.parse().ok());
+    let uploaded = uc::simple_upload_declared(&services, &ctx, cmd, declared).await?;
     let tag = EntityTag::for_revision(uploaded.node.id.as_uuid(), uploaded.node.revision);
     Ok((StatusCode::CREATED, Tagged(tag, Json(file_dto(uploaded)))))
 }

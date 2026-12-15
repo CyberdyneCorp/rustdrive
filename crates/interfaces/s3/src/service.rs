@@ -233,8 +233,10 @@ pub fn s3_error(err: &AppError) -> S3Error {
         | C::LastOwner
         | C::ConfirmationInvalid
         | C::SlugTaken => S3ErrorCode::OperationAborted,
-        // No phase-6 path reaches S3 (decision C25); mapped for completeness.
-        C::InsufficientCredits => S3ErrorCode::AccessDenied,
+        // No phase-6 path reaches S3 (decision C25); mapped for completeness. The quota
+        // refusal is a stub until quotas task 4.6 answers `403 QuotaExceeded`: a 403 no client
+        // retries.
+        C::InsufficientCredits | C::QuotaExceeded => S3ErrorCode::AccessDenied,
         C::Locked => return locked(),
         C::InvalidRequest
         | C::UnsupportedMediaType

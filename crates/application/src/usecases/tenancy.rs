@@ -37,7 +37,7 @@ use std::time::Duration;
 use async_trait::async_trait;
 use rustdrive_domain::shard::{Placement, PlacementPolicy, PlacementState, short_id_for};
 use rustdrive_domain::{
-    Cipher, Drive, DriveId, DriveKind, DriveSlug, EventKind, KekState, KekVersion, NewEvent,
+    Cipher, Drive, DriveId, DriveKind, DriveSlug, EventKind, JobId, KekState, KekVersion, NewEvent,
     NodeId, ObjectRef, OrgId, SubjectId, Tenant, TenantId, TenantKek,
 };
 use tracing::Instrument;
@@ -48,6 +48,7 @@ use crate::outbox::tuples::{enqueue, new_drive, writes};
 use crate::outbox::undo::KeepDrive;
 use crate::ports::kms::{KeyMaterial, KmsKeyId};
 use crate::ports::tenant_directory::TenantDirectory;
+use crate::quota;
 use crate::tenancy::TenantRouter;
 use crate::usecases::Services;
 
@@ -306,8 +307,8 @@ async fn holds(services: &Services, tenant: TenantId) -> Result<bool, AppError> 
     Ok(tx.tenants().get(tenant).await?.is_some())
 }
 
-/// Stores the tenant, its KEK and `tenant.created` unless the shard holds a tenant of the
-/// organization already, and returns the stored tenant's ID. The store answers with our
+/// Stores the tenant, its KEK, its quota rows (with its first plan sync queued) and
+/// `tenant.created` unless the shard holds a tenant of the organization already, and returns the stored tenant's ID. The store answers with our
 /// candidate only when it kept it; otherwise a concurrent first request's tenant won and ours
 /// is dropped.
 async fn create(
@@ -321,6 +322,9 @@ async fn create(
         return Ok(stored.id);
     }
     tx.tenants().insert_kek(&kek).await?;
+    let job = JobId::from_uuid(services.ids.next());
+    let settings = &services.settings.quotas;
+    quota::init_tenant(tx.as_mut(), settings, (tenant.id, job), tenant.created_at).await?;
     let event = NewEvent::new(tenant.id, EventKind::TenantCreated, Some(actor.clone()))
         .field("org", tenant.org.as_str())
         .field("kek_version", kek.version.0);
@@ -569,6 +573,47 @@ mod tests {
     /// A first request dropped while its personal drive's relationships are on their way to
     /// the graph (its client went away) still delivers them: the next request must not find
     /// the drive in the database without the owner's access to it.
+    #[tokio::test]
+    async fn a_new_tenant_gets_its_quota_rows_and_its_first_plan_sync() {
+        let mut world = FakeWorld::new();
+        let plans = &mut world.services.settings.quotas.plans;
+        let free = rustdrive_domain::PlanName::parse("free").unwrap();
+        plans.insert(
+            free.clone(),
+            crate::quota::PlanLimits {
+                storage_bytes: 1000,
+            },
+        );
+        let p = provisioner(&world);
+
+        let tenant = p
+            .resolve(&caller("acme", "alice", &[Role::Member]))
+            .await
+            .unwrap();
+
+        let state = world.uow.state().await;
+        let row = &state.usage.tenants[&tenant];
+        assert_eq!((row.logical, row.reserved), (0, 0));
+        assert!(
+            row.reconciled_at.is_some(),
+            "a new tenant is exact from the start"
+        );
+        assert_eq!(row.plan, Some(free));
+        assert_eq!(
+            row.plan_status,
+            Some(rustdrive_domain::PlanStatus::Fallback)
+        );
+        assert_eq!(row.limit(), Some(1000));
+        assert_eq!(row.synced_at, None);
+        let syncs: Vec<_> = state
+            .jobs
+            .jobs
+            .values()
+            .filter(|j| j.tenant == tenant && j.kind == crate::quota::PLAN_SYNC_TENANT_KIND)
+            .collect();
+        assert_eq!(syncs.len(), 1, "the first plan sync is queued");
+    }
+
     #[tokio::test]
     async fn a_dropped_first_request_still_delivers_the_personal_drive() {
         let world = FakeWorld::new();

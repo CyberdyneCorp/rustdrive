@@ -132,6 +132,7 @@ class RoleCatalog(unittest.TestCase):
                 "drive.admin.jobs",
                 "drive.admin.keys",
                 "drive.admin.metadata_schemas",
+                "drive.admin.quotas",
                 "drive.create_shared",
             ],
         )
@@ -193,6 +194,50 @@ class PermissionCatalog(unittest.TestCase):
     def test_a_changed_description_is_recreated(self) -> None:
         cli, _ = self.ensure({**setup.PERMISSION_CATALOG, "drive.admin.keys": "Old text"})
         self.assertEqual(cli.calls, [("delete", "svc", "drive.admin.keys"), ("create", "svc", "drive.admin.keys")])
+
+
+class FakeProducts:
+    """Records cyberauth calls; `products list` answers with the given products."""
+
+    def __init__(self, products: list[dict]):
+        self.products = products
+        self.calls: list[tuple[str, ...]] = []
+
+    def run(self, *args: str, **_: object) -> object:
+        if args[:2] == ("products", "list"):
+            return {"products": self.products}
+        self.calls.append(args)
+        return {}
+
+
+class Product(unittest.TestCase):
+    """setup.sh registers the `rustdrive` product that organization entitlements name."""
+
+    def ensure(self, products: list[dict]) -> tuple[FakeProducts, setup.Report]:
+        cli, report = FakeProducts(products), setup.Report()
+        with contextlib.redirect_stdout(io.StringIO()):
+            setup.ensure_product(cli, report)
+        return cli, report
+
+    def test_the_product_key_matches_the_quota_default(self) -> None:
+        self.assertEqual(setup.PRODUCT["key"], "rustdrive")
+
+    def test_a_missing_product_is_created(self) -> None:
+        cli, report = self.ensure([{"key": "other", "active": True}])
+        self.assertEqual(len(cli.calls), 1)
+        self.assertEqual(cli.calls[0][:4], ("products", "create", "--key", "rustdrive"))
+        self.assertEqual(report.changes, ["product rustdrive created"])
+
+    def test_a_registered_product_changes_nothing(self) -> None:
+        cli, report = self.ensure([{**setup.PRODUCT, "active": True}])
+        self.assertEqual(cli.calls, [])
+        self.assertEqual(report.changes, [])
+
+    def test_a_deactivated_product_is_reactivated(self) -> None:
+        cli, report = self.ensure([{**setup.PRODUCT, "active": False}])
+        self.assertEqual(cli.calls[0][:3], ("products", "update", "rustdrive"))
+        self.assertEqual(cli.calls[0][-2:], ("--active", "true"))
+        self.assertEqual(report.changes, ["product rustdrive updated"])
 
 
 class TokenEndpoint(BaseHTTPRequestHandler):

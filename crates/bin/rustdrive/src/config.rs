@@ -78,6 +78,11 @@ mod operator;
 
 pub use operator::OperatorConfig;
 
+// Quotas and usage metering (change `quotas-usage-metering`, Q20).
+mod quotas;
+
+pub use quotas::{QuotasConfig, UsageConfig};
+
 pub use shards::{
     CatalogConfig, MoveConfig, ShardConfig, ShardConnection, TenancyConfig, WorkerConfig,
 };
@@ -137,6 +142,8 @@ pub struct Config {
     #[serde(rename = "move")]
     pub moves: MoveConfig,
     pub operator: OperatorConfig,
+    pub quotas: QuotasConfig,
+    pub usage: UsageConfig,
 }
 
 #[derive(Debug, Deserialize, Serialize)]
@@ -864,6 +871,7 @@ impl Config {
             hooks: self.hooks.settings(),
             webhooks: self.webhooks.settings(),
             sites: self.sites.settings(self.arweave.price_margin_percent),
+            quotas: self.quotas.settings(),
         }
     }
 
@@ -1002,7 +1010,23 @@ impl Config {
         self.ensure_phase8_settings()?;
         self.ensure_phase9_settings()?;
         self.operator.ensure_valid()?;
+        self.ensure_quota_settings()?;
         self.ensure_resource_settings(roles)
+    }
+
+    /// `quotas.*` and `usage.*` (Q20): the plan table, the fallback plan, the level policy and
+    /// the bounds.
+    pub(crate) fn ensure_quota_settings(&self) -> Result<(), ConfigError> {
+        self.quotas.ensure_valid()?;
+        let limits = self.quotas.limits().into_iter().chain(self.usage.limits());
+        for (key, value, min, max) in limits {
+            if !(min..=max).contains(&value) {
+                return Err(ConfigError::Invalid(format!(
+                    "{key} must be between {min} and {max}, not {value}"
+                )));
+            }
+        }
+        Ok(())
     }
 
     /// Phase 6 (C26): workers need the IPFS endpoints of their mode and the Arweave wallet,

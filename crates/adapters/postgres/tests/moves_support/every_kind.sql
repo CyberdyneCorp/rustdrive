@@ -51,6 +51,18 @@ BEGIN
     VALUES (t, 'reserve', 10, 'arweave_archive', gen_random_uuid());
     INSERT INTO tenant_egress (tenant_id, allowlist, updated_by)
     VALUES (t, '{example.com}', 'admin') ON CONFLICT DO NOTHING;
+    -- Quotas (migration 1300): absent on a shard seeded before it (phase-9 upgrade tests).
+    IF to_regclass('public.tenant_quotas') IS NOT NULL THEN
+        INSERT INTO tenant_quotas (tenant_id, plan, plan_status, plan_limit_bytes, synced_at)
+        VALUES (t, 'pro', 'operator', 1099511627776, now()) ON CONFLICT DO NOTHING;
+        INSERT INTO tenant_usage (tenant_id, logical_bytes, peak_bytes, reconciled_at)
+        VALUES (t, 5, 5, now()) ON CONFLICT DO NOTHING;
+        INSERT INTO user_usage (tenant_id, subject_id, logical_bytes, cap_bytes, cap_set_by)
+        VALUES (t, 'alice', 5, 1073741824, 'admin') ON CONFLICT DO NOTHING;
+        INSERT INTO usage_snapshots (tenant_id, day, logical_bytes, peak_bytes, reserved_bytes,
+                                     physical_bytes, versions, plan, limit_bytes)
+        VALUES (t, DATE '2026-12-13', 5, 5, 0, 5, 1, 'pro', 1099511627776) ON CONFLICT DO NOTHING;
+    END IF;
     INSERT INTO groups (tenant_id, id, name, created_by) VALUES (t, g, 'team', 'alice');
     INSERT INTO group_members (tenant_id, group_id, subject_id, added_by)
     VALUES (t, g, 'bob', 'alice');
