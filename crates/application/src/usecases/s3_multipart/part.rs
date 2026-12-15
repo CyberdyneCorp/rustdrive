@@ -11,6 +11,7 @@ use crate::credentials::Principal;
 use crate::error::AppError;
 use crate::ports::blob_store::ByteStream;
 use crate::ports::{MultipartPart, MultipartUpload};
+use crate::quota;
 use crate::usecases::Services;
 
 /// The largest part S3 accepts: 5 GiB.
@@ -45,12 +46,28 @@ pub async fn upload_part(
     principal: &Principal,
     cmd: NewPart,
 ) -> Result<MultipartPart, AppError> {
+    upload_part_declared(s, principal, cmd, None).await
+}
+
+/// [`upload_part`] of a part whose length the request declared: when that length plus the
+/// upload's other staged parts does not fit the tenant's limit or the caller's cap, the part is
+/// refused with `quota_exceeded` before any byte of it is read (quotas Q11). Advisory: the
+/// completion's commit decides.
+pub async fn upload_part_declared(
+    s: &Services,
+    principal: &Principal,
+    cmd: NewPart,
+    declared: Option<u64>,
+) -> Result<MultipartPart, AppError> {
     if !(1..=MAX_PART_NUMBER).contains(&cmd.number) {
         return Err(AppError::invalid("part numbers run from 1 to 10000"));
     }
     let upload = owned(s, principal, &cmd.upload, (Scope::Write, "s3.upload_part")).await?;
     let root = live_root(s, &upload).await?;
     authorize_key(s, principal, &root, &upload.key, "s3.upload_part").await?;
+    if let Some(len) = declared {
+        precheck_part(s, principal, &upload, cmd.number, len).await?;
+    }
     let (dek, staging_key) = part_keys(s, &upload).await?;
     let header =
         Header::generate(cipher_kind(upload.cipher), upload.kek_version).map_err(crypto_err)?;
@@ -86,6 +103,30 @@ pub async fn upload_part(
             Err(err)
         }
     }
+}
+
+/// The fast check of part `number` of `len` bytes: with the upload's other staged parts (a
+/// resent part replaces its earlier self), it must fit the caller's limits.
+async fn precheck_part(
+    s: &Services,
+    principal: &Principal,
+    upload: &MultipartUpload,
+    number: u16,
+    len: u64,
+) -> Result<(), AppError> {
+    let ctx = &principal.ctx;
+    let mut tx = s.uow.begin().await?;
+    let checked = async {
+        let parts = tx.s3_multipart().parts(upload.tenant, upload.id).await?;
+        let staged = parts
+            .iter()
+            .filter(|p| p.number != number)
+            .fold(len, |total, p| total.saturating_add(p.size));
+        quota::precheck(tx.as_mut(), ctx.tenant, &ctx.subject, staged).await
+    }
+    .await;
+    tx.rollback().await?;
+    checked
 }
 
 /// The upload's DEK and a new random staging key for the part.

@@ -63,6 +63,7 @@ mod confidential;
 mod expiry;
 mod finish;
 mod lease;
+mod precheck;
 mod resumable;
 mod reuse;
 mod simple;
@@ -76,6 +77,7 @@ mod tests;
 
 pub use confidential::set_confidential;
 pub use expiry::UploadExpiry;
+pub use precheck::{Room, precheck_write, room};
 pub(crate) use resumable::reserves;
 pub use resumable::{
     Chunk, CreateUpload, Progress, append_chunk, create_upload, terminate_upload, upload_progress,

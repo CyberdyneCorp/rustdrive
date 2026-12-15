@@ -73,7 +73,7 @@ pub use metadata::{
     META_NAMESPACE, ObjectMetadata, TAGS_NAMESPACE, apply_metadata, apply_metadata_after_commit,
     object_metadata, put_tags,
 };
-pub use part::{MAX_PART_BYTES, MAX_PART_NUMBER, NewPart, upload_part};
+pub use part::{MAX_PART_BYTES, MAX_PART_NUMBER, NewPart, upload_part, upload_part_declared};
 pub use target::{ensure_folder, write_target};
 
 use rustdrive_domain::{Access, MultipartId, Node, NodeId, Scope};
