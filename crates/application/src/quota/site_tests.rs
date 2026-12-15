@@ -422,3 +422,26 @@ async fn a_full_tenant_still_reads_moves_renames_shares_deletes_and_restores() {
     assert_eq!(tenant_bytes(&env.world, env.tenant()).await, (0, 0));
     env.assert_exact().await;
 }
+
+/// Task 2.6: emptying the trash from 96 % to 60 % writes `quota.cleared` in its transaction.
+#[tokio::test]
+async fn emptying_the_trash_from_96_to_60_percent_clears() {
+    use super::tests::support::level_events;
+    use rustdrive_domain::EventKind;
+
+    let env = env().await;
+    limit(&env.world, env.tenant(), 100).await;
+    env.upload("alice", "keep", &[1; 60]).await;
+    let gone = env.upload("alice", "gone", &[2; 36]).await;
+    let s = &env.world.services;
+    let alice = env.ctx("alice");
+    tree::trash_node(s, &alice, gone.node.id).await.unwrap();
+    assert_eq!(tenant_bytes(&env.world, env.tenant()).await.0, 96);
+    tree::empty_trash(s, &alice, env.root.drive).await.unwrap();
+    assert_eq!(tenant_bytes(&env.world, env.tenant()).await.0, 60);
+    assert_eq!(
+        level_events(&env.world).await,
+        vec![EventKind::QuotaWarning, EventKind::QuotaCleared]
+    );
+    env.assert_exact().await;
+}

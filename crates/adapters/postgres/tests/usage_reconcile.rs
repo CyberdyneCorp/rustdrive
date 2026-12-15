@@ -169,7 +169,7 @@ async fn the_plan_cache_writes_read_back_and_the_listings_skip_tenants_not_activ
 }
 
 #[tokio::test]
-async fn corrections_snapshots_and_the_reconcile_listing() {
+async fn corrections_and_the_reconcile_listing() {
     let Some(db) = shard_db().await else { return };
     let (a, b, c) = (
         insert_tenant(&db, 1).await,
@@ -232,6 +232,15 @@ async fn corrections_snapshots_and_the_reconcile_listing() {
     tx.usage().reset_peak(a).await.unwrap();
     assert_eq!(tx.usage().tenant(a).await.unwrap().unwrap().peak, 30);
 
+    tx.commit().await.unwrap();
+}
+
+#[tokio::test]
+async fn snapshots_insert_once_per_day_list_by_organization_and_prune() {
+    let Some(db) = shard_db().await else { return };
+    let (a, b) = (insert_tenant(&db, 1).await, insert_tenant(&db, 2).await);
+    let uow = PgUnitOfWork::new(&db);
+    let mut tx = uow.begin().await.unwrap();
     let snapshot = |day| UsageSnapshot {
         tenant: a,
         day,
