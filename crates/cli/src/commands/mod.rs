@@ -14,6 +14,7 @@ pub mod request;
 pub mod rm;
 pub mod share;
 pub mod sync;
+pub mod usage;
 
 use std::time::Duration;
 
