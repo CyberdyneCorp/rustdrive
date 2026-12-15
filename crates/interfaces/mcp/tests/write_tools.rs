@@ -621,3 +621,49 @@ async fn a_move_or_link_with_nothing_valid_to_do_is_an_invalid_request() {
         "invalid_request"
     );
 }
+
+/// Quotas task 4.7: a write past the tenant's limit is refused with REST's figures and
+/// creates nothing; reading at the limit still works.
+#[tokio::test]
+async fn an_upload_past_the_limit_is_refused_with_the_figures_and_reads_still_work() {
+    let world = FakeWorld::new();
+    let fx = fixture(&world).await;
+    let mcp = Mcp::start(world).await;
+    let agent = mcp.client(AGENT, WRITE).await;
+    let args = json!({"parentId": fx.root.id.as_uuid(), "name": "hi.txt", "content": "hi"});
+    let hi = agent.ok("upload_file", args).await["file"]["id"].clone();
+    // "hello agent", "bob" and "hi": the tenant is exactly full.
+    let (tenant, now) = (mcp.world.tenant(), mcp.world.clock.now());
+    let state = mcp.world.uow.shared_state();
+    state.lock().await.usage.limit_tenant(tenant, Some(16), now);
+    let before = events(&mcp.world).await;
+
+    let args = json!({"parentId": fx.root.id.as_uuid(), "name": "more.txt", "content": "more"});
+    let result = agent.call("upload_file", args).await;
+    assert_eq!(result.is_error, Some(true), "{result:?}");
+    let body = result.structured_content.expect("a structured error");
+    assert_eq!(body["code"], "quota_exceeded", "{body}");
+    assert_eq!(body["scope"], "tenant", "{body}");
+    assert_eq!(body["freeBytes"], 0, "{body}");
+    assert_eq!(body["limitBytes"], 16, "{body}");
+    assert_eq!(body["usedBytes"], 16, "{body}");
+    assert_eq!(body["requiredBytes"], 4, "{body}");
+    let detail = body["detail"].as_str().unwrap();
+    assert!(
+        detail.contains("the organization's storage limit"),
+        "{detail}"
+    );
+    assert!(detail.contains("0 of 16 bytes free"), "{detail}");
+    let state = mcp.world.uow.state().await;
+    let created = state
+        .tree
+        .nodes
+        .values()
+        .any(|n| n.name.as_str() == "more.txt");
+    drop(state);
+    assert!(!created, "no file created");
+    assert_eq!(events(&mcp.world).await, before);
+
+    let read = agent.ok("read_file", json!({"fileId": hi})).await;
+    assert_eq!(read["text"], "hi", "{read}");
+}

@@ -7,11 +7,13 @@
 use async_trait::async_trait;
 use rustdrive_application::AppError;
 use rustdrive_application::ports::shard_reports::ShardReports;
-use rustdrive_application::tenancy::reports::{AuditState, JobBacklog, TenantUsage};
+use rustdrive_application::tenancy::reports::{
+    AuditState, JobBacklog, QuotaFigures, TenantUsage, UsageSnapshotRow,
+};
 use rustdrive_domain::shard::{PlacementEpoch, Residency, RouteKey, RoutingKeyKind, ShardId};
-use rustdrive_domain::{OrgId, TenantId};
+use rustdrive_domain::{Level, OrgId, PlanName, PlanStatus, TenantId};
 use sqlx::PgPool;
-use sqlx::types::time::OffsetDateTime;
+use sqlx::types::time::{Date, OffsetDateTime};
 use uuid::Uuid;
 
 use crate::db::Database;
@@ -192,37 +194,61 @@ impl ShardAdmin {
         self.usage_among(None).await
     }
 
-    /// [`Self::usage`] of the served tenants, or of those among `tenants`.
+    /// [`Self::usage`] of the served tenants, or of those among `tenants`: the physical
+    /// blobs and bytes, and the quota figures (logical bytes, effective limit, plan, level) of
+    /// `tenant_usage` and `tenant_quotas`; a tenant without those rows has none.
     async fn usage_among(&self, tenants: Option<Vec<Uuid>>) -> Result<Vec<TenantUsage>, AppError> {
-        type Row = (Uuid, String, String, Option<i64>, i64, i64);
-        let rows: Vec<Row> = sqlx::query_as(
-            "SELECT t.id, t.org_id, r.state, t.quota_bytes,
+        let rows: Vec<UsageRow> = sqlx::query_as(
+            "SELECT t.id, t.org_id, r.state,
                     count(b.id) FILTER (WHERE b.state = 'active'),
-                    coalesce(sum(b.size) FILTER (WHERE b.state = 'active'), 0)::bigint
+                    coalesce(sum(b.size) FILTER (WHERE b.state = 'active'), 0)::bigint,
+                    coalesce(q.override_bytes, q.plan_limit_bytes),
+                    coalesce(u.logical_bytes, 0), q.plan, q.plan_status,
+                    coalesce(u.level, 0::smallint)
              FROM tenant_residency r
              JOIN tenants t ON t.id = r.tenant_id
              LEFT JOIN blobs b ON b.tenant_id = t.id
+             LEFT JOIN tenant_usage u ON u.tenant_id = t.id
+             LEFT JOIN tenant_quotas q ON q.tenant_id = t.id
              WHERE r.state IN ('active', 'fenced')
                AND ($1::uuid[] IS NULL OR t.id = ANY($1))
-             GROUP BY t.id, t.org_id, r.state, t.quota_bytes
+             GROUP BY t.id, t.org_id, r.state, q.override_bytes, q.plan_limit_bytes,
+                      u.logical_bytes, q.plan, q.plan_status, u.level
              ORDER BY t.org_id",
         )
         .bind(tenants)
         .fetch_all(&self.pool)
         .await
         .map_err(db_err)?;
-        rows.into_iter()
-            .map(|(tenant, org, state, quota, blobs, bytes)| {
-                Ok(TenantUsage {
-                    tenant: TenantId::from_uuid(tenant),
-                    org: OrgId::new(org),
-                    residency: residency(&state)?,
-                    blobs: unsigned(blobs),
-                    bytes: unsigned(bytes),
-                    quota_bytes: quota.map(unsigned),
-                })
-            })
-            .collect()
+        rows.into_iter().map(usage_of_row).collect()
+    }
+
+    /// The daily usage snapshots of the served tenants among `tenants` from `from` to `to`,
+    /// by organization then day (quotas Q17).
+    async fn snapshots_among(
+        &self,
+        tenants: Vec<Uuid>,
+        from: Date,
+        to: Date,
+    ) -> Result<Vec<UsageSnapshotRow>, AppError> {
+        let rows: Vec<SnapshotRow> = sqlx::query_as(
+            "SELECT s.tenant_id, t.org_id, s.day, s.logical_bytes, s.peak_bytes,
+                    s.reserved_bytes, s.physical_bytes, s.versions, s.plan, s.limit_bytes,
+                    s.taken_at
+             FROM usage_snapshots s
+             JOIN tenants t ON t.id = s.tenant_id
+             JOIN tenant_residency r ON r.tenant_id = s.tenant_id
+             WHERE r.state IN ('active', 'fenced') AND s.tenant_id = ANY($1)
+               AND s.day BETWEEN $2 AND $3
+             ORDER BY t.org_id, s.day",
+        )
+        .bind(tenants)
+        .bind(from)
+        .bind(to)
+        .fetch_all(&self.pool)
+        .await
+        .map_err(db_err)?;
+        Ok(rows.into_iter().map(snapshot_of_row).collect())
     }
 
     /// `report jobs`: queued, running and dead jobs of the served tenants, by kind.
@@ -331,6 +357,80 @@ impl ShardReports for ShardAdmin {
 
     async fn audit_states_of(&self, tenants: &[TenantId]) -> Result<Vec<AuditState>, AppError> {
         self.audit_states_among(Some(uuids(tenants))).await
+    }
+
+    async fn usage_snapshots_of(
+        &self,
+        tenants: &[TenantId],
+        from: Date,
+        to: Date,
+    ) -> Result<Vec<UsageSnapshotRow>, AppError> {
+        self.snapshots_among(uuids(tenants), from, to).await
+    }
+}
+
+/// A `report usage` row: tenant, organization, residency, live blobs and their bytes, the
+/// effective limit, logical bytes, plan, plan status and level.
+type UsageRow = (
+    Uuid,
+    String,
+    String,
+    i64,
+    i64,
+    Option<i64>,
+    i64,
+    Option<String>,
+    Option<String>,
+    i16,
+);
+
+fn usage_of_row(row: UsageRow) -> Result<TenantUsage, AppError> {
+    let (tenant, org, state, blobs, bytes, limit, logical, plan, status, level) = row;
+    Ok(TenantUsage {
+        tenant: TenantId::from_uuid(tenant),
+        org: OrgId::new(org),
+        residency: residency(&state)?,
+        blobs: unsigned(blobs),
+        bytes: unsigned(bytes),
+        quota_bytes: limit.map(unsigned),
+        quota: QuotaFigures {
+            logical_bytes: unsigned(logical),
+            plan: plan.and_then(|p| PlanName::parse(&p).ok()),
+            plan_status: status.as_deref().and_then(PlanStatus::parse),
+            level: Level::from_percent(u8::try_from(level).unwrap_or(0)),
+        },
+    })
+}
+
+/// A `usage_snapshots` row with the tenant's organization.
+type SnapshotRow = (
+    Uuid,
+    String,
+    Date,
+    i64,
+    i64,
+    i64,
+    i64,
+    i64,
+    Option<String>,
+    Option<i64>,
+    OffsetDateTime,
+);
+
+fn snapshot_of_row(row: SnapshotRow) -> UsageSnapshotRow {
+    let (tenant, org, day, logical, peak, reserved, physical, versions, plan, limit, at) = row;
+    UsageSnapshotRow {
+        tenant: TenantId::from_uuid(tenant),
+        org: OrgId::new(org),
+        day,
+        logical_bytes: unsigned(logical),
+        peak_bytes: unsigned(peak),
+        reserved_bytes: unsigned(reserved),
+        physical_bytes: unsigned(physical),
+        versions: unsigned(versions),
+        plan: plan.and_then(|p| PlanName::parse(&p).ok()),
+        limit_bytes: limit.map(unsigned),
+        taken_at: at,
     }
 }
 

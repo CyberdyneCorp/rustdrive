@@ -1,0 +1,87 @@
+{
+  "db_name": "PostgreSQL",
+  "query": "SELECT subject_id, logical_bytes, reserved_bytes, cap_bytes, level,\n                      CASE WHEN $2 THEN COALESCE(cap_bytes, -1) ELSE logical_bytes END\n                          AS \"sort_key!\"\n               FROM user_usage\n               WHERE tenant_id = $1\n                 AND ($3::bigint IS NULL\n                      OR CASE WHEN $2 THEN COALESCE(cap_bytes, -1) ELSE logical_bytes END < $3\n                      OR (CASE WHEN $2 THEN COALESCE(cap_bytes, -1) ELSE logical_bytes END = $3\n                          AND subject_id > $4))\n               ORDER BY 6 DESC, subject_id\n               LIMIT $5",
+  "describe": {
+    "columns": [
+      {
+        "ordinal": 0,
+        "name": "subject_id",
+        "type_info": "Text",
+        "origin": {
+          "Table": {
+            "table": "user_usage",
+            "name": "subject_id"
+          }
+        }
+      },
+      {
+        "ordinal": 1,
+        "name": "logical_bytes",
+        "type_info": "Int8",
+        "origin": {
+          "Table": {
+            "table": "user_usage",
+            "name": "logical_bytes"
+          }
+        }
+      },
+      {
+        "ordinal": 2,
+        "name": "reserved_bytes",
+        "type_info": "Int8",
+        "origin": {
+          "Table": {
+            "table": "user_usage",
+            "name": "reserved_bytes"
+          }
+        }
+      },
+      {
+        "ordinal": 3,
+        "name": "cap_bytes",
+        "type_info": "Int8",
+        "origin": {
+          "Table": {
+            "table": "user_usage",
+            "name": "cap_bytes"
+          }
+        }
+      },
+      {
+        "ordinal": 4,
+        "name": "level",
+        "type_info": "Int2",
+        "origin": {
+          "Table": {
+            "table": "user_usage",
+            "name": "level"
+          }
+        }
+      },
+      {
+        "ordinal": 5,
+        "name": "sort_key!",
+        "type_info": "Int8",
+        "origin": "Expression"
+      }
+    ],
+    "parameters": {
+      "Left": [
+        "Uuid",
+        "Bool",
+        "Int8",
+        "Text",
+        "Int8"
+      ]
+    },
+    "nullable": [
+      false,
+      false,
+      false,
+      true,
+      false,
+      null
+    ]
+  },
+  "hash": "2d62dd0d4ce0a792cea32935388a008384065d2779ef510afe6337db3f57fa2b"
+}

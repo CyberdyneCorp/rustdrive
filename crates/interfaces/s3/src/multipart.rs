@@ -18,7 +18,7 @@ use rustdrive_application::usecases::s3_multipart::{
     self as writes, CompleteError, CompleteMultipart, NewMultipart, NewPart, ObjectMetadata,
     PartsError, RequestedPart, UploadListing, UploadRef, abort_multipart, create_multipart,
     finish_completion, list_parts as parts_of, list_uploads, prepare_completion,
-    upload_part as stage_part,
+    upload_part_declared as stage_part,
 };
 use rustdrive_domain::MultipartId;
 use s3s::dto::{
@@ -82,8 +82,9 @@ pub async fn upload_part(
     let principal = auth::principal(gateway, &req).await?;
     let gateway = &gateway.route(&principal).await?;
     let input = req.input;
-    // Checked before anything is stored; the body's own length is enforced by s3s.
-    content_length(input.content_length, input.body.as_ref())?;
+    // Checked before anything is stored; the body's own length is enforced by s3s. The
+    // declared length is also the part's quota fast check.
+    let len = content_length(input.content_length, input.body.as_ref())?;
     let upload = upload_ref(
         gateway,
         &principal,
@@ -97,7 +98,7 @@ pub async fn upload_part(
         number: part_number(input.part_number)?,
         body: request_body(input.body),
     };
-    let part = stage_part(gateway.services(), &principal, cmd)
+    let part = stage_part(gateway.services(), &principal, cmd, Some(len))
         .await
         .map_err(|e| upload_error(&e))?;
     Ok(S3Response::new(UploadPartOutput {
@@ -134,9 +135,10 @@ pub async fn upload_part_copy(
     let content = download::locate(s, &principal.ctx, source.id, None)
         .await
         .map_err(|e| s3_error(&e))?;
-    if let Some(range) = &range {
-        within_source(range, content.version.size)?;
-    }
+    let len = match &range {
+        Some(range) => within_source(range, content.version.size)?,
+        None => content.version.size,
+    };
     let opened = download::open(s, &content, range)
         .await
         .map_err(|e| s3_error(&e))?;
@@ -145,7 +147,7 @@ pub async fn upload_part_copy(
         number,
         body: plaintext_body(opened.body),
     };
-    let part = stage_part(s, &principal, cmd)
+    let part = stage_part(s, &principal, cmd, Some(len))
         .await
         .map_err(|e| upload_error(&e))?;
     Ok(S3Response::new(UploadPartCopyOutput {
@@ -363,12 +365,13 @@ fn copy_range(header: &str) -> S3Result<RangeSpec> {
 
 /// A copy range must lie inside the source: unlike a `Range` header, S3 does not shorten it
 /// to the object, it answers `InvalidRange` (s3-tests `test_multipart_copy_invalid_range`).
-fn within_source(range: &RangeSpec, size: u64) -> S3Result<()> {
+/// Returns the range's length.
+fn within_source(range: &RangeSpec, size: u64) -> S3Result<u64> {
     match *range {
         RangeSpec::FromTo {
             start,
             end_inclusive,
-        } if start <= end_inclusive && end_inclusive < size => Ok(()),
+        } if start <= end_inclusive && end_inclusive < size => Ok(end_inclusive - start + 1),
         _ => Err(s3_error!(
             InvalidRange,
             "x-amz-copy-source-range must lie within the source object"

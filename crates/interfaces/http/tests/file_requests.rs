@@ -287,6 +287,33 @@ async fn each_refused_upload_has_its_status() {
 }
 
 #[tokio::test]
+async fn an_upload_past_the_creators_quota_is_a_generic_507_without_figures() {
+    use rustdrive_application::ports::Clock as _;
+
+    let env = env().await;
+    let (_, token) = env.create(json!({"title": "Contracts"})).await;
+    {
+        let now = env.world.clock.now();
+        let state = env.world.uow.shared_state();
+        let mut state = state.lock().await;
+        state.usage.limit_tenant(env.world.tenant(), Some(10), now);
+    }
+    let res = env.upload(&token, "contract.pdf", PDF).await;
+    let status = res.status();
+    let body = body_json(res).await;
+    assert_eq!(status, StatusCode::INSUFFICIENT_STORAGE, "{body}");
+    assert_eq!(body["code"], "quota_exceeded");
+    for figure in ["scope", "limitBytes", "usedBytes", "requiredBytes"] {
+        assert!(body.get(figure).is_none(), "{figure} leaks: {body}");
+    }
+    let detail = body["detail"].as_str().unwrap();
+    assert!(
+        !detail.contains("10") && !detail.contains("bytes"),
+        "{detail}"
+    );
+}
+
+#[tokio::test]
 async fn a_sign_in_request_needs_a_valid_bearer_token() {
     let env = env().await;
     let (_, token) = env

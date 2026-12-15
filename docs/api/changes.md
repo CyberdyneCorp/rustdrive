@@ -95,6 +95,7 @@ The feed is authorized when it is read, not when the change was made:
 - `driveId` for a drive the caller cannot read answers **404** `not_found`, like any other endpoint (decision A15), and records an `authz.denied` event.
 - Denials, key operations and admin actions never appear (decision A5); they are in the audit log.
 - `file.starred` and `file.unstarred` reach only the user who starred.
+- The storage level events `quota.warning`, `quota.exceeded` and `quota.cleared` belong to no drive. They reach holders of `drive.admin.quotas`, and an event about one user's cap (`scope: "user"`) also reaches the user it names (`subject`). They are never in a feed narrowed to a `driveId`. Their fields are `scope`, `level`, `previousLevel`, `usedBytes`, `limitBytes`, and `plan` or `subject` ([storage quotas](../quotas.md#levels-and-events)).
 
 ## Cursors
 

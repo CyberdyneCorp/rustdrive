@@ -108,6 +108,15 @@ pub(crate) fn app_error(err: &AppError) -> CallToolResult {
     if let Some(after) = err.retry_after() {
         body["retryAfterSeconds"] = json!(after.as_secs().max(1));
     }
+    // A storage quota refusal carries the figures REST's problem carries; the detail names
+    // the scope and the free bytes.
+    if let Some(refusal) = err.quota_refusal() {
+        body["scope"] = json!(refusal.scope.as_str());
+        body["freeBytes"] = json!(refusal.free_bytes());
+        body["limitBytes"] = json!(refusal.limit_bytes);
+        body["usedBytes"] = json!(refusal.used_bytes);
+        body["requiredBytes"] = json!(refusal.required_bytes);
+    }
     CallToolResult::structured_error(body)
 }
 

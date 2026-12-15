@@ -1444,7 +1444,39 @@ fn product_rows() -> Vec<ProductRow> {
     ]
     .into_iter()
     .chain(hook_product_rows())
+    .chain(usage_product_rows())
     .collect()
+}
+
+/// Tenant usage administration (`drive.admin.quotas`, quotas Q15). A cap names a subject the
+/// matrix tenant may not have as a user: 422 `invalid_subject` past the check.
+fn usage_product_rows() -> Vec<ProductRow> {
+    let r = |op, allowed, call| ProductRow {
+        op,
+        permission: Permission::AdminQuotas,
+        allowed,
+        call,
+    };
+    let strict = Allowed::Success;
+    let subject = Allowed::Or(&[422]);
+    vec![
+        r("getAdminUsage", strict, || Call::get("/v1/admin/usage")),
+        r("listUserUsage", strict, || {
+            Call::get("/v1/admin/usage/users")
+        }),
+        r("putUserCap", subject, || {
+            Call::new(Method::PUT, "/v1/admin/usage/users/bob/cap").json(json!({"capBytes": 5}))
+        }),
+        r("deleteUserCap", subject, || {
+            Call::new(Method::DELETE, "/v1/admin/usage/users/bob/cap")
+        }),
+        r("refreshPlan", strict, || {
+            Call::new(Method::POST, "/v1/admin/usage/refresh-plan")
+        }),
+        r("listUsageSnapshots", strict, || {
+            Call::get("/v1/admin/usage/snapshots")
+        }),
+    ]
 }
 
 /// Phase 5 hook administration (`drive.admin.hooks`): unknown IDs reach the use case and are
@@ -1523,6 +1555,10 @@ fn catalog_rows() -> Vec<CatalogRow> {
     let everyone: &'static [TokenRole] = &[Admin, Member, Guest];
     let unknown = Allowed::Or(&[404]);
     vec![
+        // Every member and guest reads the tenant's figure and their own (quotas Q15).
+        r("getUsage", everyone, Allowed::Success, || {
+            Call::get("/v1/usage")
+        }),
         r("listLabels", everyone, Allowed::Success, || {
             Call::get("/v1/labels")
         }),
@@ -1831,7 +1867,7 @@ fn grants(role: Role) -> rustdrive_application::ports::auth::Grants {
     }
 }
 
-fn operator_rows() -> [(&'static str, &'static str); 8] {
+fn operator_rows() -> [(&'static str, &'static str); 9] {
     [
         ("getOperatorOverview", "/v1/operator/overview"),
         ("listOperatorShards", "/v1/operator/shards"),
@@ -1843,6 +1879,7 @@ fn operator_rows() -> [(&'static str, &'static str); 8] {
             "/v1/operator/moves/00000000-0000-0000-0000-00000000beef",
         ),
         ("getOperatorUsage", "/v1/operator/usage"),
+        ("getOperatorUsageSnapshots", "/v1/operator/usage/snapshots"),
         ("getOperatorJobs", "/v1/operator/jobs"),
     ]
 }

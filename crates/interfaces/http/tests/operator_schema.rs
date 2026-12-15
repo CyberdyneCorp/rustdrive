@@ -75,6 +75,11 @@ const ALLOWLIST: &[(&str, &[&str])] = &[
             "bytes",
             "blobs",
             "quotaBytes",
+            "logicalBytes",
+            "limitBytes",
+            "plan",
+            "planStatus",
+            "level",
             "routingKeys",
         ],
     ),
@@ -95,6 +100,11 @@ const ALLOWLIST: &[(&str, &[&str])] = &[
             "bytes",
             "blobs",
             "quotaBytes",
+            "logicalBytes",
+            "limitBytes",
+            "plan",
+            "planStatus",
+            "level",
             "audit",
             "moves",
             "shardsFailed",
@@ -158,7 +168,42 @@ const ALLOWLIST: &[(&str, &[&str])] = &[
     ("ShardUsage", &["shard", "bytes", "blobs", "tenants"]),
     (
         "TopTenant",
-        &["tenantId", "orgId", "shard", "bytes", "blobs", "quotaBytes"],
+        &[
+            "tenantId",
+            "orgId",
+            "shard",
+            "bytes",
+            "blobs",
+            "quotaBytes",
+            "logicalBytes",
+            "limitBytes",
+            "plan",
+            "planStatus",
+            "level",
+        ],
+    ),
+    // Quotas (Q15, Q17): a plan is an installation's configured name, never tenant content.
+    ("PlanStatus", &[]),
+    (
+        "OperatorUsageSnapshotPage",
+        &["generatedAt", "snapshots", "nextPageToken", "shardsFailed"],
+    ),
+    (
+        "OperatorUsageSnapshot",
+        &[
+            "orgId",
+            "tenantId",
+            "shard",
+            "day",
+            "usedBytes",
+            "peakBytes",
+            "pendingBytes",
+            "physicalBytes",
+            "versions",
+            "plan",
+            "limitBytes",
+            "takenAt",
+        ],
     ),
     ("OperatorJobs", &["generatedAt", "rows", "shardsFailed"]),
     (
@@ -314,7 +359,7 @@ fn every_operator_operation_is_a_get_needing_the_admin_scope() {
         .iter()
         .filter(|(p, _)| p.starts_with("/v1/operator"))
         .collect();
-    assert_eq!(paths.len(), 8);
+    assert_eq!(paths.len(), 9);
     for (path, item) in paths {
         let methods: Vec<&String> = item.as_object().unwrap().keys().collect();
         assert_eq!(methods, ["get"], "{path}");

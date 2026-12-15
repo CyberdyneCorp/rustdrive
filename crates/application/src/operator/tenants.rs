@@ -49,7 +49,7 @@ async fn load_page(
         .items
         .into_iter()
         .map(|p| TenantRow {
-            size: sizes.get(&p.tenant).copied(),
+            size: sizes.get(&p.tenant).cloned(),
             routes: routes.get(&p.tenant).copied().unwrap_or_default(),
             tenant: p.tenant,
             org: p.org,
@@ -130,7 +130,7 @@ async fn load_tenant(
     let org_of = |_: TenantId| Some(p.org.clone());
     Ok(TenantDetail {
         generated_at: s.clock.now(),
-        size: sizes(&usage).get(&p.tenant).copied(),
+        size: sizes(&usage).get(&p.tenant).cloned(),
         audit: audit_of(&audit, p.tenant),
         moves: moves
             .into_iter()
@@ -147,7 +147,7 @@ async fn load_tenant(
 }
 
 /// The tenants of `placements` grouped by the shard their placement names.
-fn by_shard(placements: &[Placement]) -> Vec<(ShardId, Vec<TenantId>)> {
+pub(super) fn by_shard(placements: &[Placement]) -> Vec<(ShardId, Vec<TenantId>)> {
     let mut groups: BTreeMap<ShardId, Vec<TenantId>> = BTreeMap::new();
     for p in placements {
         groups.entry(p.shard.clone()).or_default().push(p.tenant);
@@ -165,6 +165,7 @@ fn sizes(report: &PartialReport<TenantUsage>) -> BTreeMap<TenantId, TenantSize> 
                 bytes: u.bytes,
                 blobs: u.blobs,
                 quota_bytes: u.quota_bytes,
+                quota: u.quota.clone(),
             };
             (u.tenant, size)
         })

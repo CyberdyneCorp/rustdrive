@@ -42,6 +42,8 @@ pub mod arweave;
 pub mod credits;
 pub mod ipfs;
 pub mod sites;
+// Quotas and usage metering (decision Q15).
+pub mod usage;
 
 use std::sync::Arc;
 use std::time::Duration;

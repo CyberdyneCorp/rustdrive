@@ -28,7 +28,7 @@ POST /v1/webhooks
 
 - `targetUrl` is an absolute `https://` URL of at most 2,048 characters, without user information or fragment. Its host is written in ASCII (punycode for internationalized names). A malformed URL is **400** `invalid_request`.
 - The egress guard checks the target before anything is stored, and again on every change of `targetUrl`: plain `http`, a host outside the tenant's egress allowlist, a host that resolves to a private, loopback, link-local, unique-local, multicast or cloud metadata address, or one that does not resolve, is **422** `egress_blocked`. The answer names the class of refusal (`scheme`, `not_allowlisted`, `private_address`, `unresolvable`, `url`), never a resolved address. A guard that cannot decide answers **503** `unavailable`; a target is never accepted unchecked.
-- `filter` is optional; each of its lists holds at most 50 entries, and an empty or absent list does not restrict. `driveIds` and `folderIds` must name drives and folders the caller can read (**404** otherwise, as for any unreadable node); a folder matches its whole subtree. `kinds` are change-feed kinds that readers see (`file.created`, `file.renamed`, `hook.completed`, …); an unknown kind, an audit-only kind such as `webhook.created`, or an actor-only kind such as `file.starred` is **400**. `mimeTypes` are `type/subtype` or `type/*`, matched ignoring case and parameters.
+- `filter` is optional; each of its lists holds at most 50 entries, and an empty or absent list does not restrict. `driveIds` and `folderIds` must name drives and folders the caller can read (**404** otherwise, as for any unreadable node); a folder matches its whole subtree. `kinds` are change-feed kinds that readers see (`file.created`, `file.renamed`, `hook.completed`, …) and the storage level events (`quota.warning`, `quota.exceeded`, `quota.cleared`); an unknown kind, an audit-only kind such as `webhook.created`, or an actor-only kind such as `file.starred` is **400**. `mimeTypes` are `type/subtype` or `type/*`, matched ignoring case and parameters.
 - A subscription receives only events committed after it was created.
 
 The answer carries the signing secret, `whsec_` followed by the base64 of 32 random bytes (the Standard Webhooks format), with `Cache-Control: no-store`. It is shown this once: the server keeps it sealed under the tenant's key and no later read returns it. Store it in the receiver's configuration; to change it, delete the subscription and create a new one.
@@ -47,7 +47,7 @@ A subscription is `active` or `disabled`, with `disabledReason` `owner` (disable
 
 ## Deliveries
 
-Each delivery is an HTTPS POST of `{"type": <kind>, "timestamp": <event time>, "data": <the change-feed entry>}` signed per the [Standard Webhooks](https://www.standardwebhooks.com/) specification: `webhook-id` (`msg_` and the hex SHA-256 of the subscription ID and the event's sequence number), `webhook-timestamp` (the attempt's Unix time) and `webhook-signature` (`v1,` and the base64 HMAC-SHA256, keyed with the secret's bytes after `whsec_`, of `webhook-id.webhook-timestamp.body`). Bodies carry IDs and changed fields, never file content. Before every attempt the server checks that the subscription is active and that its owner still holds `drive.webhooks.manage` and can read the event's file; otherwise nothing is sent and the attempt is logged `skipped_unauthorized`. A 2xx answer succeeds; anything else, including a redirect, which is never followed, is retried after 30 s, 2 min, 10 min, 30 min, 1 h and then hourly, until the failure window disables the subscription. A target the egress guard refuses at delivery time is logged `blocked_egress` and not retried.
+Each delivery is an HTTPS POST of `{"type": <kind>, "timestamp": <event time>, "data": <the change-feed entry>}` signed per the [Standard Webhooks](https://www.standardwebhooks.com/) specification: `webhook-id` (`msg_` and the hex SHA-256 of the subscription ID and the event's sequence number), `webhook-timestamp` (the attempt's Unix time) and `webhook-signature` (`v1,` and the base64 HMAC-SHA256, keyed with the secret's bytes after `whsec_`, of `webhook-id.webhook-timestamp.body`). Bodies carry IDs and changed fields, never file content. Before every attempt the server checks that the subscription is active and that its owner still holds `drive.webhooks.manage` and can read the event's file; otherwise nothing is sent and the attempt is logged `skipped_unauthorized`. A storage level event belongs to no drive or file: only subscriptions without `driveIds`, `folderIds` or `mimeTypes` receive it, and its owner must hold `drive.admin.quotas`, or be the user a cap event names, at each attempt. A 2xx answer succeeds; anything else, including a redirect, which is never followed, is retried after 30 s, 2 min, 10 min, 30 min, 1 h and then hourly, until the failure window disables the subscription. A target the egress guard refuses at delivery time is logged `blocked_egress` and not retried.
 
 ## Verifying a delivery
 
@@ -111,5 +111,16 @@ if __name__ == "__main__":
 ```
 
 ## Events
+
+The storage level events are delivered like any change; `data.fields` holds `scope` (`tenant` or `user`), `level`, `previousLevel`, `usedBytes`, `limitBytes`, and `plan` (tenant) or `subject` (user):
+
+```json
+{"type": "quota.warning", "timestamp": "2026-12-15T09:12:44Z",
+ "data": {"kind": "quota.warning", "fileId": null, "driveId": null, "actor": "user-123", "at": "2026-12-15T09:12:44Z",
+          "fields": {"scope": "tenant", "level": 80, "previousLevel": 0, "usedBytes": 812345678, "limitBytes": 1000000000, "plan": "pro"}}}
+```
+
+`quota.plan_changed`, `quota.override_set`, `quota.cap_set` and `usage.corrected` are audit-only and never delivered.
+
 
 Creating, updating, disabling, deleting and replaying a subscription write the audited `webhook.created`, `webhook.updated` (with `changes`: the changed fields), `webhook.disabled` (with `reason`), `webhook.deleted` and `webhook.replayed` (with `generation`, `from_seq` and `up_to_seq`) events. Each names the actor, the `subscription_id`, the `owner` and the target's host, never its path, its query or the secret. They are audit-only and never in the change feed.

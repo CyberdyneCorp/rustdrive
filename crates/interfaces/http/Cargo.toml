@@ -25,6 +25,7 @@ rustdrive-domain.workspace = true
 serde.workspace = true
 serde_json.workspace = true
 sha2.workspace = true
+time.workspace = true
 tokio.workspace = true
 tower.workspace = true
 tower-http.workspace = true
@@ -38,7 +39,6 @@ base64.workspace = true
 async-trait.workspace = true
 http-body-util.workspace = true
 reqwest.workspace = true
-time.workspace = true
 rustdrive-application = { workspace = true, features = ["fakes"] }
 # The authorization matrix (tests/authz_matrix.rs) runs again on a live Pyloros when configured.
 rustdrive-auth-pyloros.workspace = true

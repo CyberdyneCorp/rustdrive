@@ -482,7 +482,29 @@ fn endpoints() -> Vec<Endpoint> {
     .chain(protocol_endpoints())
     .chain(phase_five_endpoints())
     .chain(phase_six_endpoints())
+    .chain(usage_endpoints())
     .collect()
+}
+
+/// Storage usage (quotas): every role reads `/v1/usage`; the tenant admin's routes need
+/// `drive.admin.quotas` and the admin scope (a cap also the write scope, checked after).
+fn usage_endpoints() -> Vec<Endpoint> {
+    use Method as M;
+    use Permission as P;
+    use Scope::{Admin as SA, Read as SR};
+    let admin_only = [true, false, false];
+    let cap = "/v1/admin/usage/users/carol/cap";
+    vec![
+        ep(M::GET, "/v1/usage", SR),
+        ep(M::GET, "/v1/admin/usage", SA).needs(P::AdminQuotas, admin_only),
+        ep(M::GET, "/v1/admin/usage/users", SA).needs(P::AdminQuotas, admin_only),
+        ep(M::PUT, cap, SA)
+            .json(r#"{"capBytes":5}"#)
+            .needs(P::AdminQuotas, admin_only),
+        ep(M::DELETE, cap, SA).needs(P::AdminQuotas, admin_only),
+        ep(M::POST, "/v1/admin/usage/refresh-plan", SA).needs(P::AdminQuotas, admin_only),
+        ep(M::GET, "/v1/admin/usage/snapshots", SA).needs(P::AdminQuotas, admin_only),
+    ]
 }
 
 const WEBHOOK: &str = "/v1/webhooks/0190a5e0-0000-7000-8000-00000000000d";

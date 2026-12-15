@@ -27,7 +27,22 @@ pub struct EventQuery {
     /// and actor-only kinds (stars) are kept only when this caller is the actor. `None` returns
     /// every kind.
     pub visible_to: Option<SubjectId>,
+    /// Quota events (which belong to no drive) this caller may see, whatever `drives` says;
+    /// `None`: none, unless `visible_to` and `drives` are both `None`.
+    pub quota: Option<QuotaAudience>,
     pub limit: u16,
+}
+
+/// Who reads quota events (quotas Q14): a holder of `drive.admin.quotas` sees every one; any
+/// other caller (`visible_to`) only the user-scope events naming them.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct QuotaAudience {
+    pub admin: bool,
+}
+
+/// The user a user-scope quota event names (its `subject` field).
+pub fn quota_subject(event: &Event) -> Option<&str> {
+    event.payload.get("subject").and_then(|s| s.as_str())
 }
 
 impl EventQuery {
@@ -37,8 +52,18 @@ impl EventQuery {
         event.tenant == self.tenant
             && event.seq > self.after
             && event.seq <= self.up_to
-            && self.in_drives(event)
-            && self.visible(event)
+            && ((self.in_drives(event) && self.visible(event)) || self.quota_visible(event))
+    }
+
+    /// A quota event this query's [`QuotaAudience`] may see.
+    fn quota_visible(&self, event: &Event) -> bool {
+        let Some(audience) = self.quota else {
+            return false;
+        };
+        let named = |caller: &SubjectId| quota_subject(event) == Some(caller.as_str());
+        event.drive.is_none()
+            && event.kind.feed_visibility() == FeedVisibility::Quota
+            && (audience.admin || self.visible_to.as_ref().is_some_and(named))
     }
 
     fn in_drives(&self, event: &Event) -> bool {
@@ -55,7 +80,7 @@ impl EventQuery {
         match event.kind.feed_visibility() {
             FeedVisibility::Readers => true,
             FeedVisibility::Actor => event.actor.as_ref() == Some(caller),
-            // Quota events reach the feed with the quota endpoints (quotas group 4).
+            // Quota events only through `quota` (`quota_visible`).
             FeedVisibility::Hidden | FeedVisibility::Quota => false,
         }
     }

@@ -76,6 +76,7 @@ mod stars;
 mod tenants;
 mod uploads;
 mod usage;
+mod usage_reports;
 mod versions_read;
 mod versions_write;
 // Phase 5.

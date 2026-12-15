@@ -23,7 +23,7 @@ counts, no tenant existence, no data. The 403 keeps the `insufficient_scope` dia
 ## Endpoints
 
 Every endpoint is a `GET`. Every answer carries `generatedAt`. An answer that asks each shard
-(overview, tenants, tenant, usage, jobs) also carries `shardsFailed: [{shard, reason}]`. A shard
+(overview, tenants, tenant, usage, usage snapshots, jobs) also carries `shardsFailed: [{shard, reason}]`. A shard
 that does not answer within 5 s, that fails, or that this node does not serve ("not served by the
 answering node") is listed there, and its figures are left out of the answer. The other shards
 still answer. A `reason` holds at most 300 characters.
@@ -37,9 +37,42 @@ still answer. A `reason` holds at most 300 characters.
 | `/v1/operator/moves?state=unfinished\|finished\|all&pageSize&pageToken` | Moves, newest first, with the mode's step sequence (`steps`) and the current `stepIndex` |
 | `/v1/operator/moves/{moveId}` | One move plus `fencedAt`, `force`, `leaseHeld`, `startedBy`, a verification summary and, for online moves, `syncRestarts` and `pass1Chunks` |
 | `/v1/operator/usage?top` | Per shard: bytes, blobs and tenants; the `top` tenants by bytes (1 to 100, default 20) |
+| `/v1/operator/usage/snapshots?org&from&to&pageSize&pageToken` | Daily usage snapshots, by organization then day: `usedBytes`, `peakBytes`, `pendingBytes`, `physicalBytes`, `versions`, `plan`, `limitBytes`, `takenAt`, and the answering `shard` |
 | `/v1/operator/jobs` | Per shard and job kind: queued, running, dead and the oldest due age |
 
-`pageSize` is 1 to 500 (default 100). Page tokens are signed and bound to the query: a token from
+### Storage figures
+
+A tenant's `bytes` and `blobs` (tenants, tenant, usage `top`) are physical: its live blobs after
+deduplication, what the installation pays for. Next to them, from the tenant's quota rows on
+its shard ([quotas.md](../quotas.md)):
+
+| Field | Meaning |
+| --- | --- |
+| `logicalBytes` | Every stored version at its uploaded size, trash included: the figure the quota counts. `0` when the tenant has no usage row yet |
+| `limitBytes`, `quotaBytes` | The effective limit: the operator override, else the plan's limit. `null`: unlimited, or no quota row |
+| `plan` | The cached plan name, `null` when none was resolved |
+| `planStatus` | How the plan was resolved: `entitled`, `operator`, `fallback`, `unknown_plan` or `unauthorized` |
+| `level` | `0`, the warning level reached, or `100` |
+
+On tenants and tenant, every one of these is `null` when the tenant's shard did not answer.
+
+### Usage snapshots
+
+`/v1/operator/usage/snapshots` reads the `usage_snapshots` rows the daily snapshot job writes,
+with the physical bytes the tenant-facing history leaves out. `from` and `to` are UTC days
+(`YYYY-MM-DD`); `to` defaults to yesterday and `from` to 30 days before `to`. A range where
+`from` is after `to`, or longer than 400 days, answers 400 `invalid_request`.
+
+- With `org`, only that tenant's shard is asked; an unknown `org` answers 404.
+- Without it, the answer pages over placements in organization order: `pageSize` counts
+  tenants (1 to 100, default 20) and a page holds every day of the range for each of them, so
+  one tenant's days never straddle two pages. Each shard is asked once per page, and a shard
+  that does not answer is named in `shardsFailed`.
+
+A stored plan that is not a valid plan name reads as `null`, so the column never carries free
+text into the answer.
+
+`pageSize` is 1 to 500 (default 100) on the other lists. Page tokens are signed and bound to the query: a token from
 `?state=active` is refused (400) on `?state=moving`. An unknown `orgId` or `moveId` answers 404,
 and a malformed parameter answers 400.
 

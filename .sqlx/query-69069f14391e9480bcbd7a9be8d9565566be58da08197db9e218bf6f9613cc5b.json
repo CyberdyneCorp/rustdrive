@@ -1,0 +1,126 @@
+{
+  "db_name": "PostgreSQL",
+  "query": "SELECT day, logical_bytes, peak_bytes, reserved_bytes, physical_bytes, versions, plan,\n                    limit_bytes, taken_at\n             FROM usage_snapshots\n             WHERE tenant_id = $1 AND day BETWEEN $2 AND $3\n             ORDER BY day",
+  "describe": {
+    "columns": [
+      {
+        "ordinal": 0,
+        "name": "day",
+        "type_info": "Date",
+        "origin": {
+          "Table": {
+            "table": "usage_snapshots",
+            "name": "day"
+          }
+        }
+      },
+      {
+        "ordinal": 1,
+        "name": "logical_bytes",
+        "type_info": "Int8",
+        "origin": {
+          "Table": {
+            "table": "usage_snapshots",
+            "name": "logical_bytes"
+          }
+        }
+      },
+      {
+        "ordinal": 2,
+        "name": "peak_bytes",
+        "type_info": "Int8",
+        "origin": {
+          "Table": {
+            "table": "usage_snapshots",
+            "name": "peak_bytes"
+          }
+        }
+      },
+      {
+        "ordinal": 3,
+        "name": "reserved_bytes",
+        "type_info": "Int8",
+        "origin": {
+          "Table": {
+            "table": "usage_snapshots",
+            "name": "reserved_bytes"
+          }
+        }
+      },
+      {
+        "ordinal": 4,
+        "name": "physical_bytes",
+        "type_info": "Int8",
+        "origin": {
+          "Table": {
+            "table": "usage_snapshots",
+            "name": "physical_bytes"
+          }
+        }
+      },
+      {
+        "ordinal": 5,
+        "name": "versions",
+        "type_info": "Int8",
+        "origin": {
+          "Table": {
+            "table": "usage_snapshots",
+            "name": "versions"
+          }
+        }
+      },
+      {
+        "ordinal": 6,
+        "name": "plan",
+        "type_info": "Text",
+        "origin": {
+          "Table": {
+            "table": "usage_snapshots",
+            "name": "plan"
+          }
+        }
+      },
+      {
+        "ordinal": 7,
+        "name": "limit_bytes",
+        "type_info": "Int8",
+        "origin": {
+          "Table": {
+            "table": "usage_snapshots",
+            "name": "limit_bytes"
+          }
+        }
+      },
+      {
+        "ordinal": 8,
+        "name": "taken_at",
+        "type_info": "Timestamptz",
+        "origin": {
+          "Table": {
+            "table": "usage_snapshots",
+            "name": "taken_at"
+          }
+        }
+      }
+    ],
+    "parameters": {
+      "Left": [
+        "Uuid",
+        "Date",
+        "Date"
+      ]
+    },
+    "nullable": [
+      false,
+      false,
+      false,
+      false,
+      false,
+      false,
+      true,
+      true,
+      false
+    ]
+  },
+  "hash": "69069f14391e9480bcbd7a9be8d9565566be58da08197db9e218bf6f9613cc5b"
+}

@@ -11,6 +11,8 @@ use time::OffsetDateTime;
 use utoipa::{IntoParams, ToSchema};
 use uuid::Uuid;
 
+use crate::usage::PlanStatus;
+
 /// A shard that did not answer a fan-out within the time allowed. Its figures are left out of
 /// every total, never counted as zero.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, ToSchema)]
@@ -153,7 +155,22 @@ pub struct OperatorTenant {
     /// `null` when the tenant's shard did not answer (it is in `shardsFailed`).
     pub bytes: Option<u64>,
     pub blobs: Option<u64>,
+    /// The effective storage limit (operator override, else the plan's); `null`: unlimited.
     pub quota_bytes: Option<u64>,
+    /// Every stored version at its uploaded size, trash included (the tenant's figure);
+    /// `bytes` is the physical, deduplicated one. `null` when the shard did not answer.
+    #[serde(default)]
+    pub logical_bytes: Option<u64>,
+    /// The effective limit again, under its quotas name.
+    #[serde(default)]
+    pub limit_bytes: Option<u64>,
+    #[serde(default)]
+    pub plan: Option<String>,
+    #[serde(default)]
+    pub plan_status: Option<PlanStatus>,
+    /// `0`, a warning level or `100`.
+    #[serde(default)]
+    pub level: Option<u8>,
     pub routing_keys: RoutingKeyCounts,
 }
 
@@ -242,7 +259,22 @@ pub struct OperatorTenantDetail {
     pub state: String,
     pub bytes: Option<u64>,
     pub blobs: Option<u64>,
+    /// The effective storage limit (operator override, else the plan's); `null`: unlimited.
     pub quota_bytes: Option<u64>,
+    /// Every stored version at its uploaded size, trash included (the tenant's figure);
+    /// `bytes` is the physical, deduplicated one. `null` when the shard did not answer.
+    #[serde(default)]
+    pub logical_bytes: Option<u64>,
+    /// The effective limit again, under its quotas name.
+    #[serde(default)]
+    pub limit_bytes: Option<u64>,
+    #[serde(default)]
+    pub plan: Option<String>,
+    #[serde(default)]
+    pub plan_status: Option<PlanStatus>,
+    /// `0`, a warning level or `100`.
+    #[serde(default)]
+    pub level: Option<u8>,
     /// `null` when the tenant's shard did not answer.
     pub audit: Option<OperatorAuditState>,
     /// Newest first, at most 20.
@@ -322,7 +354,20 @@ pub struct TopTenant {
     pub shard: String,
     pub bytes: u64,
     pub blobs: u64,
+    /// The effective storage limit; `null`: unlimited.
     pub quota_bytes: Option<u64>,
+    /// Every stored version at its uploaded size; `bytes` is the physical figure.
+    #[serde(default)]
+    pub logical_bytes: u64,
+    /// The effective limit again, under its quotas name.
+    #[serde(default)]
+    pub limit_bytes: Option<u64>,
+    #[serde(default)]
+    pub plan: Option<String>,
+    #[serde(default)]
+    pub plan_status: Option<PlanStatus>,
+    #[serde(default)]
+    pub level: u8,
 }
 
 /// `GET /v1/operator/usage`.
@@ -365,6 +410,60 @@ pub struct OperatorJobs {
     pub generated_at: OffsetDateTime,
     pub rows: Vec<ShardJobs>,
     pub shards_failed: Vec<ShardFailed>,
+}
+
+/// One tenant's figures of one UTC day, with the physical bytes (quotas Q17).
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, ToSchema)]
+#[serde(rename_all = "camelCase")]
+pub struct OperatorUsageSnapshot {
+    pub org_id: String,
+    pub tenant_id: Uuid,
+    /// The shard that answered.
+    pub shard: String,
+    /// `YYYY-MM-DD`.
+    #[schema(example = "2026-12-14")]
+    pub day: String,
+    /// Logical bytes at the end of the day.
+    pub used_bytes: u64,
+    /// The day's highest logical bytes.
+    pub peak_bytes: u64,
+    pub pending_bytes: u64,
+    /// Live blobs' bytes after deduplication: the operator's cost.
+    pub physical_bytes: u64,
+    pub versions: u64,
+    pub plan: Option<String>,
+    pub limit_bytes: Option<u64>,
+    #[serde(with = "time::serde::rfc3339")]
+    pub taken_at: OffsetDateTime,
+}
+
+/// `GET /v1/operator/usage/snapshots`: the days of one page of tenants, by organization then
+/// day.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, ToSchema)]
+#[serde(rename_all = "camelCase")]
+pub struct OperatorUsageSnapshotPage {
+    #[serde(with = "time::serde::rfc3339")]
+    pub generated_at: OffsetDateTime,
+    pub snapshots: Vec<OperatorUsageSnapshot>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub next_page_token: Option<String>,
+    pub shards_failed: Vec<ShardFailed>,
+}
+
+/// `GET /v1/operator/usage/snapshots`.
+#[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize, IntoParams)]
+#[serde(rename_all = "camelCase")]
+#[into_params(parameter_in = Query, rename_all = "camelCase")]
+pub struct OperatorSnapshotsQuery {
+    /// One organization; absent: every tenant, a page of tenants at a time.
+    pub org: Option<String>,
+    /// First day, `YYYY-MM-DD`; default 30 days before `to`.
+    pub from: Option<String>,
+    /// Last day, `YYYY-MM-DD`; default yesterday (UTC). At most 400 days after `from`.
+    pub to: Option<String>,
+    /// Tenants per page: 1–100, default 20. Each page holds every day of its tenants.
+    pub page_size: Option<u16>,
+    pub page_token: Option<String>,
 }
 
 #[cfg(test)]
@@ -503,6 +602,11 @@ mod tests {
             bytes: None,
             blobs: None,
             quota_bytes: None,
+            logical_bytes: None,
+            limit_bytes: None,
+            plan: None,
+            plan_status: None,
+            level: None,
             routing_keys: RoutingKeyCounts {
                 share_link: 1,
                 ..RoutingKeyCounts::default()
@@ -528,7 +632,12 @@ mod tests {
             state: "moving".into(),
             bytes: Some(10),
             blobs: Some(1),
-            quota_bytes: None,
+            quota_bytes: Some(100),
+            logical_bytes: Some(40),
+            limit_bytes: Some(100),
+            plan: Some("pro".into()),
+            plan_status: Some(PlanStatus::Operator),
+            level: Some(0),
             audit: Some(OperatorAuditState {
                 head_seq: Some(9),
                 verified_seq: 8,
@@ -542,6 +651,35 @@ mod tests {
         let json = check(&detail);
         assert_eq!(json["audit"]["failedSeq"], 9);
         assert_eq!(json["moves"][0]["stepIndex"], 2);
+        assert_eq!(json["logicalBytes"], 40);
+        assert_eq!(json["planStatus"], "operator");
+    }
+
+    #[test]
+    fn usage_snapshots_round_trip_with_physical_bytes() {
+        let page = OperatorUsageSnapshotPage {
+            generated_at: at(),
+            snapshots: vec![OperatorUsageSnapshot {
+                org_id: "acme".into(),
+                tenant_id: Uuid::from_u128(1),
+                shard: "s0".into(),
+                day: "2026-12-14".into(),
+                used_bytes: 70,
+                peak_bytes: 80,
+                pending_bytes: 5,
+                physical_bytes: 50,
+                versions: 3,
+                plan: Some("pro".into()),
+                limit_bytes: Some(100),
+                taken_at: at(),
+            }],
+            next_page_token: None,
+            shards_failed: failed(),
+        };
+        let json = check(&page);
+        assert_eq!(json["snapshots"][0]["physicalBytes"], 50);
+        assert_eq!(json["snapshots"][0]["day"], "2026-12-14");
+        assert!(json.get("nextPageToken").is_none());
     }
 
     #[test]
@@ -633,10 +771,18 @@ mod tests {
                 bytes: 10,
                 blobs: 1,
                 quota_bytes: Some(100),
+                logical_bytes: 30,
+                limit_bytes: Some(100),
+                plan: Some("pro".into()),
+                plan_status: Some(PlanStatus::Entitled),
+                level: 0,
             }],
             shards_failed: failed(),
         };
-        assert_eq!(check(&usage)["top"][0]["quotaBytes"], 100);
+        let json = check(&usage);
+        assert_eq!(json["top"][0]["quotaBytes"], 100);
+        assert_eq!(json["top"][0]["logicalBytes"], 30);
+        assert_eq!(json["top"][0]["planStatus"], "entitled");
         let jobs = OperatorJobs {
             generated_at: at(),
             rows: vec![ShardJobs {

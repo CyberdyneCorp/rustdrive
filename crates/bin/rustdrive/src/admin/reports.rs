@@ -192,6 +192,7 @@ mod tests {
             blobs: 2,
             bytes: 10,
             quota_bytes: None,
+            quota: rustdrive_application::tenancy::reports::QuotaFigures::default(),
         };
         let answered = ShardOutcome::Answered {
             shard: shard("s0"),

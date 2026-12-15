@@ -132,3 +132,21 @@ compat_credential() {
     -d "{\"kind\":\"$2\",\"label\":\"$3\"}" "$RUSTDRIVE_URL/v1/access-keys" |
     jq -r '"\(.key.id) \(.secret)"'
 }
+
+# compat_subject TOKEN: the token's subject, as Rustdrive sees it (`GET /v1/me`).
+compat_subject() {
+  curl -fsS -H "Authorization: Bearer $1" "$RUSTDRIVE_URL/v1/me" | jq -er .subject
+}
+
+# compat_cap SUBJECT [BYTES]: sets SUBJECT's storage cap to BYTES, or removes it without BYTES,
+# as the organization's admin (`PUT`/`DELETE /v1/admin/usage/users/{subject}/cap`; the admin
+# token holds `rustdrive:admin`, `rustdrive:write` and the admin role's `drive.admin.quotas`).
+compat_cap() {
+  local url="$RUSTDRIVE_URL/v1/admin/usage/users/$1/cap"
+  if [ $# -ge 2 ]; then
+    curl -fsS -o /dev/null -X PUT -H "Authorization: Bearer $RUSTDRIVE_ADMIN_TOKEN" \
+      -H "Content-Type: application/json" -d "{\"capBytes\":$2}" "$url"
+  else
+    curl -fsS -o /dev/null -X DELETE -H "Authorization: Bearer $RUSTDRIVE_ADMIN_TOKEN" "$url"
+  fi
+}

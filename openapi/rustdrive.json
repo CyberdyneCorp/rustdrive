@@ -1381,6 +1381,300 @@
         ]
       }
     },
+    "/v1/admin/usage": {
+      "get": {
+        "tags": [
+          "usage"
+        ],
+        "summary": "The usage view with the plan's state, the override and the last reconcile.",
+        "operationId": "getAdminUsage",
+        "responses": {
+          "200": {
+            "description": "The organization's figures and plan",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/AdminUsage"
+                }
+              }
+            }
+          },
+          "default": {
+            "description": "Error",
+            "content": {
+              "application/problem+json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Problem"
+                }
+              }
+            }
+          }
+        },
+        "security": [
+          {
+            "bearer": [
+              "rustdrive:admin"
+            ]
+          }
+        ]
+      }
+    },
+    "/v1/admin/usage/refresh-plan": {
+      "post": {
+        "tags": [
+          "usage"
+        ],
+        "summary": "Sync the organization's plan from its entitlements now. Asynchronous; repeated requests\nwithin a minute are accepted and change nothing.",
+        "operationId": "refreshPlan",
+        "responses": {
+          "202": {
+            "description": "The plan sync is queued"
+          },
+          "default": {
+            "description": "Error",
+            "content": {
+              "application/problem+json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Problem"
+                }
+              }
+            }
+          }
+        },
+        "security": [
+          {
+            "bearer": [
+              "rustdrive:admin"
+            ]
+          }
+        ]
+      }
+    },
+    "/v1/admin/usage/snapshots": {
+      "get": {
+        "tags": [
+          "usage"
+        ],
+        "summary": "The organization's daily usage snapshots, oldest first.",
+        "operationId": "listUsageSnapshots",
+        "parameters": [
+          {
+            "name": "from",
+            "in": "query",
+            "description": "First day, `YYYY-MM-DD`; default 30 days before `to`.",
+            "required": false,
+            "schema": {
+              "type": "string"
+            }
+          },
+          {
+            "name": "to",
+            "in": "query",
+            "description": "Last day, `YYYY-MM-DD`; default yesterday (UTC). At most 400 days after `from`.",
+            "required": false,
+            "schema": {
+              "type": "string"
+            }
+          }
+        ],
+        "responses": {
+          "200": {
+            "description": "One row per day with a snapshot",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/UsageSnapshotList"
+                }
+              }
+            }
+          },
+          "default": {
+            "description": "Error",
+            "content": {
+              "application/problem+json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Problem"
+                }
+              }
+            }
+          }
+        },
+        "security": [
+          {
+            "bearer": [
+              "rustdrive:admin"
+            ]
+          }
+        ]
+      }
+    },
+    "/v1/admin/usage/users": {
+      "get": {
+        "tags": [
+          "usage"
+        ],
+        "summary": "The organization's users with their usage and caps, one page at a time.",
+        "operationId": "listUserUsage",
+        "parameters": [
+          {
+            "name": "sort",
+            "in": "query",
+            "description": "Default `used`.",
+            "required": false,
+            "schema": {
+              "$ref": "#/components/schemas/UserUsageSort"
+            }
+          },
+          {
+            "name": "pageSize",
+            "in": "query",
+            "description": "1–1000, default 100.",
+            "required": false,
+            "schema": {
+              "type": "integer",
+              "format": "int32",
+              "minimum": 0
+            }
+          },
+          {
+            "name": "pageToken",
+            "in": "query",
+            "required": false,
+            "schema": {
+              "type": "string"
+            }
+          }
+        ],
+        "responses": {
+          "200": {
+            "description": "One page of users",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/UserUsagePage"
+                }
+              }
+            }
+          },
+          "default": {
+            "description": "Error",
+            "content": {
+              "application/problem+json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Problem"
+                }
+              }
+            }
+          }
+        },
+        "security": [
+          {
+            "bearer": [
+              "rustdrive:admin"
+            ]
+          }
+        ]
+      }
+    },
+    "/v1/admin/usage/users/{subject}/cap": {
+      "put": {
+        "tags": [
+          "usage"
+        ],
+        "summary": "Set a user's storage cap. It applies in addition to the organization's limit and may be\nbelow the user's current usage; their further writes are then refused.",
+        "operationId": "putUserCap",
+        "parameters": [
+          {
+            "name": "subject",
+            "in": "path",
+            "required": true,
+            "schema": {
+              "type": "string"
+            }
+          }
+        ],
+        "requestBody": {
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/PutCapRequest"
+              }
+            }
+          },
+          "required": true
+        },
+        "responses": {
+          "200": {
+            "description": "The user with the new cap",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/UserUsage"
+                }
+              }
+            }
+          },
+          "default": {
+            "description": "Error",
+            "content": {
+              "application/problem+json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Problem"
+                }
+              }
+            }
+          }
+        },
+        "security": [
+          {
+            "bearer": [
+              "rustdrive:admin",
+              "rustdrive:write"
+            ]
+          }
+        ]
+      },
+      "delete": {
+        "tags": [
+          "usage"
+        ],
+        "summary": "Remove a user's storage cap.",
+        "operationId": "deleteUserCap",
+        "parameters": [
+          {
+            "name": "subject",
+            "in": "path",
+            "required": true,
+            "schema": {
+              "type": "string"
+            }
+          }
+        ],
+        "responses": {
+          "204": {
+            "description": "Removed"
+          },
+          "default": {
+            "description": "Error",
+            "content": {
+              "application/problem+json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Problem"
+                }
+              }
+            }
+          }
+        },
+        "security": [
+          {
+            "bearer": [
+              "rustdrive:admin",
+              "rustdrive:write"
+            ]
+          }
+        ]
+      }
+    },
     "/v1/changes": {
       "get": {
         "tags": [
@@ -6202,6 +6496,92 @@
         ]
       }
     },
+    "/v1/operator/usage/snapshots": {
+      "get": {
+        "tags": [
+          "operator"
+        ],
+        "summary": "Daily usage snapshots of one organization or of a page of tenants, with physical bytes.",
+        "operationId": "getOperatorUsageSnapshots",
+        "parameters": [
+          {
+            "name": "org",
+            "in": "query",
+            "description": "One organization; absent: every tenant, a page of tenants at a time.",
+            "required": false,
+            "schema": {
+              "type": "string"
+            }
+          },
+          {
+            "name": "from",
+            "in": "query",
+            "description": "First day, `YYYY-MM-DD`; default 30 days before `to`.",
+            "required": false,
+            "schema": {
+              "type": "string"
+            }
+          },
+          {
+            "name": "to",
+            "in": "query",
+            "description": "Last day, `YYYY-MM-DD`; default yesterday (UTC). At most 400 days after `from`.",
+            "required": false,
+            "schema": {
+              "type": "string"
+            }
+          },
+          {
+            "name": "pageSize",
+            "in": "query",
+            "description": "Tenants per page: 1–100, default 20. Each page holds every day of its tenants.",
+            "required": false,
+            "schema": {
+              "type": "integer",
+              "format": "int32",
+              "minimum": 0
+            }
+          },
+          {
+            "name": "pageToken",
+            "in": "query",
+            "required": false,
+            "schema": {
+              "type": "string"
+            }
+          }
+        ],
+        "responses": {
+          "200": {
+            "description": "The days of one page of tenants",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/OperatorUsageSnapshotPage"
+                }
+              }
+            }
+          },
+          "default": {
+            "description": "Error",
+            "content": {
+              "application/problem+json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Problem"
+                }
+              }
+            }
+          }
+        },
+        "security": [
+          {
+            "bearer": [
+              "rustdrive:admin"
+            ]
+          }
+        ]
+      }
+    },
     "/v1/r/{token}": {
       "get": {
         "tags": [
@@ -7024,6 +7404,44 @@
         ]
       }
     },
+    "/v1/usage": {
+      "get": {
+        "tags": [
+          "usage"
+        ],
+        "summary": "The organization's storage figures and the caller's own.",
+        "operationId": "getUsage",
+        "responses": {
+          "200": {
+            "description": "The organization's figures and the caller's",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Usage"
+                }
+              }
+            }
+          },
+          "default": {
+            "description": "Error",
+            "content": {
+              "application/problem+json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Problem"
+                }
+              }
+            }
+          }
+        },
+        "security": [
+          {
+            "bearer": [
+              "rustdrive:read"
+            ]
+          }
+        ]
+      }
+    },
     "/v1/webhooks": {
       "get": {
         "tags": [
@@ -7501,6 +7919,76 @@
               "string",
               "null"
             ]
+          }
+        }
+      },
+      "AdminUsage": {
+        "type": "object",
+        "description": "`GET /v1/admin/usage`: [`Usage`] with the plan's state.",
+        "required": [
+          "tenant",
+          "caller",
+          "enforced",
+          "planStatus"
+        ],
+        "properties": {
+          "caller": {
+            "$ref": "#/components/schemas/CallerUsage"
+          },
+          "enforced": {
+            "type": "boolean"
+          },
+          "entitlementExpiresAt": {
+            "type": [
+              "string",
+              "null"
+            ],
+            "format": "date-time",
+            "description": "When the entitlement (or the operator-recorded plan) expires; `null`: never, or none."
+          },
+          "overrideBytes": {
+            "type": [
+              "integer",
+              "null"
+            ],
+            "format": "int64",
+            "description": "The operator's override, which replaces the plan's limit while set.",
+            "minimum": 0
+          },
+          "overrideReason": {
+            "type": [
+              "string",
+              "null"
+            ]
+          },
+          "planStatus": {
+            "$ref": "#/components/schemas/PlanStatus"
+          },
+          "reconciledAt": {
+            "type": [
+              "string",
+              "null"
+            ],
+            "format": "date-time",
+            "description": "When the counters were last recomputed from the stored versions; `null`: never, and\nuntil then nothing is refused."
+          },
+          "syncError": {
+            "type": [
+              "string",
+              "null"
+            ],
+            "description": "Why the last plan sync failed, when it did."
+          },
+          "syncedAt": {
+            "type": [
+              "string",
+              "null"
+            ],
+            "format": "date-time",
+            "description": "The last successful plan sync; `null`: never."
+          },
+          "tenant": {
+            "$ref": "#/components/schemas/TenantUsage"
           }
         }
       },
@@ -8131,6 +8619,41 @@
               "string",
               "null"
             ]
+          }
+        }
+      },
+      "CallerUsage": {
+        "type": "object",
+        "description": "The caller's own figures.",
+        "required": [
+          "usedBytes",
+          "pendingBytes",
+          "level"
+        ],
+        "properties": {
+          "capBytes": {
+            "type": [
+              "integer",
+              "null"
+            ],
+            "format": "int64",
+            "description": "`null`: no cap.",
+            "minimum": 0
+          },
+          "level": {
+            "type": "integer",
+            "format": "int32",
+            "minimum": 0
+          },
+          "pendingBytes": {
+            "type": "integer",
+            "format": "int64",
+            "minimum": 0
+          },
+          "usedBytes": {
+            "type": "integer",
+            "format": "int64",
+            "minimum": 0
           }
         }
       },
@@ -10847,8 +11370,51 @@
             "type": "integer",
             "format": "int64"
           },
+          "level": {
+            "type": [
+              "integer",
+              "null"
+            ],
+            "format": "int32",
+            "description": "`0`, a warning level or `100`.",
+            "minimum": 0
+          },
+          "limitBytes": {
+            "type": [
+              "integer",
+              "null"
+            ],
+            "format": "int64",
+            "description": "The effective limit again, under its quotas name.",
+            "minimum": 0
+          },
+          "logicalBytes": {
+            "type": [
+              "integer",
+              "null"
+            ],
+            "format": "int64",
+            "description": "Every stored version at its uploaded size, trash included (the tenant's figure);\n`bytes` is the physical, deduplicated one. `null` when the shard did not answer.",
+            "minimum": 0
+          },
           "orgId": {
             "type": "string"
+          },
+          "plan": {
+            "type": [
+              "string",
+              "null"
+            ]
+          },
+          "planStatus": {
+            "oneOf": [
+              {
+                "$ref": "#/components/schemas/PlanStatus"
+              },
+              {
+                "type": "null"
+              }
+            ]
           },
           "quotaBytes": {
             "type": [
@@ -10856,6 +11422,7 @@
               "null"
             ],
             "format": "int64",
+            "description": "The effective storage limit (operator override, else the plan's); `null`: unlimited.",
             "minimum": 0
           },
           "routingKeys": {
@@ -10924,6 +11491,33 @@
             "type": "string",
             "format": "date-time"
           },
+          "level": {
+            "type": [
+              "integer",
+              "null"
+            ],
+            "format": "int32",
+            "description": "`0`, a warning level or `100`.",
+            "minimum": 0
+          },
+          "limitBytes": {
+            "type": [
+              "integer",
+              "null"
+            ],
+            "format": "int64",
+            "description": "The effective limit again, under its quotas name.",
+            "minimum": 0
+          },
+          "logicalBytes": {
+            "type": [
+              "integer",
+              "null"
+            ],
+            "format": "int64",
+            "description": "Every stored version at its uploaded size, trash included (the tenant's figure);\n`bytes` is the physical, deduplicated one. `null` when the shard did not answer.",
+            "minimum": 0
+          },
           "moves": {
             "type": "array",
             "items": {
@@ -10934,12 +11528,29 @@
           "orgId": {
             "type": "string"
           },
+          "plan": {
+            "type": [
+              "string",
+              "null"
+            ]
+          },
+          "planStatus": {
+            "oneOf": [
+              {
+                "$ref": "#/components/schemas/PlanStatus"
+              },
+              {
+                "type": "null"
+              }
+            ]
+          },
           "quotaBytes": {
             "type": [
               "integer",
               "null"
             ],
             "format": "int64",
+            "description": "The effective storage limit (operator override, else the plan's); `null`: unlimited.",
             "minimum": 0
           },
           "shard": {
@@ -11031,6 +11642,119 @@
           }
         }
       },
+      "OperatorUsageSnapshot": {
+        "type": "object",
+        "description": "One tenant's figures of one UTC day, with the physical bytes (quotas Q17).",
+        "required": [
+          "orgId",
+          "tenantId",
+          "shard",
+          "day",
+          "usedBytes",
+          "peakBytes",
+          "pendingBytes",
+          "physicalBytes",
+          "versions",
+          "takenAt"
+        ],
+        "properties": {
+          "day": {
+            "type": "string",
+            "description": "`YYYY-MM-DD`.",
+            "example": "2026-12-14"
+          },
+          "limitBytes": {
+            "type": [
+              "integer",
+              "null"
+            ],
+            "format": "int64",
+            "minimum": 0
+          },
+          "orgId": {
+            "type": "string"
+          },
+          "peakBytes": {
+            "type": "integer",
+            "format": "int64",
+            "description": "The day's highest logical bytes.",
+            "minimum": 0
+          },
+          "pendingBytes": {
+            "type": "integer",
+            "format": "int64",
+            "minimum": 0
+          },
+          "physicalBytes": {
+            "type": "integer",
+            "format": "int64",
+            "description": "Live blobs' bytes after deduplication: the operator's cost.",
+            "minimum": 0
+          },
+          "plan": {
+            "type": [
+              "string",
+              "null"
+            ]
+          },
+          "shard": {
+            "type": "string",
+            "description": "The shard that answered."
+          },
+          "takenAt": {
+            "type": "string",
+            "format": "date-time"
+          },
+          "tenantId": {
+            "type": "string",
+            "format": "uuid"
+          },
+          "usedBytes": {
+            "type": "integer",
+            "format": "int64",
+            "description": "Logical bytes at the end of the day.",
+            "minimum": 0
+          },
+          "versions": {
+            "type": "integer",
+            "format": "int64",
+            "minimum": 0
+          }
+        }
+      },
+      "OperatorUsageSnapshotPage": {
+        "type": "object",
+        "description": "`GET /v1/operator/usage/snapshots`: the days of one page of tenants, by organization then\nday.",
+        "required": [
+          "generatedAt",
+          "snapshots",
+          "shardsFailed"
+        ],
+        "properties": {
+          "generatedAt": {
+            "type": "string",
+            "format": "date-time"
+          },
+          "nextPageToken": {
+            "type": [
+              "string",
+              "null"
+            ]
+          },
+          "shardsFailed": {
+            "type": "array",
+            "items": {
+              "$ref": "#/components/schemas/ShardFailed"
+            }
+          },
+          "snapshots": {
+            "type": "array",
+            "items": {
+              "$ref": "#/components/schemas/OperatorUsageSnapshot"
+            }
+          }
+        }
+      },
       "OrderBy": {
         "type": "string",
         "enum": [
@@ -11110,6 +11834,17 @@
           "unpinned"
         ]
       },
+      "PlanStatus": {
+        "type": "string",
+        "description": "How the organization's plan was resolved.",
+        "enum": [
+          "entitled",
+          "operator",
+          "fallback",
+          "unknown_plan",
+          "unauthorized"
+        ]
+      },
       "Problem": {
         "type": "object",
         "description": "`application/problem+json` body.",
@@ -11144,6 +11879,15 @@
             ],
             "description": "The request ID, for support."
           },
+          "limitBytes": {
+            "type": [
+              "integer",
+              "null"
+            ],
+            "format": "int64",
+            "description": "`quota_exceeded`: that scope's limit, in bytes.",
+            "minimum": 0
+          },
           "mismatch": {
             "type": [
               "string",
@@ -11174,6 +11918,26 @@
             ],
             "description": "`insufficient_credits`: the estimate, in winston."
           },
+          "requiredBytes": {
+            "type": [
+              "integer",
+              "null"
+            ],
+            "format": "int64",
+            "description": "`quota_exceeded`: the bytes the write needed.",
+            "minimum": 0
+          },
+          "scope": {
+            "oneOf": [
+              {
+                "$ref": "#/components/schemas/QuotaScope",
+                "description": "`quota_exceeded`: whose limit the write would exceed, the organization's (`tenant`) or\nthe caller's cap (`user`). Absent on the public file-request route."
+              },
+              {
+                "type": "null"
+              }
+            ]
+          },
           "status": {
             "type": "integer",
             "format": "int32",
@@ -11185,6 +11949,15 @@
           "type": {
             "type": "string",
             "description": "URI naming the problem type (`about:blank` or a documented Rustdrive URI)."
+          },
+          "usedBytes": {
+            "type": [
+              "integer",
+              "null"
+            ],
+            "format": "int64",
+            "description": "`quota_exceeded`: the scope's stored plus reserved bytes.",
+            "minimum": 0
           },
           "users": {
             "type": [
@@ -11434,6 +12207,21 @@
         },
         "additionalProperties": false
       },
+      "PutCapRequest": {
+        "type": "object",
+        "description": "`PUT /v1/admin/usage/users/{subject}/cap`.",
+        "required": [
+          "capBytes"
+        ],
+        "properties": {
+          "capBytes": {
+            "type": "integer",
+            "format": "int64",
+            "description": "The cap in bytes; it may be below the user's current usage.",
+            "minimum": 0
+          }
+        }
+      },
       "PutDriveMemberRequest": {
         "type": "object",
         "description": "`PUT /v1/drives/{driveId}/members/{subject}`: add a member or change their role.",
@@ -11470,6 +12258,14 @@
           }
         },
         "additionalProperties": false
+      },
+      "QuotaScope": {
+        "type": "string",
+        "description": "Whose limit a figure or a refusal is about.",
+        "enum": [
+          "tenant",
+          "user"
+        ]
       },
       "RegisterMetadataSchemaRequest": {
         "type": "object",
@@ -12223,6 +13019,49 @@
           }
         }
       },
+      "TenantUsage": {
+        "type": "object",
+        "description": "The organization's figures.",
+        "required": [
+          "usedBytes",
+          "pendingBytes",
+          "level"
+        ],
+        "properties": {
+          "level": {
+            "type": "integer",
+            "format": "int32",
+            "description": "`0`, a warning level or `100`.",
+            "minimum": 0
+          },
+          "limitBytes": {
+            "type": [
+              "integer",
+              "null"
+            ],
+            "format": "int64",
+            "description": "`null`: unlimited.",
+            "minimum": 0
+          },
+          "pendingBytes": {
+            "type": "integer",
+            "format": "int64",
+            "minimum": 0
+          },
+          "plan": {
+            "type": [
+              "string",
+              "null"
+            ],
+            "description": "`null` before the first plan sync, or when the installation configures no plan."
+          },
+          "usedBytes": {
+            "type": "integer",
+            "format": "int64",
+            "minimum": 0
+          }
+        }
+      },
       "TopTenant": {
         "type": "object",
         "description": "One of the largest tenants.",
@@ -12244,8 +13083,44 @@
             "format": "int64",
             "minimum": 0
           },
+          "level": {
+            "type": "integer",
+            "format": "int32",
+            "minimum": 0
+          },
+          "limitBytes": {
+            "type": [
+              "integer",
+              "null"
+            ],
+            "format": "int64",
+            "description": "The effective limit again, under its quotas name.",
+            "minimum": 0
+          },
+          "logicalBytes": {
+            "type": "integer",
+            "format": "int64",
+            "description": "Every stored version at its uploaded size; `bytes` is the physical figure.",
+            "minimum": 0
+          },
           "orgId": {
             "type": "string"
+          },
+          "plan": {
+            "type": [
+              "string",
+              "null"
+            ]
+          },
+          "planStatus": {
+            "oneOf": [
+              {
+                "$ref": "#/components/schemas/PlanStatus"
+              },
+              {
+                "type": "null"
+              }
+            ]
           },
           "quotaBytes": {
             "type": [
@@ -12253,6 +13128,7 @@
               "null"
             ],
             "format": "int64",
+            "description": "The effective storage limit; `null`: unlimited.",
             "minimum": 0
           },
           "shard": {
@@ -12614,6 +13490,102 @@
           "media"
         ]
       },
+      "Usage": {
+        "type": "object",
+        "description": "`GET /v1/usage`: the organization's figures and the caller's, nothing about other users.",
+        "required": [
+          "tenant",
+          "caller",
+          "enforced"
+        ],
+        "properties": {
+          "caller": {
+            "$ref": "#/components/schemas/CallerUsage"
+          },
+          "enforced": {
+            "type": "boolean",
+            "description": "Whether writes past a limit are refused now: the organization has a limit or the caller\na cap, and its counters have been reconciled once."
+          },
+          "tenant": {
+            "$ref": "#/components/schemas/TenantUsage"
+          }
+        }
+      },
+      "UsageSnapshot": {
+        "type": "object",
+        "description": "One tenant's figures of one UTC day, taken after the day ended.",
+        "required": [
+          "day",
+          "usedBytes",
+          "peakBytes",
+          "pendingBytes",
+          "versions",
+          "takenAt"
+        ],
+        "properties": {
+          "day": {
+            "type": "string",
+            "description": "`YYYY-MM-DD`.",
+            "example": "2026-12-14"
+          },
+          "limitBytes": {
+            "type": [
+              "integer",
+              "null"
+            ],
+            "format": "int64",
+            "minimum": 0
+          },
+          "peakBytes": {
+            "type": "integer",
+            "format": "int64",
+            "description": "The day's highest used bytes.",
+            "minimum": 0
+          },
+          "pendingBytes": {
+            "type": "integer",
+            "format": "int64",
+            "minimum": 0
+          },
+          "plan": {
+            "type": [
+              "string",
+              "null"
+            ]
+          },
+          "takenAt": {
+            "type": "string",
+            "format": "date-time",
+            "description": "When the snapshot was taken: late when no worker ran right after midnight."
+          },
+          "usedBytes": {
+            "type": "integer",
+            "format": "int64",
+            "description": "At the end of the day.",
+            "minimum": 0
+          },
+          "versions": {
+            "type": "integer",
+            "format": "int64",
+            "minimum": 0
+          }
+        }
+      },
+      "UsageSnapshotList": {
+        "type": "object",
+        "description": "`GET /v1/admin/usage/snapshots`, oldest day first.",
+        "required": [
+          "snapshots"
+        ],
+        "properties": {
+          "snapshots": {
+            "type": "array",
+            "items": {
+              "$ref": "#/components/schemas/UsageSnapshot"
+            }
+          }
+        }
+      },
       "UsageTotals": {
         "type": "object",
         "required": [
@@ -12639,6 +13611,75 @@
             "minimum": 0
           }
         }
+      },
+      "UserUsage": {
+        "type": "object",
+        "description": "One user's figures (`GET /v1/admin/usage/users`, `PUT .../cap`).",
+        "required": [
+          "subject",
+          "usedBytes",
+          "pendingBytes",
+          "level"
+        ],
+        "properties": {
+          "capBytes": {
+            "type": [
+              "integer",
+              "null"
+            ],
+            "format": "int64",
+            "description": "`null`: no cap.",
+            "minimum": 0
+          },
+          "level": {
+            "type": "integer",
+            "format": "int32",
+            "minimum": 0
+          },
+          "pendingBytes": {
+            "type": "integer",
+            "format": "int64",
+            "minimum": 0
+          },
+          "subject": {
+            "type": "string",
+            "description": "The user's subject ID."
+          },
+          "usedBytes": {
+            "type": "integer",
+            "format": "int64",
+            "minimum": 0
+          }
+        }
+      },
+      "UserUsagePage": {
+        "type": "object",
+        "description": "`GET /v1/admin/usage/users`.",
+        "required": [
+          "users"
+        ],
+        "properties": {
+          "nextPageToken": {
+            "type": [
+              "string",
+              "null"
+            ]
+          },
+          "users": {
+            "type": "array",
+            "items": {
+              "$ref": "#/components/schemas/UserUsage"
+            }
+          }
+        }
+      },
+      "UserUsageSort": {
+        "type": "string",
+        "description": "The order of `GET /v1/admin/usage/users`.",
+        "enum": [
+          "used",
+          "cap"
+        ]
       },
       "VerificationSummary": {
         "type": "object",
@@ -13115,6 +14156,10 @@
     {
       "name": "account",
       "description": "The caller"
+    },
+    {
+      "name": "usage",
+      "description": "Storage usage, limits and per-user caps"
     },
     {
       "name": "webhooks",

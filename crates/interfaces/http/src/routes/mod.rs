@@ -55,6 +55,8 @@ pub(crate) mod folders_site;
 pub(crate) mod sites;
 // tui-console: the read-only operator API (K12).
 pub(crate) mod operator;
+// Quotas and usage metering.
+pub(crate) mod usage;
 
 use utoipa_axum::router::OpenApiRouter;
 use utoipa_axum::routes;
@@ -83,7 +85,9 @@ pub(crate) fn api() -> Api {
     let api = admin(drives_and_changes(uploads_and_versions(files(api))));
     let api = groups(public_links_and_requests(sharing(api)));
     let api = annotations_and_comments(metadata_and_labels(api));
-    publishing(events_and_hooks(caller(protocol_credentials(api))))
+    usage(publishing(events_and_hooks(caller(protocol_credentials(
+        api,
+    )))))
 }
 
 /// `/v1/operator/*` (tui-console K12): mounted by the runtime only with `operator.enabled`,
@@ -97,6 +101,7 @@ pub(crate) fn operator() -> Api {
         .routes(routes!(operator::list_moves))
         .routes(routes!(operator::get_move))
         .routes(routes!(operator::get_usage))
+        .routes(routes!(operator::get_usage_snapshots))
         .routes(routes!(operator::get_jobs))
 }
 
@@ -166,6 +171,16 @@ fn hook_routes(api: Api) -> Api {
 /// Phase-4b `GET /v1/me` (4b C9).
 fn caller(api: Api) -> Api {
     api.routes(routes!(me::get_me))
+        .routes(routes!(usage::get_usage))
+}
+
+/// Storage usage, caps, plan refresh and snapshots (quotas Q15, Q17).
+fn usage(api: Api) -> Api {
+    api.routes(routes!(usage::get_admin_usage))
+        .routes(routes!(usage::list_user_usage))
+        .routes(routes!(usage::put_user_cap, usage::delete_user_cap))
+        .routes(routes!(usage::refresh_plan))
+        .routes(routes!(usage::list_usage_snapshots))
 }
 
 /// Phase-3 metadata, schemas and labels (W2-METADATA, W2-SCHEMAS, W2-LABELS).

@@ -106,7 +106,8 @@ fn severity(code: ErrorCode) -> u8 {
     match code {
         code if code.is_unavailable() => 3,
         ErrorCode::Locked => 2,
-        ErrorCode::HookRejected => 1,
+        // Refusals whose body must carry their reason as plain text.
+        ErrorCode::HookRejected | ErrorCode::QuotaExceeded => 1,
         _ => 0,
     }
 }

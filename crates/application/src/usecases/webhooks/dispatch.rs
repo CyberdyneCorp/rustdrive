@@ -120,6 +120,7 @@ impl Dispatcher {
             up_to: window.up_to,
             drives: None,
             visible_to: None,
+            quota: None,
             limit: BATCH,
         };
         let events: Vec<Event> = tx

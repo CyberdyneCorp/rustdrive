@@ -5,7 +5,7 @@ use std::sync::Arc;
 use std::time::Duration;
 
 use futures::{StreamExt, TryStreamExt};
-use rustdrive_domain::{KekVersion, MultipartId, Scope, TenantId, UploadTarget};
+use rustdrive_domain::{KekVersion, MultipartId, Node, Scope, TenantId, UploadTarget};
 use uuid::Uuid;
 
 use super::metadata::{ObjectMetadata, apply_metadata_after_commit};
@@ -19,7 +19,7 @@ use crate::ports::blob_store::{BlobError, ByteStream};
 use crate::ports::{BlobStore, Clock, MultipartPart, MultipartUpload};
 use crate::uow::UnitOfWork;
 use crate::usecases::Services;
-use crate::usecases::upload::{StreamUpload, Uploaded, stream_upload};
+use crate::usecases::upload::{StreamUpload, Uploaded, precheck_write, stream_upload};
 
 /// The MIME type of an upload created without one.
 const DEFAULT_MIME_TYPE: &str = "application/octet-stream";
@@ -139,8 +139,7 @@ pub async fn prepare_completion(
     if !claim.renew().await? {
         return Err(AppError::conflict("the upload is being completed").into());
     }
-    let operation = "s3.complete_multipart_upload";
-    let target = match write_target(s, principal, &root, &upload.key, operation).await {
+    let target = match checked_target(s, principal, (&root, &upload.key), &parts).await {
         Ok(target) => target,
         Err(err) => {
             claim.release().await;
@@ -154,6 +153,22 @@ pub async fn prepare_completion(
         target,
         token: claim.token,
     })
+}
+
+/// Where the completed object goes, checked for write access first and then, by the parts'
+/// total, against the caller's limits (quotas Q11): a refusal is a plain error answer and
+/// keeps the upload and its parts.
+async fn checked_target(
+    s: &Services,
+    principal: &Principal,
+    (root, key): (&Node, &str),
+    parts: &[MultipartPart],
+) -> Result<UploadTarget, AppError> {
+    let operation = "s3.complete_multipart_upload";
+    let target = write_target(s, principal, root, key, operation).await?;
+    let total = parts.iter().fold(0u64, |t, p| t.saturating_add(p.size));
+    precheck_write(s, &principal.ctx, total).await?;
+    Ok(target)
 }
 
 /// Streams a prepared completion into the file; see [`complete_multipart`].

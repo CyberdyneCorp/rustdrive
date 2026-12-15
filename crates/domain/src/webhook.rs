@@ -127,7 +127,7 @@ pub struct WebhookFilter {
     pub drives: Vec<DriveId>,
     /// Folder subtrees: an event matches when one of these is its node or an ancestor of it.
     pub folders: Vec<NodeId>,
-    /// Only kinds the change feed shows to readers.
+    /// Only kinds webhooks deliver ([`deliverable`]).
     pub kinds: Vec<EventKind>,
     /// MIME types, exact or `type/*`.
     pub mime_types: Vec<String>,
@@ -145,8 +145,8 @@ pub struct EventFacts<'a> {
 }
 
 impl WebhookFilter {
-    /// Refuses a list longer than [`MAX_FILTER_ENTRIES`] and kinds the feed does not show to
-    /// readers (hidden and actor-only kinds never reach a webhook).
+    /// Refuses a list longer than [`MAX_FILTER_ENTRIES`] and kinds webhooks do not deliver
+    /// (hidden and actor-only kinds never reach a webhook).
     pub fn validate(&self) -> Result<(), DomainError> {
         let lengths = [
             self.drives.len(),
@@ -179,9 +179,13 @@ impl WebhookFilter {
     }
 }
 
-/// Whether webhooks may deliver `kind`: only kinds the feed shows to readers.
+/// Whether webhooks may deliver `kind`: the kinds the feed shows to readers, and the quota
+/// levels (quotas Q14), whose delivery re-checks the owner's permission instead of a node.
 pub fn deliverable(kind: EventKind) -> bool {
-    kind.feed_visibility() == FeedVisibility::Readers
+    matches!(
+        kind.feed_visibility(),
+        FeedVisibility::Readers | FeedVisibility::Quota
+    )
 }
 
 /// Whether `mime` (parameters ignored) matches `pattern`: the same essence, or `type/*` of its
@@ -510,6 +514,47 @@ mod tests {
             ..WebhookFilter::default()
         };
         assert!(long.validate().is_err());
+    }
+
+    #[test]
+    fn quota_levels_are_deliverable_and_match_only_unfiltered_subscriptions() {
+        for kind in [
+            EventKind::QuotaWarning,
+            EventKind::QuotaExceeded,
+            EventKind::QuotaCleared,
+        ] {
+            assert!(deliverable(kind), "{kind}");
+        }
+        for kind in [EventKind::QuotaCapSet, EventKind::UsageCorrected] {
+            assert!(!deliverable(kind), "{kind}");
+        }
+        let event = EventFacts {
+            kind: EventKind::QuotaWarning,
+            drive: None,
+            lineage: &[],
+            mime_type: None,
+        };
+        let kinds_only = WebhookFilter {
+            kinds: vec![EventKind::QuotaWarning],
+            ..WebhookFilter::default()
+        };
+        assert!(kinds_only.matches(&event));
+        assert!(WebhookFilter::default().matches(&event));
+        let folder = WebhookFilter {
+            folders: vec![NodeId::from_uuid(uuid::Uuid::from_u128(1))],
+            ..WebhookFilter::default()
+        };
+        let drive = WebhookFilter {
+            drives: vec![DriveId::from_uuid(uuid::Uuid::from_u128(2))],
+            ..WebhookFilter::default()
+        };
+        let mime = WebhookFilter {
+            mime_types: vec!["text/*".into()],
+            ..WebhookFilter::default()
+        };
+        for filtered in [folder, drive, mime] {
+            assert!(!filtered.matches(&event), "{filtered:?}");
+        }
     }
 
     #[test]

@@ -48,6 +48,10 @@ permission_marker!(
     AdminMetadataSchemas => Some(Permission::AdminMetadataSchemas)
 );
 permission_marker!(
+    /// `drive.admin.quotas` (quotas).
+    AdminQuotas => Some(Permission::AdminQuotas)
+);
+permission_marker!(
     /// `drive.webhooks.manage` (phase 5).
     ManageWebhooks => Some(Permission::ManageWebhooks)
 );

@@ -2,6 +2,7 @@
 
 use axum::http::{StatusCode, header};
 use axum::response::{IntoResponse, Response};
+use rustdrive_api_types::usage::QuotaScope;
 use rustdrive_api_types::{ErrorCode, Problem, SchemaViolation};
 use rustdrive_application::ProblemExtra;
 
@@ -16,8 +17,8 @@ pub(crate) fn problem_response(
     problem_with(status, code, detail, None)
 }
 
-/// [`problem_response`] with the code's extra member (`offset`, `violations`, `users`,
-/// `reason` or `mismatch`).
+/// [`problem_response`] with the code's extra members (`offset`, `violations`, `users`,
+/// `reason`, `mismatch`, the credits or the quota figures).
 pub(crate) fn problem_with(
     status: StatusCode,
     code: ErrorCode,
@@ -38,6 +39,10 @@ pub(crate) fn problem_with(
         mismatch: None,
         balance: None,
         required: None,
+        scope: None,
+        limit_bytes: None,
+        used_bytes: None,
+        required_bytes: None,
     };
     match extra {
         Some(ProblemExtra::Offset(at)) => problem.offset = u64::try_from(*at).ok(),
@@ -57,8 +62,16 @@ pub(crate) fn problem_with(
             problem.balance = Some(balance.to_string());
             problem.required = Some(required.to_string());
         }
-        // The figures reach the wire with quotas task 4.2.
-        Some(ProblemExtra::Quota(_)) | None => {}
+        Some(ProblemExtra::Quota(refusal)) => {
+            problem.scope = Some(match refusal.scope {
+                rustdrive_domain::QuotaScope::Tenant => QuotaScope::Tenant,
+                rustdrive_domain::QuotaScope::User => QuotaScope::User,
+            });
+            problem.limit_bytes = Some(refusal.limit_bytes);
+            problem.used_bytes = Some(refusal.used_bytes);
+            problem.required_bytes = Some(refusal.required_bytes);
+        }
+        None => {}
     }
     let body = serde_json::to_vec(&problem).unwrap_or_default();
     (status, [(header::CONTENT_TYPE, CONTENT_TYPE)], body).into_response()

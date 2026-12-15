@@ -9,7 +9,7 @@ use std::collections::BTreeSet;
 use std::sync::Arc;
 use std::time::Duration;
 
-use rustdrive_application::ports::event_reader::EventQuery;
+use rustdrive_application::ports::event_reader::{EventQuery, QuotaAudience};
 use rustdrive_application::{ErrorCode, Tx, UnitOfWork};
 use rustdrive_domain::{
     DriveId, EventKind, EventSeq, NewEvent, NodeId, SubjectId, TenantId, Timestamp,
@@ -132,6 +132,7 @@ fn query(tenant: TenantId, after: EventSeq, up_to: EventSeq) -> EventQuery {
         up_to,
         drives: None,
         visible_to: None,
+        quota: None,
         limit: 1000,
     }
 }
@@ -320,6 +321,42 @@ async fn reads_filter_by_tenant_range_drive_and_feed_visibility() {
     assert_eq!(e.kind, EventKind::FileRenamed);
     assert_eq!(e.payload["name"]["new"], "b");
     assert!(!e.audited);
+}
+
+#[tokio::test]
+async fn quota_events_are_read_for_their_audience_whatever_the_drives() {
+    let Some(db) = fresh_db(5).await else { return };
+    let tenant = seed_tenant(&db, 1).await;
+    let uow = PgUnitOfWork::new(&db);
+    let a = write(&uow, &renamed(tenant, drive(1), "alice")).await;
+    let tenant_level =
+        NewEvent::new(tenant, EventKind::QuotaWarning, None).field("scope", "tenant");
+    let tenant_level = write(&uow, &tenant_level).await;
+    let bobs = NewEvent::new(tenant, EventKind::QuotaExceeded, None)
+        .field("scope", "user")
+        .field("subject", "bob");
+    let bobs = write(&uow, &bobs).await;
+    let up_to = watermark(&uow).await.unwrap();
+
+    let mut feed = query(tenant, EventSeq(0), up_to);
+    feed.drives = Some(vec![drive(1)]);
+    feed.visible_to = Some(SubjectId::new("bob"));
+    assert_eq!(read(&uow, &feed).await, [a], "no audience: no quota event");
+    feed.quota = Some(QuotaAudience { admin: false });
+    assert_eq!(read(&uow, &feed).await, [a, bobs], "the user it names");
+    feed.visible_to = Some(SubjectId::new("carol"));
+    assert_eq!(read(&uow, &feed).await, [a]);
+    feed.quota = Some(QuotaAudience { admin: true });
+    assert_eq!(read(&uow, &feed).await, [a, tenant_level, bobs]);
+    feed.drives = Some(Vec::new());
+    assert_eq!(read(&uow, &feed).await, [tenant_level, bobs]);
+    let mut tx = uow.begin().await.unwrap();
+    for event in tx.event_reader().read(&feed).await.unwrap() {
+        assert!(
+            feed.matches(&event),
+            "the reference filter agrees: {event:?}"
+        );
+    }
 }
 
 #[tokio::test]

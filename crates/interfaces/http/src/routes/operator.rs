@@ -4,13 +4,14 @@
 //! always describes it.
 
 use rustdrive_api_types::operator as dto;
+use rustdrive_api_types::usage::PlanStatus;
 use rustdrive_application::AppError;
 use rustdrive_application::operator::{self, types};
 use rustdrive_application::ports::operator_catalog::{MoveListing, PlacementFilter, RouteCounts};
 use rustdrive_application::ports::page::PageRequest;
 use rustdrive_application::ports::tenant_moves::MoveId;
-use rustdrive_domain::OrgId;
 use rustdrive_domain::shard::{PlacementState, ShardId};
+use rustdrive_domain::{self as domain, OrgId};
 
 use super::prelude::*;
 use crate::auth::operator::RequireOperator;
@@ -20,6 +21,11 @@ use crate::conventions::{PageTokens, QueryBinding};
 const DEFAULT_PAGE_SIZE: u16 = 100;
 /// The largest `pageSize`.
 const MAX_PAGE_SIZE: u16 = 500;
+/// The default and largest `pageSize` of most lists.
+const PAGE_BOUNDS: (u16, u16) = (DEFAULT_PAGE_SIZE, MAX_PAGE_SIZE);
+/// Tenants per snapshot page when `pageSize` is absent, and the most.
+const DEFAULT_SNAPSHOT_TENANTS: u16 = 20;
+const MAX_SNAPSHOT_TENANTS: u16 = 100;
 /// `top` when absent.
 const DEFAULT_TOP: u16 = 20;
 
@@ -147,7 +153,13 @@ pub(crate) async fn list_tenants(
     let binding = QueryBinding::new("operator.tenants.list")
         .param("shard", query.shard.as_deref().unwrap_or(""))
         .param("state", query.state.as_deref().unwrap_or(""));
-    let paging = Paging::new(&caller, tokens, binding, query.page_size, query.page_token)?;
+    let paging = Paging::new(
+        &caller,
+        tokens,
+        binding,
+        (query.page_size, PAGE_BOUNDS),
+        query.page_token,
+    )?;
     let page = operator::tenants(&caller.services, &caller.op, &filter, &paging.request).await?;
     Ok(Json(dto::OperatorTenantPage {
         generated_at: page.generated_at,
@@ -175,7 +187,7 @@ pub(crate) async fn get_tenant(
     ApiPath(org): ApiPath<String>,
 ) -> ApiResult<Json<dto::OperatorTenantDetail>> {
     let t = operator::tenant(&caller.services, &caller.op, &OrgId::new(org)).await?;
-    let (bytes, blobs, quota_bytes) = size_fields(t.size);
+    let f = size_fields(t.size);
     Ok(Json(dto::OperatorTenantDetail {
         generated_at: t.generated_at,
         tenant_id: t.tenant.as_uuid(),
@@ -184,9 +196,14 @@ pub(crate) async fn get_tenant(
         shard: t.shard.as_str().to_owned(),
         epoch: t.epoch.0,
         state: t.state.as_str().to_owned(),
-        bytes,
-        blobs,
-        quota_bytes,
+        bytes: f.bytes,
+        blobs: f.blobs,
+        quota_bytes: f.limit,
+        logical_bytes: f.logical,
+        limit_bytes: f.limit,
+        plan: f.plan,
+        plan_status: f.plan_status,
+        level: f.level,
         audit: t.audit.map(|a| dto::OperatorAuditState {
             head_seq: a.head_seq,
             verified_seq: a.verified_seq,
@@ -219,7 +236,13 @@ pub(crate) async fn list_moves(
 ) -> ApiResult<Json<dto::OperatorMovePage>> {
     let listing = parse_listing(query.state.as_deref())?;
     let binding = QueryBinding::new("operator.moves.list").param("state", listing.as_str());
-    let paging = Paging::new(&caller, tokens, binding, query.page_size, query.page_token)?;
+    let paging = Paging::new(
+        &caller,
+        tokens,
+        binding,
+        (query.page_size, PAGE_BOUNDS),
+        query.page_token,
+    )?;
     let page = operator::moves(&caller.services, &caller.op, listing, &paging.request).await?;
     Ok(Json(dto::OperatorMovePage {
         generated_at: page.generated_at,
@@ -308,10 +331,82 @@ pub(crate) async fn get_usage(
                 bytes: t.bytes,
                 blobs: t.blobs,
                 quota_bytes: t.quota_bytes,
+                logical_bytes: t.quota.logical_bytes,
+                limit_bytes: t.quota_bytes,
+                plan: t.quota.plan.map(|p| p.as_str().to_owned()),
+                plan_status: t.quota.plan_status.map(plan_status),
+                level: t.quota.level.percent(),
             })
             .collect(),
         shards_failed: failed(u.shards_failed),
     }))
+}
+
+/// Daily usage snapshots of one organization or of a page of tenants, with physical bytes.
+#[utoipa::path(
+    get,
+    path = "/v1/operator/usage/snapshots",
+    tag = "operator",
+    operation_id = "getOperatorUsageSnapshots",
+    params(dto::OperatorSnapshotsQuery),
+    responses(
+        (status = 200, description = "The days of one page of tenants", body = dto::OperatorUsageSnapshotPage),
+        (status = "default", description = "Error", body = Problem, content_type = "application/problem+json"),
+    ),
+    security(("bearer" = ["rustdrive:admin"])),
+)]
+pub(crate) async fn get_usage_snapshots(
+    caller: RequireOperator,
+    tokens: PageTokens,
+    ApiQuery(query): ApiQuery<dto::OperatorSnapshotsQuery>,
+) -> ApiResult<Json<dto::OperatorUsageSnapshotPage>> {
+    let wanted = operator::SnapshotQuery {
+        org: query.org.clone().map(OrgId::new),
+        from: query.from.as_deref().map(parse_day).transpose()?,
+        to: query.to.as_deref().map(parse_day).transpose()?,
+    };
+    let binding = QueryBinding::new("operator.usage.snapshots")
+        .param("org", query.org.as_deref().unwrap_or(""))
+        .param("from", query.from.as_deref().unwrap_or(""))
+        .param("to", query.to.as_deref().unwrap_or(""));
+    let bounds = (DEFAULT_SNAPSHOT_TENANTS, MAX_SNAPSHOT_TENANTS);
+    let paging = Paging::new(
+        &caller,
+        tokens,
+        binding,
+        (query.page_size, bounds),
+        query.page_token,
+    )?;
+    let page =
+        operator::usage_snapshots(&caller.services, &caller.op, &wanted, &paging.request).await?;
+    Ok(Json(dto::OperatorUsageSnapshotPage {
+        generated_at: page.generated_at,
+        snapshots: page.rows.into_iter().map(snapshot_dto).collect(),
+        next_page_token: paging.sign(page.next.as_ref())?,
+        shards_failed: failed(page.shards_failed),
+    }))
+}
+
+fn snapshot_dto(r: types::SnapshotView) -> dto::OperatorUsageSnapshot {
+    dto::OperatorUsageSnapshot {
+        org_id: r.org.as_str().to_owned(),
+        tenant_id: r.tenant.as_uuid(),
+        shard: r.shard.as_str().to_owned(),
+        day: r.day.to_string(),
+        used_bytes: r.logical_bytes,
+        peak_bytes: r.peak_bytes,
+        pending_bytes: r.reserved_bytes,
+        physical_bytes: r.physical_bytes,
+        versions: r.versions,
+        plan: r.plan.map(|p| p.as_str().to_owned()),
+        limit_bytes: r.limit_bytes,
+        taken_at: r.taken_at,
+    }
+}
+
+/// A `YYYY-MM-DD` day.
+fn parse_day(value: &str) -> Result<time::Date, ApiError> {
+    Ok(rustdrive_application::usecases::usage::parse_day(value)?)
 }
 
 /// The job backlog per shard and kind.
@@ -361,14 +456,12 @@ impl Paging {
         caller: &RequireOperator,
         tokens: PageTokens,
         binding: QueryBinding,
-        size: Option<u16>,
+        (size, (default, max)): (Option<u16>, (u16, u16)),
         token: Option<String>,
     ) -> Result<Self, ApiError> {
-        let size = size.unwrap_or(DEFAULT_PAGE_SIZE);
-        if !(1..=MAX_PAGE_SIZE).contains(&size) {
-            return Err(
-                AppError::invalid(format!("pageSize is between 1 and {MAX_PAGE_SIZE}")).into(),
-            );
+        let size = size.unwrap_or(default);
+        if !(1..=max).contains(&size) {
+            return Err(AppError::invalid(format!("pageSize is between 1 and {max}")).into());
         }
         let (tenant, now) = (caller.tenant, caller.services.clock.now());
         let after = tokens.verify_opt(tenant, &binding, token.as_deref(), now)?;
@@ -423,10 +516,40 @@ fn failed(failures: Vec<types::ShardFailed>) -> Vec<dto::ShardFailed> {
         .collect()
 }
 
-fn size_fields(size: Option<types::TenantSize>) -> (Option<u64>, Option<u64>, Option<u64>) {
-    match size {
-        Some(s) => (Some(s.bytes), Some(s.blobs), s.quota_bytes),
-        None => (None, None, None),
+/// A tenant's storage fields; all `null` when its shard did not answer.
+#[derive(Default)]
+struct SizeFields {
+    bytes: Option<u64>,
+    blobs: Option<u64>,
+    limit: Option<u64>,
+    logical: Option<u64>,
+    plan: Option<String>,
+    plan_status: Option<PlanStatus>,
+    level: Option<u8>,
+}
+
+fn size_fields(size: Option<types::TenantSize>) -> SizeFields {
+    let Some(s) = size else {
+        return SizeFields::default();
+    };
+    SizeFields {
+        bytes: Some(s.bytes),
+        blobs: Some(s.blobs),
+        limit: s.quota_bytes,
+        logical: Some(s.quota.logical_bytes),
+        plan: s.quota.plan.map(|p| p.as_str().to_owned()),
+        plan_status: s.quota.plan_status.map(plan_status),
+        level: Some(s.quota.level.percent()),
+    }
+}
+
+fn plan_status(status: domain::PlanStatus) -> PlanStatus {
+    match status {
+        domain::PlanStatus::Entitled => PlanStatus::Entitled,
+        domain::PlanStatus::Operator => PlanStatus::Operator,
+        domain::PlanStatus::Fallback => PlanStatus::Fallback,
+        domain::PlanStatus::UnknownPlan => PlanStatus::UnknownPlan,
+        domain::PlanStatus::Unauthorized => PlanStatus::Unauthorized,
     }
 }
 
@@ -440,16 +563,21 @@ fn routing_keys(r: RouteCounts) -> dto::RoutingKeyCounts {
 }
 
 fn tenant_dto(t: types::TenantRow) -> dto::OperatorTenant {
-    let (bytes, blobs, quota_bytes) = size_fields(t.size);
+    let f = size_fields(t.size);
     dto::OperatorTenant {
         tenant_id: t.tenant.as_uuid(),
         org_id: t.org.as_str().to_owned(),
         shard: t.shard.as_str().to_owned(),
         epoch: t.epoch.0,
         state: t.state.as_str().to_owned(),
-        bytes,
-        blobs,
-        quota_bytes,
+        bytes: f.bytes,
+        blobs: f.blobs,
+        quota_bytes: f.limit,
+        logical_bytes: f.logical,
+        limit_bytes: f.limit,
+        plan: f.plan,
+        plan_status: f.plan_status,
+        level: f.level,
         routing_keys: routing_keys(t.routes),
     }
 }

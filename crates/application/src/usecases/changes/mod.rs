@@ -19,11 +19,13 @@ pub mod watch;
 
 use std::collections::BTreeSet;
 
-use rustdrive_domain::{Access, DriveId, Event, EventKind, EventSeq, NodeId, Timestamp};
+use rustdrive_domain::{
+    Access, DriveId, Event, EventKind, EventSeq, FeedVisibility, NodeId, Permission, Timestamp,
+};
 
 use crate::context::RequestContext;
 use crate::error::AppError;
-use crate::ports::event_reader::EventQuery;
+use crate::ports::event_reader::{EventQuery, QuotaAudience};
 use crate::usecases::Services;
 use crate::usecases::access::authorize_drive;
 
@@ -96,8 +98,8 @@ pub async fn list_changes(
     let now = s.clock.now();
     let up_to = watermark(s).await?;
     let mut page = PageBuilder::new(cmd.after, up_to, usize::from(limit), now);
-    if visibility.drives.is_empty() {
-        // No drive whose events the caller may see: nothing to read.
+    if visibility.drives.is_empty() && visibility.quota.is_none() {
+        // No drive whose events the caller may see, and no quota event: nothing to read.
         page.at_end = true;
     }
     while let Some(after) = page.resume_from() {
@@ -148,6 +150,7 @@ async fn read_batch(
         up_to,
         drives: Some(visibility.drives.iter().copied().collect()),
         visible_to: Some(ctx.subject.clone()),
+        quota: visibility.quota,
         limit: FEED_BATCH,
     };
     let mut tx = s.uow.begin().await?;
@@ -162,6 +165,9 @@ async fn read_batch(
 /// - Events are read only from the drives the caller reads and the drives holding a node
 ///   shared with them ([`TreeRepo::shared_drives`](crate::ports::TreeRepo::shared_drives)), so
 ///   other drives' events are never read. Tenant-level events are hidden.
+/// - Quota events (no drive, no node) are read only for a feed not narrowed to a drive: every
+///   one for a holder of `drive.admin.quotas`, the user-scope ones naming the caller for anyone
+///   else (quotas Q14). The read itself selects them; the filter keeps them.
 /// - An event of a quarantined node is hidden (decision B9).
 /// - An event of a drive the caller reads is shown: reading a drive means reading every node
 ///   in it, including deleted ones.
@@ -174,6 +180,8 @@ struct Visibility {
     whole: BTreeSet<DriveId>,
     /// Every drive whose events may be shown: `whole` and the drives of shared nodes.
     drives: BTreeSet<DriveId>,
+    /// The quota events the caller may see; `None` for a feed narrowed to a drive.
+    quota: Option<QuotaAudience>,
 }
 
 impl Visibility {
@@ -189,6 +197,7 @@ impl Visibility {
             return Ok(Self {
                 drives: whole.clone(),
                 whole,
+                quota: None,
             });
         }
         let readable = s.authz.readable_drives(ctx).await?;
@@ -197,7 +206,14 @@ impl Visibility {
         let shared = tx.tree().shared_drives(ctx.tenant, &ctx.subject).await?;
         tx.rollback().await?;
         let drives = whole.iter().copied().chain(shared).collect();
-        Ok(Self { whole, drives })
+        let quota = Some(QuotaAudience {
+            admin: ctx.has_permission(Permission::AdminQuotas),
+        });
+        Ok(Self {
+            whole,
+            drives,
+            quota,
+        })
     }
 
     fn whole(&self, event: &Event) -> bool {
@@ -217,7 +233,9 @@ impl Visibility {
         let states = node_states(s, ctx, &nodes, &to_check).await?;
         Ok(batch
             .iter()
-            .map(|e| !states.quarantined(e) && (self.whole(e) || states.readable(e)))
+            .map(|e| {
+                is_quota(e) || (!states.quarantined(e) && (self.whole(e) || states.readable(e)))
+            })
             .collect())
     }
 
@@ -229,6 +247,11 @@ impl Visibility {
             _ => None,
         }
     }
+}
+
+/// A quota event: the read selected it for this caller already.
+fn is_quota(event: &Event) -> bool {
+    event.kind.feed_visibility() == FeedVisibility::Quota
 }
 
 /// What a batch's events need to know about their nodes now.

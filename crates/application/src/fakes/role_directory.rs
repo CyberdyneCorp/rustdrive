@@ -25,6 +25,15 @@ impl FakeRoleDirectory {
         grants.insert((tenant, SubjectId::new(subject)), grant);
     }
 
+    /// Gives `subject` exactly `grant` (roles and permissions, as `org_permissions` may add).
+    pub fn set_grant(&self, tenant: TenantId, subject: &str, grant: RoleGrant) {
+        let mut grants = self
+            .grants
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner);
+        grants.insert((tenant, SubjectId::new(subject)), grant);
+    }
+
     pub fn go_down(&self) {
         *self
             .down

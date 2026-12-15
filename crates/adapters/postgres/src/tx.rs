@@ -395,6 +395,10 @@ impl Tx for PgTx {
         self
     }
 
+    fn usage_reports(&mut self) -> &mut dyn rustdrive_application::ports::UsageReports {
+        self
+    }
+
     fn ipfs_pins(&mut self) -> &mut dyn rustdrive_application::ports::IpfsPinRepo {
         self
     }

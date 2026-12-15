@@ -297,6 +297,96 @@ async fn levels_and_the_quota_row_read_back() {
 }
 
 #[tokio::test]
+async fn usage_reports_page_users_and_read_the_sync_state_and_snapshots() {
+    use rustdrive_application::ports::{PageCursor, PageRequest, UserSort};
+    use time::macros::date;
+
+    let Some(db) = shard_db().await else { return };
+    let tenant = limited_tenant(&db, 1, Some(1000)).await;
+    let other = limited_tenant(&db, 2, Some(1000)).await;
+    for (who, bytes) in [("alice", 30), ("bob", 20), ("carol", 20), ("dave", 5)] {
+        apply(&db, tenant, who, add(bytes, 0), true).await;
+    }
+    apply(&db, other, "mallory", add(99, 0), true).await;
+    let uow = PgUnitOfWork::new(&db);
+    let mut tx = uow.begin().await.unwrap();
+    tx.quotas()
+        .set_cap(
+            tenant,
+            &SubjectId::new("dave"),
+            Some(50),
+            &SubjectId::new("root"),
+            AT,
+        )
+        .await
+        .unwrap();
+    tx.commit().await.unwrap();
+
+    let mut tx = uow.begin().await.unwrap();
+    let mut seen = Vec::new();
+    let mut page = PageRequest::first(2);
+    loop {
+        let users = tx.usage_reports().users(tenant, UserSort::Used, &page);
+        let users = users.await.unwrap();
+        seen.extend(users.items.iter().map(|u| u.subject.as_str().to_owned()));
+        let Some(next) = users.next else { break };
+        page = PageRequest::after(next, 2);
+    }
+    assert_eq!(seen, ["alice", "bob", "carol", "dave"], "no tenant B row");
+    let ten = PageRequest::first(10);
+    let by_cap = tx.usage_reports().users(tenant, UserSort::Cap, &ten);
+    let by_cap = by_cap.await.unwrap();
+    assert_eq!(by_cap.items[0].subject.as_str(), "dave");
+    assert_eq!(by_cap.items[0].cap, Some(50));
+    let forged = PageRequest::after(PageCursor("nonsense".into()), 2);
+    let err = tx.usage_reports().users(tenant, UserSort::Used, &forged);
+    assert_eq!(err.await.unwrap_err().code(), ErrorCode::InvalidRequest);
+
+    let state = tx.usage_reports().plan_sync_state(tenant).await.unwrap();
+    assert_eq!(state.unwrap().sync_error, None);
+    tx.commit().await.unwrap();
+    sqlx::query("UPDATE tenant_quotas SET sync_error = 'pyloros: 503' WHERE tenant_id = $1;")
+        .bind(tenant.as_uuid())
+        .execute(db.pool())
+        .await
+        .unwrap();
+    for (t, day, bytes) in [
+        (tenant, date!(2026 - 12 - 01), 10_i64),
+        (tenant, date!(2026 - 12 - 02), 20),
+        (tenant, date!(2026 - 12 - 09), 30),
+        (other, date!(2026 - 12 - 02), 99),
+    ] {
+        sqlx::query(
+            "INSERT INTO usage_snapshots (tenant_id, day, logical_bytes, peak_bytes,
+                 reserved_bytes, physical_bytes, versions, plan, limit_bytes)
+             VALUES ($1, $2, $3, $3, 0, 1, 2, 'free', 1000)",
+        )
+        .bind(t.as_uuid())
+        .bind(day)
+        .bind(bytes)
+        .execute(db.pool())
+        .await
+        .unwrap();
+    }
+    let mut tx = uow.begin().await.unwrap();
+    let state = tx.usage_reports().plan_sync_state(tenant).await.unwrap();
+    assert_eq!(state.unwrap().sync_error.as_deref(), Some("pyloros: 503"));
+    let days = tx
+        .usage_reports()
+        .snapshots(tenant, date!(2026 - 12 - 01), date!(2026 - 12 - 02));
+    let days = days.await.unwrap();
+    let figures: Vec<_> = days.iter().map(|d| (d.day, d.logical, d.limit)).collect();
+    assert_eq!(
+        figures,
+        [
+            (date!(2026 - 12 - 01), 10, Some(1000)),
+            (date!(2026 - 12 - 02), 20, Some(1000))
+        ]
+    );
+    assert_eq!(days[0].plan.as_ref().unwrap().as_str(), "free");
+}
+
+#[tokio::test]
 async fn a_new_tenant_gets_its_quota_rows_and_its_first_plan_sync_job() {
     let Some(db) = shard_db().await else { return };
     let mut s = services(&db);

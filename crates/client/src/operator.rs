@@ -5,8 +5,8 @@
 use reqwest::Method;
 use rustdrive_api_types::operator::{
     OperatorJobs, OperatorMoveDetail, OperatorMovePage, OperatorMovesQuery, OperatorOverview,
-    OperatorShardList, OperatorTenantDetail, OperatorTenantPage, OperatorTenantsQuery,
-    OperatorUsage, OperatorUsageQuery,
+    OperatorShardList, OperatorSnapshotsQuery, OperatorTenantDetail, OperatorTenantPage,
+    OperatorTenantsQuery, OperatorUsage, OperatorUsageQuery, OperatorUsageSnapshotPage,
 };
 use uuid::Uuid;
 
@@ -65,6 +65,18 @@ impl Client {
     pub async fn operator_usage(&self, query: &OperatorUsageQuery) -> Result<OperatorUsage> {
         let builder = self
             .request(Method::GET, &[V1, OPERATOR, "usage"])
+            .query(query);
+        self.json(builder).await
+    }
+
+    /// `GET /v1/operator/usage/snapshots` (`getOperatorUsageSnapshots`): the daily usage
+    /// snapshots, with physical bytes, of one organization or of one page of tenants.
+    pub async fn operator_usage_snapshots(
+        &self,
+        query: &OperatorSnapshotsQuery,
+    ) -> Result<OperatorUsageSnapshotPage> {
+        let builder = self
+            .request(Method::GET, &[V1, OPERATOR, "usage", "snapshots"])
             .query(query);
         self.json(builder).await
     }

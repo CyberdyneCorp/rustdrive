@@ -1,5 +1,5 @@
 //! What one shard answers the cross-shard reports (phase 8, decision T20; tui-console K13):
-//! storage use, job backlog and audit state of the tenants it serves. A service port, outside
+//! storage use, job backlog, audit state and daily usage snapshots of the tenants it serves. A service port, outside
 //! any shard transaction; [`crate::tenancy::reports::fan_out`] asks every shard at once.
 //!
 //! The production adapter is the Postgres `ShardAdmin`. The row types are
@@ -9,9 +9,10 @@ use std::fmt;
 
 use async_trait::async_trait;
 use rustdrive_domain::TenantId;
+use time::Date;
 
 use crate::error::AppError;
-use crate::tenancy::reports::{AuditState, JobBacklog, TenantUsage};
+use crate::tenancy::reports::{AuditState, JobBacklog, TenantUsage, UsageSnapshotRow};
 
 #[async_trait]
 pub trait ShardReports: Send + Sync + fmt::Debug {
@@ -29,4 +30,13 @@ pub trait ShardReports: Send + Sync + fmt::Debug {
 
     /// [`Self::audit_states`] of the served tenants among `tenants`.
     async fn audit_states_of(&self, tenants: &[TenantId]) -> Result<Vec<AuditState>, AppError>;
+
+    /// The daily usage snapshots of the served tenants among `tenants` from `from` to `to`
+    /// (both included), by organization then day (quotas Q17).
+    async fn usage_snapshots_of(
+        &self,
+        tenants: &[TenantId],
+        from: Date,
+        to: Date,
+    ) -> Result<Vec<UsageSnapshotRow>, AppError>;
 }

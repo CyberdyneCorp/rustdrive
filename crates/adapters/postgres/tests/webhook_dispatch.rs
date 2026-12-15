@@ -258,6 +258,7 @@ async fn moved_in_events_are_not_dispatched_again_but_may_be_replayed() {
         up_to: EventSeq(imported),
         drives: None,
         visible_to: None,
+        quota: None,
         limit: 1,
     };
     let event = tx.event_reader().read(&query).await.unwrap().remove(0);

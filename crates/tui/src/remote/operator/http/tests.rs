@@ -88,6 +88,7 @@ impl Install {
             blobs: 2,
             bytes: 1_000 * u64::try_from(n).unwrap(),
             quota_bytes: None,
+            quota: rustdrive_application::tenancy::reports::QuotaFigures::default(),
         });
     }
 

@@ -681,7 +681,7 @@ async fn hook_calls(admin: &Client) -> Vec<(&'static str, Result<()>)> {
 /// 403; `tests/operator.rs` reads them as an operator.
 async fn operator_calls(admin: &Client) -> Vec<(&'static str, Result<()>)> {
     use rustdrive_client::types::operator::{
-        OperatorMovesQuery, OperatorTenantsQuery, OperatorUsageQuery,
+        OperatorMovesQuery, OperatorSnapshotsQuery, OperatorTenantsQuery, OperatorUsageQuery,
     };
     vec![
         (
@@ -718,6 +718,13 @@ async fn operator_calls(admin: &Client) -> Vec<(&'static str, Result<()>)> {
             "getOperatorUsage",
             admin
                 .operator_usage(&OperatorUsageQuery::default())
+                .await
+                .map(drop),
+        ),
+        (
+            "getOperatorUsageSnapshots",
+            admin
+                .operator_usage_snapshots(&OperatorSnapshotsQuery::default())
                 .await
                 .map(drop),
         ),
@@ -795,6 +802,39 @@ async fn phase_six_calls(admin: &Client) -> Vec<(&'static str, Result<()>)> {
     ]
 }
 
+/// Storage usage (quotas): the member's view and the tenant admin's routes.
+async fn usage_calls(member: &Client, admin: &Client) -> Vec<(&'static str, Result<()>)> {
+    use rustdrive_client::types::usage::{ListUserUsageQuery, PutCapRequest, SnapshotQuery};
+    let cap = PutCapRequest { cap_bytes: 5 };
+    vec![
+        ("getUsage", member.get_usage().await.map(drop)),
+        ("getAdminUsage", admin.get_admin_usage().await.map(drop)),
+        (
+            "listUserUsage",
+            admin
+                .list_user_usage(&ListUserUsageQuery::default())
+                .await
+                .map(drop),
+        ),
+        (
+            "putUserCap",
+            admin.put_user_cap("bob", &cap).await.map(drop),
+        ),
+        (
+            "deleteUserCap",
+            admin.delete_user_cap("bob").await.map(drop),
+        ),
+        ("refreshPlan", admin.refresh_plan().await.map(drop)),
+        (
+            "listUsageSnapshots",
+            admin
+                .list_usage_snapshots(&SnapshotQuery::default())
+                .await
+                .map(drop),
+        ),
+    ]
+}
+
 /// The call reached its route and the route accepted the request. Routes answer for real, which
 /// on these placeholder IDs is often a domain error such as `not_found`; 501 `not_implemented`
 /// (a bare 501 for `HEAD`) is tolerated only for future contract-first stubs. What must not happen is
@@ -846,6 +886,7 @@ async fn every_documented_operation_reaches_its_route() {
     calls.extend(phase_six_calls(&admin).await);
     calls.extend(operator_calls(&admin).await);
     calls.push(("getMe", member.get_me().await.map(drop)));
+    calls.extend(usage_calls(&member, &admin).await);
 
     for (operation, result) in &calls {
         assert_reaches_route(operation, result);

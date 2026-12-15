@@ -20,6 +20,7 @@ mod moves;
 mod overview;
 mod reports;
 mod shards;
+mod snapshots;
 mod tenants;
 pub mod types;
 
@@ -37,6 +38,9 @@ pub use moves::{move_detail, moves};
 pub use overview::overview;
 pub use reports::{MAX_TOP, jobs, usage};
 pub use shards::shards;
+pub use snapshots::{
+    DEFAULT_SNAPSHOT_DAYS, MAX_SNAPSHOT_DAYS, SnapshotQuery, snapshot_range, usage_snapshots,
+};
 pub use tenants::{placement, placements, tenant, tenants};
 
 use crate::context::RequestContext;

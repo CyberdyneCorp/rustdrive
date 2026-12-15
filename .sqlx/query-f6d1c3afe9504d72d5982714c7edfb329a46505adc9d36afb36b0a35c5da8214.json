@@ -1,6 +1,6 @@
 {
   "db_name": "PostgreSQL",
-  "query": "SELECT seq, at, tenant_id, drive_id, node_id, actor_id, kind, payload, audited\n               FROM events\n               WHERE tenant_id = $1 AND seq > $2 AND seq <= $3\n                 AND ($4::uuid[] IS NULL OR drive_id = ANY($4))\n                 AND ($5::text IS NULL OR kind = ANY($6)\n                      OR (kind = ANY($7) AND actor_id = $5))\n               ORDER BY seq\n               LIMIT $8",
+  "query": "SELECT seq, at, tenant_id, drive_id, node_id, actor_id, kind, payload, audited\n               FROM events\n               WHERE tenant_id = $1 AND seq > $2 AND seq <= $3\n                 AND ((($4::uuid[] IS NULL OR drive_id = ANY($4))\n                       AND ($5::text IS NULL OR kind = ANY($6)\n                            OR (kind = ANY($7) AND actor_id = $5)))\n                      OR (drive_id IS NULL AND kind = ANY($9)\n                          AND ($10 OR payload->>'subject' = $5)))\n               ORDER BY seq\n               LIMIT $8",
   "describe": {
     "columns": [
       {
@@ -112,7 +112,9 @@
         "Text",
         "TextArray",
         "TextArray",
-        "Int8"
+        "Int8",
+        "TextArray",
+        "Bool"
       ]
     },
     "nullable": [
@@ -127,5 +129,5 @@
       false
     ]
   },
-  "hash": "dc156bd9a236122826a7d8c49d72c21fcb75ce48be428f66073ee0b2a4c23f00"
+  "hash": "f6d1c3afe9504d72d5982714c7edfb329a46505adc9d36afb36b0a35c5da8214"
 }

@@ -13,6 +13,7 @@ use rustdrive_domain::{OrgId, TenantId, Timestamp};
 use crate::ports::operator_catalog::RouteCounts;
 use crate::ports::page::PageCursor;
 use crate::ports::tenant_moves::MoveId;
+pub use crate::tenancy::reports::QuotaFigures;
 
 /// A shard that did not answer a fan-out, with a bounded reason without connection details.
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -118,12 +119,15 @@ pub struct ShardList {
     pub shards: Vec<ShardRow>,
 }
 
-/// A tenant's storage as its shard reports it.
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+/// A tenant's storage as its shard reports it: the physical bytes and blobs, the effective
+/// limit, and the logical usage, plan and level.
+#[derive(Debug, Clone, PartialEq, Eq)]
 pub struct TenantSize {
     pub bytes: u64,
     pub blobs: u64,
+    /// The effective limit (override, else the plan's); `None`: unlimited.
     pub quota_bytes: Option<u64>,
+    pub quota: QuotaFigures,
 }
 
 /// One tenant of a page.
@@ -248,7 +252,9 @@ pub struct TopTenant {
     pub shard: ShardId,
     pub bytes: u64,
     pub blobs: u64,
+    /// The effective limit; `None`: unlimited.
     pub quota_bytes: Option<u64>,
+    pub quota: QuotaFigures,
 }
 
 /// `GET /v1/operator/usage`.
@@ -276,5 +282,32 @@ pub struct ShardJobs {
 pub struct JobsReport {
     pub generated_at: Timestamp,
     pub rows: Vec<ShardJobs>,
+    pub shards_failed: Vec<ShardFailed>,
+}
+
+/// One tenant's snapshot of one UTC day, with the shard that answered (quotas Q17).
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct SnapshotView {
+    pub tenant: TenantId,
+    pub org: OrgId,
+    pub shard: ShardId,
+    pub day: time::Date,
+    pub logical_bytes: u64,
+    pub peak_bytes: u64,
+    pub reserved_bytes: u64,
+    pub physical_bytes: u64,
+    pub versions: u64,
+    pub plan: Option<rustdrive_domain::PlanName>,
+    pub limit_bytes: Option<u64>,
+    pub taken_at: Timestamp,
+}
+
+/// `GET /v1/operator/usage/snapshots`: the days of one page of tenants.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct SnapshotPage {
+    pub generated_at: Timestamp,
+    /// By organization, then day.
+    pub rows: Vec<SnapshotView>,
+    pub next: Option<PageCursor>,
     pub shards_failed: Vec<ShardFailed>,
 }

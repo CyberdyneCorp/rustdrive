@@ -236,6 +236,10 @@ mod tests {
                 mismatch: None,
                 balance: None,
                 required: None,
+                scope: None,
+                limit_bytes: None,
+                used_bytes: None,
+                required_bytes: None,
             })),
             ..Failure::new(Exit::Gone, "Gone: resync")
         };
