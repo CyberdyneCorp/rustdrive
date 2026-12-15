@@ -7,7 +7,7 @@
 </script>
 
 {#if usage.figures.length > 0}
-	<section class="usage" aria-label="Storage">
+	<section class="usage" aria-label="Storage usage">
 		{#each usage.figures as figure (figure.scope)}
 			<div class="figure" data-testid="usage-figure" data-band={figure.band}>
 				<p class="line">

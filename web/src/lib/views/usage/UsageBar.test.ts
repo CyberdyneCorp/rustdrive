@@ -19,6 +19,11 @@ async function usageWith(change: (api: FakeUsageApi) => void): Promise<UsageVM> 
 }
 
 describe('UsageBar', () => {
+	it('has its own name, apart from the file storage panel', async () => {
+		render(UsageBar, { usage: await usageWith(() => {}) });
+		expect(screen.getByRole('region', { name: 'Storage usage' })).toBeInTheDocument();
+	});
+
 	it('shows the caller against their cap and the organization against its limit, styled by level', async () => {
 		const usage = await usageWith((api) => {
 			api.current.tenant = { usedBytes: 96 * GIB, pendingBytes: 0, limitBytes: 100 * GIB, level: 95, plan: 'pro' };
