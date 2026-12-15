@@ -76,7 +76,7 @@ async fn an_upload_past_the_cap_exits_7_naming_the_scope_and_the_free_space() {
     let cli = stack.member();
     let local = tempfile::tempdir().unwrap();
     let path = local.path().join("big.bin");
-    std::fs::write(&path, vec![7_u8; 2 * MIB as usize]).unwrap();
+    std::fs::write(&path, vec![7_u8; 2 << 20]).unwrap();
 
     let refused = cli.run(&["cp", path.to_str().unwrap(), "drive:/"]).await;
     assert_eq!(refused.exit, Exit::QuotaExceeded, "{}", refused.err);

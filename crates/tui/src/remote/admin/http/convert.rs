@@ -12,6 +12,7 @@ use rustdrive_client::types::hooks as api_hooks;
 use rustdrive_client::types::sharing::{Group as ApiGroup, GroupMember};
 use rustdrive_client::types::sites::Site as ApiSite;
 use rustdrive_client::types::storage::RemotePinning;
+use rustdrive_client::types::usage as api_usage;
 use rustdrive_client::types::webhooks as api_webhooks;
 use serde::Serialize;
 use time::OffsetDateTime;
@@ -19,7 +20,7 @@ use time::OffsetDateTime;
 use crate::remote::admin::types::{
     AccessKey, Anchor, Anchoring, AuditEntry, BucketAlias, Delivery, Group, HookBinding,
     HookComponent, HookRun, Job, JobState, JobsHealth, KeyKind, KeysHealth, LedgerEntry, Member,
-    Pinning, Rotation, RotationState, Site, TestPhase, Verdict, Webhook,
+    Pinning, Rotation, RotationState, Site, TestPhase, UsageOverview, UserUsage, Verdict, Webhook,
 };
 
 /// A serde enum's wire name (`snake_case`), such as `skipped_unauthorized`.
@@ -291,6 +292,34 @@ pub fn site(site: ApiSite) -> Site {
         state: wire(&site.state),
         url: site.url,
         published_at: site.published_at,
+    }
+}
+
+pub fn usage_overview(usage: api_usage::AdminUsage) -> UsageOverview {
+    let figures = api_usage::Usage {
+        tenant: usage.tenant,
+        caller: usage.caller,
+        enforced: usage.enforced,
+    };
+    UsageOverview {
+        usage: crate::remote::http::usage::storage_usage(&figures),
+        plan_status: wire(&usage.plan_status),
+        expires_at: usage.entitlement_expires_at,
+        synced_at: usage.synced_at,
+        sync_error: usage.sync_error,
+        override_bytes: usage.override_bytes,
+        override_reason: usage.override_reason,
+        reconciled_at: usage.reconciled_at,
+    }
+}
+
+pub fn user_usage(user: api_usage::UserUsage) -> UserUsage {
+    UserUsage {
+        subject: user.subject,
+        used: user.used_bytes,
+        pending: user.pending_bytes,
+        cap: user.cap_bytes,
+        level: user.level,
     }
 }
 

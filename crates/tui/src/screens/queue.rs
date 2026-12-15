@@ -735,6 +735,31 @@ mod tests {
     }
 
     #[test]
+    fn a_quota_refusal_fails_the_item_with_its_scope_and_is_not_retried() {
+        let mut state = State::default();
+        update(&mut state, Msg::Add(upload("big.iso", 10)));
+        let full = RemoteError::QuotaExceeded(crate::remote::QuotaRefusal {
+            scope: Some(crate::remote::QuotaScope::Tenant),
+            free: Some(4),
+        });
+        let cmds = update(&mut state, reply(1, Reply::Failed(full.clone())));
+        assert_eq!(
+            cmds,
+            [RootCmd::Fail {
+                screen: ScreenId::Queue,
+                error: full.clone(),
+            }],
+            "nothing starts again by itself"
+        );
+        assert_eq!(statuses(&state), [Status::Failed(full)]);
+        assert!(
+            view_text(&state).contains("failed: quota exceeded (tenant): 4 B free"),
+            "{}",
+            view_text(&state)
+        );
+    }
+
+    #[test]
     fn a_failed_item_resumes_by_asking_the_server_again() {
         let mut state = State::default();
         update(&mut state, Msg::Add(upload("a", 10)));

@@ -20,11 +20,12 @@ use super::types::{
     AccessKey, Anchoring, AuditEntry, BindingChange, BucketAlias, CreatedKey, CreatedWebhook,
     Credits, Delivery, Egress, Exported, Group, HookBinding, HookComponent, HookRun, HookSample,
     HookTest, Job, JobQuery, JobState, JobsHealth, KeyStatus, KeysHealth, Member, NewAccessKey,
-    Page, Pinning, PinningForm, Rotation, RotationState, Shred, Site, TestPhase, Verdict, Webhook,
-    WebhookForm,
+    Page, Pinning, PinningForm, Rotation, RotationState, Shred, Site, TestPhase, UsageOverview,
+    UserUsage, Verdict, Webhook, WebhookForm,
 };
+use crate::remote::fake::level_of;
 use crate::remote::fake::{Call, FakeRemote, Inner};
-use crate::remote::{RemoteError, RemoteResult};
+use crate::remote::{RemoteError, RemoteResult, UsageFigure};
 
 /// 2026-01-01T00:00:00Z: admin data is dated from here, so frames are stable.
 const EPOCH: i64 = 1_767_225_600;
@@ -64,6 +65,9 @@ pub struct FakeAdmin {
     pub(crate) aliases: Vec<BucketAlias>,
     pub(crate) keys_issued: Vec<AccessKey>,
     pub(crate) sites: Vec<Site>,
+    /// The plan's state; its figures are the fake's own (`FakeRemote::set_usage`).
+    pub(crate) plan: UsageOverview,
+    pub(crate) user_usage: Vec<UserUsage>,
     next_id: u128,
 }
 
@@ -124,12 +128,18 @@ pub enum AdminCall {
     CreateKey(String),
     RevokeKey(String),
     ListSites,
+    UsageOverview,
+    ListUserUsage,
+    SetCap(String, u64),
+    ClearCap(String),
+    RefreshPlan,
 }
 
 /// Fills `fake` with the demo install's admin data (`rustdrive tui --demo`).
 pub(crate) fn demo(fake: &FakeRemote) {
     let mut inner = fake.lock();
     data::fill(&mut inner.admin);
+    inner.usage = Some(data::usage());
 }
 
 /// The demo tenant's key status (tests).
@@ -178,6 +188,11 @@ impl FakeRemote {
     /// The stored egress allowlist (tests).
     pub fn stored_egress(&self) -> Egress {
         self.lock().admin.egress.clone()
+    }
+
+    /// The users' figures and caps (tests).
+    pub fn user_usage(&self) -> Vec<UserUsage> {
+        self.lock().admin.user_usage.clone()
     }
 
     /// The groups (tests).
@@ -269,6 +284,17 @@ fn check_host(host: &str) -> RemoteResult<()> {
     } else {
         Err(invalid(&format!("invalid host `{host}`")))
     }
+}
+
+/// The user whose cap changes; the server refuses a subject outside the organization (422).
+fn capped_user<'a>(inner: &'a mut Inner, subject: &str) -> RemoteResult<&'a mut UserUsage> {
+    let mut users = inner.admin.user_usage.iter_mut();
+    users
+        .find(|user| user.subject == subject)
+        .ok_or_else(|| RemoteError::Rejected {
+            status: 422,
+            message: format!("`{subject}` is not a user of this organization"),
+        })
 }
 
 #[async_trait]
@@ -720,6 +746,44 @@ impl AdminRemote for FakeRemote {
         pinning.token_set |= form.token.is_some();
         pinning.updated_by = Some("you".into());
         Ok(pinning.clone())
+    }
+
+    async fn usage_overview(&self) -> RemoteResult<UsageOverview> {
+        let inner = self.admin(AdminCall::UsageOverview)?;
+        Ok(UsageOverview {
+            usage: inner.usage.clone().ok_or(RemoteError::NotFound)?,
+            ..inner.admin.plan.clone()
+        })
+    }
+
+    async fn list_user_usage(&self, page: Option<String>) -> RemoteResult<Page<UserUsage>> {
+        let inner = self.admin(AdminCall::ListUserUsage)?;
+        Ok(page_of(&inner.admin.user_usage, page.as_deref()))
+    }
+
+    async fn set_cap(&self, subject: String, bytes: u64) -> RemoteResult<UserUsage> {
+        let mut inner = self.admin(AdminCall::SetCap(subject.clone(), bytes))?;
+        let user = capped_user(&mut inner, &subject)?;
+        user.cap = Some(bytes);
+        let figure = UsageFigure {
+            used: user.used,
+            limit: user.cap,
+            ..UsageFigure::default()
+        };
+        user.level = level_of(&figure);
+        Ok(user.clone())
+    }
+
+    async fn clear_cap(&self, subject: String) -> RemoteResult<()> {
+        let mut inner = self.admin(AdminCall::ClearCap(subject.clone()))?;
+        let user = capped_user(&mut inner, &subject)?;
+        user.cap = None;
+        user.level = 0;
+        Ok(())
+    }
+
+    async fn refresh_plan(&self) -> RemoteResult<()> {
+        self.admin(AdminCall::RefreshPlan).map(drop)
     }
 
     async fn list_aliases(&self, page: Option<String>) -> RemoteResult<Page<BucketAlias>> {

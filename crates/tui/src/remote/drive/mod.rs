@@ -11,7 +11,8 @@ use uuid::Uuid;
 use super::{
     AnnotationRow, AuditReport, Caller, CreatedFileRequest, CreatedLink, DeviceCode, FileDetails,
     FileRequestRow, Grant, LocalFolder, NewFileRequest, NewGrant, NewLink, RemoteEntry,
-    RemoteFolder, RemoteResult, SearchPage, ShareLink, Step, Transfer, Upload, unsupported,
+    RemoteFolder, RemoteResult, SearchPage, ShareLink, Step, StorageUsage, Transfer, Upload,
+    unsupported,
 };
 
 /// The drive calls the screens make. Every answer only ever contains nodes the caller can
@@ -138,6 +139,12 @@ pub trait DriveRemote: Send + Sync + fmt::Debug {
     /// The signed-in caller (`GET /v1/me`).
     async fn me(&self) -> RemoteResult<Caller> {
         unsupported("me")
+    }
+
+    /// The organization's storage figures and the caller's (`GET /v1/usage`): the Files
+    /// status line and Home's usage tile.
+    async fn usage(&self) -> RemoteResult<StorageUsage> {
+        unsupported("usage")
     }
 
     // Transfers (queue). Uploads resume through the tus resume cache shared with the CLI;

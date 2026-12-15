@@ -424,3 +424,50 @@ async fn home_tiles_read_the_jobs_backlog_and_key_health() {
         Err(RemoteError::Forbidden { .. })
     ));
 }
+
+#[tokio::test]
+async fn usage_shows_the_plan_and_sets_and_clears_a_users_cap() {
+    use crate::remote::UsageFigure;
+
+    let Served {
+        world,
+        admin,
+        member,
+        ..
+    } = admin_and_member().await;
+    world.join("alice").await;
+    world.uow.shared_state().lock().await.usage.limit_tenant(
+        world.tenant(),
+        Some(100 << 30),
+        time::OffsetDateTime::now_utc(),
+    );
+    let overview = admin.usage_overview().await.unwrap();
+    let tenant = UsageFigure {
+        limit: Some(100 << 30),
+        ..UsageFigure::default()
+    };
+    assert_eq!(overview.usage.tenant, tenant);
+    assert_eq!(overview.plan_status, "fallback");
+    assert_eq!(overview.override_bytes, None);
+
+    let alice = admin.set_cap("alice".into(), 20 << 30).await.unwrap();
+    assert_eq!(
+        (alice.subject.as_str(), alice.cap),
+        ("alice", Some(20 << 30))
+    );
+    let listed = admin.list_user_usage(None).await.unwrap().rows;
+    assert!(listed.contains(&alice), "{listed:?}");
+    admin.clear_cap("alice".into()).await.unwrap();
+    let listed = admin.list_user_usage(None).await.unwrap().rows;
+    assert!(listed.iter().all(|user| user.cap.is_none()), "{listed:?}");
+    let stranger = admin.set_cap("nobody".into(), 1).await;
+    assert!(
+        matches!(stranger, Err(RemoteError::Rejected { status: 422, .. })),
+        "{stranger:?}"
+    );
+    admin.refresh_plan().await.unwrap();
+
+    forbidden(&member.usage_overview().await);
+    forbidden(&member.list_user_usage(None).await);
+    forbidden(&member.set_cap("alice".into(), 1).await);
+}

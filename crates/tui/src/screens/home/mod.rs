@@ -2,6 +2,8 @@
 //! own, show a skeleton while loading and their own error.
 //!
 //! - **Recent files**: the newest files changed in the last 7 days, for everyone.
+//! - **Storage**: the organization's used bytes against its limit and level, and the caller's
+//!   cap, for everyone (`GET /v1/usage`).
 //! - **Throughput**: the TUI's own transfer queue, bytes per second up and down over 5 min.
 //! - **Activity**: change-feed events per minute over the last 60 min, counted since the TUI
 //!   started (the feed answers no history by time), and the last events.
@@ -30,7 +32,7 @@ use crate::msg::Msg as RootMsg;
 use crate::refresh::Poller;
 use crate::remote::admin::types::{JobsHealth, KeysHealth, RotationState};
 use crate::remote::operator::types::Overview;
-use crate::remote::{Remote, RemoteError, SearchHit};
+use crate::remote::{Remote, RemoteError, SearchHit, StorageUsage};
 use crate::screens::{login, queue};
 
 /// What the Jobs tile needs.
@@ -66,17 +68,25 @@ const WINDOW: i64 = BUCKETS as i64 - 1;
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
 pub enum TileId {
     Recent,
+    Usage,
     Jobs,
     Keys,
     Install,
 }
 
 impl TileId {
-    pub const ALL: [Self; 4] = [Self::Recent, Self::Jobs, Self::Keys, Self::Install];
+    pub const ALL: [Self; 5] = [
+        Self::Recent,
+        Self::Usage,
+        Self::Jobs,
+        Self::Keys,
+        Self::Install,
+    ];
 
     pub fn title(self) -> &'static str {
         match self {
             Self::Recent => "Recent files",
+            Self::Usage => "Storage",
             Self::Jobs => "Jobs",
             Self::Keys => "Keys",
             Self::Install => "Install",
@@ -85,7 +95,7 @@ impl TileId {
 
     pub fn need(self) -> Option<Need> {
         match self {
-            Self::Recent => None,
+            Self::Recent | Self::Usage => None,
             Self::Jobs => Some(JOBS),
             Self::Keys => Some(KEYS),
             Self::Install => Some(INSTALL),
@@ -94,7 +104,7 @@ impl TileId {
 
     fn interval(self) -> Duration {
         Duration::from_secs(match self {
-            Self::Recent | Self::Keys => 60,
+            Self::Recent | Self::Usage | Self::Keys => 60,
             Self::Jobs | Self::Install => 30,
         })
     }
@@ -191,6 +201,7 @@ impl Series {
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct State {
     pub recent: Tile<Vec<SearchHit>>,
+    pub usage: Tile<StorageUsage>,
     pub jobs: Tile<JobsHealth>,
     pub keys: Tile<KeysHealth>,
     pub install: Tile<Overview>,
@@ -211,6 +222,7 @@ impl Default for State {
     fn default() -> Self {
         Self {
             recent: Tile::new(TileId::Recent),
+            usage: Tile::new(TileId::Usage),
             jobs: Tile::new(TileId::Jobs),
             keys: Tile::new(TileId::Keys),
             install: Tile::new(TileId::Install),
@@ -237,6 +249,7 @@ impl State {
     fn poller(&mut self, tile: TileId) -> &mut Poller {
         match tile {
             TileId::Recent => &mut self.recent.poller,
+            TileId::Usage => &mut self.usage.poller,
             TileId::Jobs => &mut self.jobs.poller,
             TileId::Keys => &mut self.keys.poller,
             TileId::Install => &mut self.install.poller,
@@ -246,6 +259,7 @@ impl State {
     fn error_mut(&mut self, tile: TileId) -> &mut Option<RemoteError> {
         match tile {
             TileId::Recent => &mut self.recent.error,
+            TileId::Usage => &mut self.usage.error,
             TileId::Jobs => &mut self.jobs.error,
             TileId::Keys => &mut self.keys.error,
             TileId::Install => &mut self.install.error,
@@ -282,6 +296,7 @@ pub enum Msg {
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub enum Loaded {
     Recent(Vec<SearchHit>),
+    Usage(StorageUsage),
     Jobs(JobsHealth),
     Keys(KeysHealth),
     Install(Box<Overview>),
@@ -291,6 +306,7 @@ impl Loaded {
     fn tile(&self) -> TileId {
         match self {
             Self::Recent(_) => TileId::Recent,
+            Self::Usage(_) => TileId::Usage,
             Self::Jobs(_) => TileId::Jobs,
             Self::Keys(_) => TileId::Keys,
             Self::Install(_) => TileId::Install,
@@ -398,6 +414,7 @@ fn on_loaded(state: &mut State, result: Result<Loaded, (TileId, RemoteError)>) -
 fn store(state: &mut State, loaded: Loaded) {
     match loaded {
         Loaded::Recent(files) => state.recent.data = Some(files),
+        Loaded::Usage(usage) => state.usage.data = Some(usage),
         Loaded::Jobs(jobs) => state.jobs.data = Some(jobs),
         Loaded::Keys(keys) => {
             // Keys poll faster while a rotation runs.
@@ -420,6 +437,7 @@ pub async fn run(cmd: Cmd, remote: &dyn Remote) -> RootMsg {
             let since = OffsetDateTime::now_utc() - time::Duration::days(RECENT_DAYS);
             remote.recent_files(since, RECENT).await.map(Loaded::Recent)
         }
+        TileId::Usage => remote.usage().await.map(Loaded::Usage),
         TileId::Jobs => remote.jobs_health().await.map(Loaded::Jobs),
         TileId::Keys => remote.keys_health().await.map(Loaded::Keys),
         TileId::Install => remote
@@ -465,13 +483,13 @@ mod tests {
     }
 
     #[test]
-    fn a_member_loads_only_recent_files_and_an_admin_every_tile() {
+    fn a_member_loads_recent_files_and_storage_and_an_admin_every_tile() {
         let queue = queue::State::default();
         let member = Capabilities::default();
         let mut home = State::default();
         assert_eq!(
             loads(&tick(&mut home, S, context(&member, &queue))),
-            [TileId::Recent]
+            [TileId::Recent, TileId::Usage]
         );
         let admin = everything();
         let mut home = State::default();
@@ -492,7 +510,7 @@ mod tests {
         };
         assert_eq!(tick(&mut home, S, hidden), []);
         let cmds = tick(&mut home, 2 * S, context(&caps, &queue));
-        assert_eq!(cmds.len(), 4);
+        assert_eq!(cmds.len(), 5);
         // In flight: the next ticks ask nothing.
         assert_eq!(tick(&mut home, 3 * S, context(&caps, &queue)), []);
     }

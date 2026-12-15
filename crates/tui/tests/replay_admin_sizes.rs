@@ -26,6 +26,7 @@ const SCREENS: &[(Screen, &str, &str)] = &[
     (Screen::Buckets, "buckets", "website-assets"),
     (Screen::AccessKeys, "access_keys", "backup job"),
     (Screen::Sites, "sites", "docs"),
+    (Screen::Usage, "usage", "Last sync"),
 ];
 
 fn shoot(columns: u16, rows: u16) {

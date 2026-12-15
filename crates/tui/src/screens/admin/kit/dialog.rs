@@ -63,6 +63,9 @@ pub enum Intent {
     DeleteAlias(String),
     CreateKey,
     RevokeKey(String),
+    /// Set or clear a user's storage cap.
+    SetCap(String),
+    ClearCap(String),
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]

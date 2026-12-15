@@ -2,7 +2,7 @@
 //! D-4c.7 C3 and K6), one file per part of the drive area: `auth.rs` (stored session, device
 //! flow, `GET /v1/me`), `files.rs` (the remote and local panes), `transfers.rs` (resumable
 //! uploads, ranged downloads, the saved queue), `content.rs` (preview), `sharing.rs` (share
-//! modal), `search.rs` and `admin.rs` (audit verify); and `feed.rs`, the feed area. The functions
+//! modal), `search.rs`, `usage.rs` (storage usage) and `admin.rs` (audit verify); and `feed.rs`, the feed area. The functions
 //! of `content.rs` to `admin.rs` take a client that already carries the session's token and
 //! organization ([`HttpRemote::client`]). The admin and operator areas implement their traits
 //! in `remote/admin/http.rs` and `remote/operator/http.rs`.
@@ -21,6 +21,7 @@ mod files;
 mod search;
 mod sharing;
 mod transfers;
+pub(crate) mod usage;
 mod watch;
 
 use std::collections::HashMap;
@@ -38,7 +39,7 @@ use super::{
     ActivityBatch, AnnotationRow, AuditReport, Caller, CreatedFileRequest, CreatedLink, DeviceCode,
     DriveRemote, FeedRemote, FileDetails, FileRequestRow, Grant, LocalFolder, NewFileRequest,
     NewGrant, NewLink, RemoteEntry, RemoteError, RemoteFolder, RemoteResult, SearchPage, ShareLink,
-    Step, Transfer, Upload,
+    Step, StorageUsage, Transfer, Upload,
 };
 
 /// The saved transfer queue's file name, beside the resume cache.
@@ -207,6 +208,12 @@ impl DriveRemote for HttpRemote {
 
     async fn me(&self) -> RemoteResult<Caller> {
         auth::me(&self.client().await?).await
+    }
+
+    // Usage (`usage.rs`).
+
+    async fn usage(&self) -> RemoteResult<StorageUsage> {
+        usage::usage(&self.client().await?).await
     }
 
     // Transfers (`transfers.rs`).

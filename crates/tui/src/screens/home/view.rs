@@ -8,7 +8,7 @@ use super::{
 use crate::caps::{ADMIN_SIGN_IN_HINT, Need, Offer};
 use crate::keys::Action;
 use crate::remote::admin::types::RotationState;
-use crate::remote::{EntryKind, RemoteError, SearchHit};
+use crate::remote::{EntryKind, RemoteError, SearchHit, StorageUsage};
 use crate::screens::ScreenId;
 use crate::state::Level;
 use crate::theme::{Palette, Rgb};
@@ -18,6 +18,7 @@ use crate::ui::{age, count, line, meter, panel, rate, skeleton, span, strong};
 mod keys {
     pub const TOP: u64 = 1;
     pub const TILES: u64 = 2;
+    pub const LEFT: u64 = 3;
     pub const RECENT: u64 = 10;
     pub const ACTIVITY: u64 = 60;
     pub const THROUGHPUT: u64 = 110;
@@ -27,6 +28,7 @@ mod keys {
     pub const ALERTS: u64 = 310;
     /// One key per alert row from here: a click on it opens the alert.
     pub const ALERT_ROWS: u64 = 400;
+    pub const USAGE: u64 = 600;
 }
 
 /// The Jobs tile's title: it counts this organization's jobs, the Install tile the install's.
@@ -55,20 +57,26 @@ pub fn view(state: &crate::State, p: &Palette, width: u16) -> Node {
         }
     }
     let alerts = alert_panel(state, p, base);
-    let recent = recent(home, p, base).class("tile");
+    let recent = recent(home, p, base).class("home-recent");
+    let storage = usage_tile(home, p, base);
     if wide {
         let mut tiles = vec![throughput(home, p, base)];
         tiles.extend(admin);
         let activity = activity(state, p, base).class("tile");
-        let middle = Node::row(base + keys::TOP, vec![recent, activity]).class("home-middle");
+        // Storage sits over the recent files, so the tile row keeps its width for the admin tiles.
+        let left = vec![storage.class("home-storage"), recent];
+        let left = Node::column(base + keys::LEFT, left).class("tile");
+        let middle = Node::row(base + keys::TOP, vec![left, activity]).class("home-middle");
         return Node::column(base, vec![tile_row(tiles, base), middle, alerts]).identified("home");
     }
-    // Narrow: at most three tiles, the admin ones first, then the transfers and the feed.
-    let mut tiles = admin;
+    // Narrow: at most three tiles: storage (everyone's), the admin ones, then the transfers
+    // and the feed.
+    let mut tiles = vec![storage];
+    tiles.extend(admin);
     tiles.push(throughput(home, p, base));
     tiles.push(activity_compact(state, p, base));
     tiles.truncate(3);
-    let body = vec![tile_row(tiles, base), alerts, recent.class("home-recent")];
+    let body = vec![tile_row(tiles, base), alerts, recent];
     Node::column(base, body).identified("home")
 }
 
@@ -346,6 +354,78 @@ fn throughput(home: &State, p: &Palette, base: u64) -> Node {
         ),
     ];
     panel(key, "Throughput · 5 min", body, p)
+}
+
+/// The organization's used bytes against its limit, in the color of its level, and the
+/// caller's cap when one is set.
+fn usage_tile(home: &State, p: &Palette, base: u64) -> Node {
+    let key = base + keys::USAGE;
+    let body = tile_body(&home.usage, key, p, 2, |usage| usage_lines(usage, key, p));
+    panel(key, "Storage", body, p)
+}
+
+fn usage_lines(usage: &StorageUsage, key: u64, p: &Palette) -> Vec<Node> {
+    let tenant = usage.tenant;
+    let color = level_color(tenant.level, p);
+    let plan = usage
+        .plan
+        .as_deref()
+        .map_or_else(String::new, |plan| format!(" · plan {plan}"));
+    let mut lines = vec![line(
+        key + 1,
+        vec![
+            strong(human_size(tenant.used), p.text),
+            span(format!(" stored{plan}"), p.muted),
+        ],
+    )];
+    lines.push(match (tenant.limit, tenant.percent()) {
+        (Some(limit), Some(percent)) => {
+            let (full, empty) = meter(tenant.used, limit, 14);
+            line(
+                key + 2,
+                vec![
+                    span(full, color),
+                    span(empty, p.border),
+                    span(format!(" {percent}% of {}", human_size(limit)), p.muted),
+                ],
+            )
+        }
+        _ => line(key + 2, vec![span("no limit", p.muted)]),
+    });
+    if let Some(state) = level_state(tenant.level) {
+        lines.push(line(key + 3, vec![strong(state, color)]));
+    }
+    if usage.caller.limit.is_some() {
+        lines.push(line(
+            key + 4,
+            vec![
+                span("you  ", p.muted),
+                span(usage.caller.text(), level_color(usage.caller.level, p)),
+            ],
+        ));
+    }
+    lines
+}
+
+/// What a level means, from the first warning level up.
+fn level_state(level: u8) -> Option<&'static str> {
+    match level {
+        100.. => Some("! Exceeded · uploads are refused"),
+        80..=99 => Some("▲ Nearly full"),
+        _ => None,
+    }
+}
+
+fn level_color(level: u8, p: &Palette) -> Rgb {
+    match level {
+        100.. => p.danger,
+        80..=99 => p.warning,
+        _ => p.accent,
+    }
+}
+
+fn human_size(bytes: u64) -> String {
+    crate::screens::browser::human_size(bytes)
 }
 
 fn jobs_tile(home: &State, p: &Palette, base: u64) -> Node {

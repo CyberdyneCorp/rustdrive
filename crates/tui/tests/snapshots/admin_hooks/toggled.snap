@@ -24,7 +24,7 @@ termite snapshot v1 110x32
 |     Buckets       │ auto-tagger        post_commit  0        ○ off    ▲ fail open                            |
 |     Access keys   │                                                                                          |
 |     Sites         │ t test · u upload · e on/off · o fail-open · x delete binding                            |
-|                   │                                                                                          |
+|     Usage         │                                                                                          |
 |                   │                                                                                          |
 |                   │                                                                                          |
 |                   │                                                                                          |
@@ -57,7 +57,7 @@ termite snapshot v1 110x32
 |ABBBBOOOOOOOAAAAAAAKHPPPPPPPPPPPRRRRRRRRRRRRRRRRRRRRRRRRRRRRRRFFFFFRRRRUUUUUUUUUUURRRRHHHHHHHHHHHHHHHHHHHHHHHH|
 |ABBBBOOOOOOOOOOOAAAKHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHH|
 |ABBBBOOOOOAAAAAAAAAKHFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFHHHHHHHHHHHHHHHHHHHHHHHHHHHH|
-|AAAAAAAAAAAAAAAAAAAKHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHH|
+|ABBBBOOOOOAAAAAAAAAKHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHH|
 |AAAAAAAAAAAAAAAAAAAKHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHH|
 |AAAAAAAAAAAAAAAAAAAKHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHH|
 |AAAAAAAAAAAAAAAAAAAKHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHH|

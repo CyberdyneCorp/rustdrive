@@ -119,6 +119,7 @@ fn install_alerts(home: &State, alerts: &mut Vec<Alert>) {
 fn tile_alerts(home: &State, alerts: &mut Vec<Alert>) {
     let errors = [
         (TileId::Recent, &home.recent.error),
+        (TileId::Usage, &home.usage.error),
         (TileId::Jobs, &home.jobs.error),
         (TileId::Keys, &home.keys.error),
         (TileId::Install, &home.install.error),

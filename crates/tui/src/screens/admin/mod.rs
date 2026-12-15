@@ -27,6 +27,7 @@ pub mod jobs;
 pub mod keys;
 pub mod kit;
 pub mod sites;
+pub mod usage;
 pub mod webhooks;
 
 use std::time::Duration;
@@ -65,6 +66,7 @@ pub enum Screen {
     Buckets,
     AccessKeys,
     Sites,
+    Usage,
     /// A `y`/`n` confirmation naming its target.
     Confirm,
     /// A form, or a typed confirmation.
@@ -74,7 +76,7 @@ pub enum Screen {
 }
 
 impl Screen {
-    pub const ALL: [Self; 15] = [
+    pub const ALL: [Self; 16] = [
         Self::Jobs,
         Self::Keys,
         Self::Groups,
@@ -87,6 +89,7 @@ impl Screen {
         Self::Buckets,
         Self::AccessKeys,
         Self::Sites,
+        Self::Usage,
         Self::Confirm,
         Self::Form,
         Self::Detail,
@@ -106,6 +109,7 @@ impl Screen {
             Self::Buckets => "Buckets",
             Self::AccessKeys => "Access keys",
             Self::Sites => "Sites",
+            Self::Usage => "Usage",
             Self::Confirm => "Confirm",
             Self::Form => "Edit",
             Self::Detail => "Details",
@@ -162,6 +166,14 @@ pub mod needs {
     pub const WEBHOOKS: Need = Need::Permission("drive.webhooks.manage");
     pub const HOOKS: Need = Need::All(&[Need::Permission("drive.admin.hooks"), SCOPE]);
     pub const SITES: Need = Need::Permission("drive.site.publish");
+    /// The usage screen: the plan and every user's figures.
+    pub const QUOTAS: Need = Need::All(&[Need::Permission("drive.admin.quotas"), SCOPE]);
+    /// Setting and clearing caps also writes.
+    pub const SET_CAPS: Need = Need::All(&[
+        Need::Permission("drive.admin.quotas"),
+        SCOPE,
+        Need::Scope("rustdrive:write"),
+    ]);
     /// Egress, credits, remote pinning, bucket aliases and anchoring check the tenant admin
     /// role, not a permission (K8).
     pub const ADMIN_ROLE: Need = Need::All(&[Need::Role("admin"), SCOPE]);
@@ -185,6 +197,7 @@ pub const TABS: &[SubTab] = &[
     SubTab::needing("Buckets", Screen::Buckets.id(), needs::ADMIN_ROLE),
     SubTab::needing("Access keys", Screen::AccessKeys.id(), needs::READ),
     SubTab::needing("Sites", Screen::Sites.id(), needs::SITES),
+    SubTab::needing("Usage", Screen::Usage.id(), needs::QUOTAS),
 ];
 
 /// Admin list screens with the shared reload, sort and filter keys.
@@ -198,6 +211,7 @@ const LISTS: &[ScreenId] = &[
     Screen::Buckets.id(),
     Screen::AccessKeys.id(),
     Screen::Sites.id(),
+    Screen::Usage.id(),
 ];
 
 /// Every admin screen that reloads with `r`.
@@ -214,6 +228,7 @@ const RELOADING: &[ScreenId] = &[
     Screen::Buckets.id(),
     Screen::AccessKeys.id(),
     Screen::Sites.id(),
+    Screen::Usage.id(),
 ];
 
 /// The keys every admin screen shares, and the dialog's.
@@ -276,6 +291,7 @@ pub const BINDINGS: &[&[Binding]] = &[
     buckets::BINDINGS,
     access_keys::BINDINGS,
     sites::BINDINGS,
+    usage::BINDINGS,
 ];
 
 /// A binding of one admin screen, offered with `need`.
@@ -326,6 +342,8 @@ pub enum Action {
     Upload,
     ToggleEnabled,
     ToggleFailOpen,
+    /// Usage: ask for a plan sync.
+    RefreshPlan,
     Confirm,
     Close,
     Copy,
@@ -353,6 +371,7 @@ pub struct State {
     pub buckets: buckets::State,
     pub access_keys: access_keys::State,
     pub sites: sites::State,
+    pub usage: usage::State,
 }
 
 impl State {
@@ -381,6 +400,7 @@ impl State {
             Screen::Buckets => &mut self.buckets,
             Screen::AccessKeys => &mut self.access_keys,
             Screen::Sites => &mut self.sites,
+            Screen::Usage => &mut self.usage,
             Screen::Confirm | Screen::Form | Screen::Detail => return None,
         })
     }
@@ -399,6 +419,7 @@ impl State {
             Screen::Buckets => &self.buckets,
             Screen::AccessKeys => &self.access_keys,
             Screen::Sites => &self.sites,
+            Screen::Usage => &self.usage,
             Screen::Confirm | Screen::Form | Screen::Detail => return None,
         })
     }
@@ -468,6 +489,7 @@ pub enum Msg {
     Buckets(buckets::Msg),
     AccessKeys(access_keys::Msg),
     Sites(sites::Msg),
+    Usage(usage::Msg),
     /// [`COOLDOWN`] passed since the last manual refresh.
     Cooled,
 }
@@ -486,6 +508,7 @@ pub enum Cmd {
     Buckets(buckets::Cmd),
     AccessKeys(access_keys::Cmd),
     Sites(sites::Cmd),
+    Usage(usage::Cmd),
     /// Sleep, then fire `screen`'s polling timer of chain `generation`.
     Wait {
         screen: Screen,
@@ -516,6 +539,7 @@ impl Cmd {
             Self::Buckets(_) => Screen::Buckets,
             Self::AccessKeys(_) => Screen::AccessKeys,
             Self::Sites(_) => Screen::Sites,
+            Self::Usage(_) => Screen::Usage,
             Self::Wait { screen, .. } => *screen,
             Self::Expire { .. } | Self::Cooldown => Screen::Form,
         })
@@ -552,6 +576,7 @@ pub fn update(state: &mut State, msg: Msg) -> Vec<RootCmd> {
         Msg::Buckets(msg) => buckets::update(&mut state.buckets, shared, msg),
         Msg::AccessKeys(msg) => access_keys::update(&mut state.access_keys, shared, msg),
         Msg::Sites(msg) => sites::update(&mut state.sites, shared, msg),
+        Msg::Usage(msg) => usage::update(&mut state.usage, shared, msg),
         Msg::Cooled => {
             shared.cooling = false;
             Vec::new()
@@ -744,6 +769,7 @@ async fn run_screen(cmd: Cmd, remote: &dyn Remote) -> Msg {
         Cmd::Buckets(cmd) => Msg::Buckets(buckets::run(cmd, remote).await),
         Cmd::AccessKeys(cmd) => Msg::AccessKeys(access_keys::run(cmd, remote).await),
         Cmd::Sites(cmd) => Msg::Sites(sites::run(cmd, remote).await),
+        Cmd::Usage(cmd) => Msg::Usage(usage::run(cmd, remote).await),
         // Timers never get here ([`run`] sleeps through them); this answer would only end a
         // manual-refresh cooldown early.
         Cmd::Wait { .. } | Cmd::Expire { .. } | Cmd::Cooldown => Msg::Cooled,

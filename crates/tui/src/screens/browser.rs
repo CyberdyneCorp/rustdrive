@@ -15,8 +15,8 @@ use crate::cmd::Cmd as RootCmd;
 use crate::keys::Action;
 use crate::msg::Msg as RootMsg;
 use crate::remote::{
-    Direction, EntryKind, LocalEntry, LocalFolder, Remote, RemoteEntry, RemoteError, RemoteFolder,
-    Transfer,
+    Direction, EntryKind, LocalEntry, LocalFolder, QuotaScope, Remote, RemoteEntry, RemoteError,
+    RemoteFolder, RemoteResult, StorageUsage, Transfer,
 };
 use crate::screens::{ScreenId, Target};
 
@@ -44,6 +44,8 @@ pub struct State {
     pub marked: BTreeSet<String>,
     pub local: LocalPane,
     pub focus: Pane,
+    /// The storage figures of the status line; kept when a refresh fails.
+    pub usage: Option<StorageUsage>,
 }
 
 /// Numbers the browser's requests, so a late reply to an earlier one is recognised.
@@ -222,6 +224,8 @@ pub enum Msg {
     },
     /// A transfer finished: refresh the pane showing its destination.
     Landed(Transfer),
+    /// The storage figures answered.
+    Usage(RemoteResult<StorageUsage>),
 }
 
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -257,6 +261,8 @@ pub enum Cmd {
         request: Request,
         dir: Option<PathBuf>,
     },
+    /// Read the storage figures for the status line.
+    Usage,
 }
 
 pub fn update(state: &mut State, msg: Msg) -> Vec<RootCmd> {
@@ -269,7 +275,10 @@ pub fn update(state: &mut State, msg: Msg) -> Vec<RootCmd> {
         }
         Msg::Start => {
             let request = state.next_request();
-            let mut cmds = vec![RootCmd::Browser(Cmd::LoadRoot { request })];
+            let mut cmds = vec![
+                RootCmd::Browser(Cmd::LoadRoot { request }),
+                RootCmd::Browser(Cmd::Usage),
+            ];
             cmds.extend(list_local(state, None));
             cmds
         }
@@ -279,6 +288,13 @@ pub fn update(state: &mut State, msg: Msg) -> Vec<RootCmd> {
         }
         Msg::Reply { .. } | Msg::LocalReply { .. } => Vec::new(),
         Msg::Landed(transfer) => landed(state, &transfer),
+        Msg::Usage(result) => {
+            // A failed read keeps the last figures: the status line is not worth an error.
+            if let Ok(usage) = result {
+                state.usage = Some(usage);
+            }
+            Vec::new()
+        }
     }
 }
 
@@ -451,12 +467,17 @@ pub fn relist(state: &mut State) -> Vec<RootCmd> {
     refresh_remote(state)
 }
 
+/// Lists the open remote folder again (or loads the root) and re-reads the storage figures,
+/// which a change in the folder may have moved.
 fn refresh_remote(state: &mut State) -> Vec<RootCmd> {
-    if let Some(folder) = state.folder.clone() {
-        return list(state, folder, state.trail.clone());
-    }
-    let request = state.next_request();
-    vec![RootCmd::Browser(Cmd::LoadRoot { request })]
+    let mut cmds = if let Some(folder) = state.folder.clone() {
+        list(state, folder, state.trail.clone())
+    } else {
+        let request = state.next_request();
+        vec![RootCmd::Browser(Cmd::LoadRoot { request })]
+    };
+    cmds.push(RootCmd::Browser(Cmd::Usage));
+    cmds
 }
 
 /// Refreshes the pane whose open folder `transfer` went into.
@@ -470,6 +491,8 @@ fn landed(state: &mut State, transfer: &Transfer) -> Vec<RootCmd> {
         {
             refresh_remote(state)
         }
+        // An upload elsewhere still adds stored bytes.
+        Direction::Upload => vec![RootCmd::Browser(Cmd::Usage)],
         Direction::Download
             if state.local.path.is_some()
                 && state.local.path.as_deref() == transfer.local.parent() =>
@@ -477,7 +500,7 @@ fn landed(state: &mut State, transfer: &Transfer) -> Vec<RootCmd> {
             let dir = state.local.path.clone();
             list_local(state, dir)
         }
-        _ => Vec::new(),
+        Direction::Download => Vec::new(),
     }
 }
 
@@ -522,6 +545,7 @@ pub async fn run(cmd: Cmd, remote: &dyn Remote) -> RootMsg {
             let reply = listed.map_or_else(LocalReply::Failed, LocalReply::Listed);
             return RootMsg::Browser(Msg::LocalReply { request, reply });
         }
+        Cmd::Usage => return RootMsg::Browser(Msg::Usage(remote.usage().await)),
     };
     let reply = result.unwrap_or_else(Reply::Failed);
     RootMsg::Browser(Msg::Reply { request, reply })
@@ -529,10 +553,38 @@ pub async fn run(cmd: Cmd, remote: &dyn Remote) -> RootMsg {
 
 pub fn view(state: &State) -> Node {
     let base = ScreenId::Browser.key_base();
-    Node::row(
-        base,
-        vec![local_view(state, base + 1), remote_view(state, base + 500)],
-    )
+    let panes = |key| {
+        Node::row(
+            key,
+            vec![local_view(state, base + 1), remote_view(state, base + 500)],
+        )
+    };
+    match &state.usage {
+        Some(usage) => Node::column(
+            base,
+            vec![
+                panes(base + 980),
+                Node::label(base + 990, storage_line(usage)),
+            ],
+        ),
+        None => panes(base),
+    }
+}
+
+/// The status line: the caller's usage against the limit that binds them first, and what a
+/// warning or the limit means.
+fn storage_line(usage: &StorageUsage) -> String {
+    let (scope, figure) = usage.tighter();
+    let whose = match (scope, figure.limit) {
+        (QuotaScope::User, Some(_)) => " · your cap",
+        _ => "",
+    };
+    let state = match figure.level {
+        100.. => " · full: uploads are refused, deleting frees space",
+        80..=99 => " · nearly full",
+        _ => "",
+    };
+    format!("Storage: {}{whose}{state}", figure.text())
 }
 
 fn local_view(state: &State, base: u64) -> Node {
@@ -746,15 +798,17 @@ mod tests {
         state
     }
 
-    /// The request of the single remote listing command in `cmds`.
+    /// The request of the single remote listing command in `cmds`, besides a usage read.
     fn list_request(cmds: &[RootCmd]) -> (Request, RemoteFolder, Vec<RemoteFolder>) {
+        let usage = RootCmd::Browser(Cmd::Usage);
+        let cmds: Vec<RootCmd> = cmds.iter().filter(|c| **c != usage).cloned().collect();
         let [
             RootCmd::Browser(Cmd::List {
                 request,
                 folder,
                 trail,
             }),
-        ] = cmds
+        ] = cmds.as_slice()
         else {
             panic!("expected a listing, got {cmds:?}");
         };
@@ -775,6 +829,7 @@ mod tests {
             update(&mut state, Msg::Start),
             [
                 RootCmd::Browser(Cmd::LoadRoot { request: 1 }),
+                RootCmd::Browser(Cmd::Usage),
                 RootCmd::Browser(Cmd::ListLocal {
                     request: 1,
                     dir: None
@@ -1018,7 +1073,11 @@ mod tests {
             remote: Uuid::from_u128(77),
             ..upload.clone()
         };
-        assert_eq!(update(&mut state, Msg::Landed(elsewhere)), []);
+        assert_eq!(
+            update(&mut state, Msg::Landed(elsewhere)),
+            [RootCmd::Browser(Cmd::Usage)],
+            "only the storage figures"
+        );
         let download = Transfer {
             direction: Direction::Download,
             ..upload
@@ -1060,6 +1119,73 @@ mod tests {
         assert_eq!(cut("a-very-long-file-name.txt", 15), "a-very-long-fi~");
         assert_eq!(human_size(999), "999 B");
         assert_eq!(human_size(5 * 1024 * 1024), "5.0 MiB");
+    }
+
+    fn figure(used: u64, limit: Option<u64>, level: u8) -> crate::remote::UsageFigure {
+        crate::remote::UsageFigure {
+            used: used << 30,
+            pending: 0,
+            limit: limit.map(|l| l << 30),
+            level,
+        }
+    }
+
+    #[test]
+    fn the_status_line_shows_the_tighter_limit_and_its_state() {
+        let usage = |caller, tenant| StorageUsage {
+            tenant,
+            caller,
+            plan: None,
+            enforced: true,
+        };
+        let line = |caller, tenant| storage_line(&usage(caller, tenant));
+        assert_eq!(
+            line(figure(4, None, 0), figure(30, Some(100), 0)),
+            "Storage: 30.0 GiB of 100.0 GiB (30 %)"
+        );
+        assert_eq!(
+            line(figure(17, Some(20), 80), figure(30, Some(100), 0)),
+            "Storage: 17.0 GiB of 20.0 GiB (85 %) · your cap · nearly full"
+        );
+        assert_eq!(
+            line(figure(4, None, 0), figure(100, Some(100), 100)),
+            "Storage: 100.0 GiB of 100.0 GiB (100 %) · full: uploads are refused, deleting \
+             frees space"
+        );
+        assert_eq!(
+            line(figure(4, None, 0), figure(30, None, 0)),
+            "Storage: 4.0 GiB used"
+        );
+    }
+
+    #[test]
+    fn usage_is_read_again_after_an_upload_and_a_refresh_and_kept_on_failure() {
+        let mut state = listed();
+        let upload = Transfer {
+            direction: Direction::Upload,
+            name: "x".into(),
+            size: 1,
+            local: PathBuf::from("/home/me/x"),
+            remote: Uuid::from_u128(77),
+            version: None,
+        };
+        assert_eq!(
+            update(&mut state, Msg::Landed(upload)),
+            [RootCmd::Browser(Cmd::Usage)],
+            "an upload into another folder"
+        );
+        let refreshed = update(&mut state, Msg::Action(Action::Refresh));
+        assert!(
+            refreshed.contains(&RootCmd::Browser(Cmd::Usage)),
+            "{refreshed:?}"
+        );
+        let figures = StorageUsage {
+            caller: figure(1, None, 0),
+            ..StorageUsage::default()
+        };
+        update(&mut state, Msg::Usage(Ok(figures.clone())));
+        update(&mut state, Msg::Usage(Err(RemoteError::NotFound)));
+        assert_eq!(state.usage, Some(figures));
     }
 
     #[test]
