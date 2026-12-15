@@ -313,6 +313,32 @@ async fn a_tampered_row_and_a_missing_audit_entry_fail_their_tables() {
     assert_eq!(mismatches(&shards.mover, tenant(1)).await, ["audit_log"]);
 }
 
+/// The checksums cover the usage counters, caps, plan cache and snapshots (quotas task 7.1):
+/// one byte changed in any of them on the destination fails its table, and no other.
+#[tokio::test]
+async fn a_changed_usage_figure_fails_its_table() {
+    let Some(shards) = shards().await else { return };
+    copy_all(&shards).await;
+    for (table, column) in [
+        ("tenant_usage", "logical_bytes"),
+        ("user_usage", "cap_bytes"),
+        ("tenant_quotas", "plan_limit_bytes"),
+        ("usage_snapshots", "peak_bytes"),
+    ] {
+        let add = |n: i64| {
+            let id = tenant(1).as_uuid();
+            format!("UPDATE {table} SET {column} = {column} + {n} WHERE tenant_id = '{id}'")
+        };
+        execute(&shards.s1, &add(1)).await;
+        assert_eq!(mismatches(&shards.mover, tenant(1)).await, [table]);
+        execute(&shards.s1, &add(-1)).await;
+    }
+    assert_eq!(
+        mismatches(&shards.mover, tenant(1)).await,
+        Vec::<String>::new()
+    );
+}
+
 #[tokio::test]
 async fn a_repeated_copy_replaces_and_a_broken_link_is_refused() {
     let Some(shards) = shards().await else { return };

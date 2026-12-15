@@ -53,6 +53,11 @@ name: Online tenant move
 # with s0 on a third server at wal_level = replica (PG_LOGICAL_REPLICA_PORT below), `--mode
 # online` refusing with wal_level as the one missing prerequisite and `--mode auto` moving the
 # tenant fenced.
+# crates/bin/rustdrive/tests/tenant_move_online/usage.rs (quotas tasks 7.1 and 7.2) moves a
+# tenant with usage counters, caps, a plan and snapshots online while it uploads: the counters
+# equal the recomputed sums on the destination, the checksums cover the four quota tables and
+# the same limits are enforced there; and the plan sync and the reconcile leave the tenant alone
+# on the importing destination and on the fenced source. ci.yml runs their fenced versions.
 # Every test runs by name through scripts/run_named_tests.sh with --require, so a missing
 # variable fails the step instead of letting the tests skip.
 
@@ -68,6 +73,12 @@ on:
       - crates/application/src/tenancy/moves/**
       - crates/application/src/tenancy/replication_janitor.rs
       - crates/application/src/tenancy/replication_janitor_tests.rs
+      - crates/application/src/quota/**
+      - crates/adapters/postgres/src/residency.rs
+      - crates/adapters/postgres/src/quotas.rs
+      - crates/adapters/postgres/src/usage.rs
+      - crates/adapters/postgres/src/usage_reconcile.rs
+      - crates/adapters/postgres/tests/usage_support/**
       - crates/bin/rustdrive/src/admin/tenant_move.rs
       - crates/bin/rustdrive/src/wiring/moves.rs
       - crates/bin/rustdrive/tests/tenant_move_online.rs
@@ -166,6 +177,15 @@ jobs:
             rustdrive tenant_move_online \
             exit_gate::an_online_move_brings_no_row_of_another_tenant_and_publishes_the_manifest \
             exit_gate::a_source_at_wal_level_replica_refuses_online_and_moves_fenced_under_auto
+      - name: Usage counters, limits and quota singletons (quotas tasks 7.1, 7.2)
+        run: |
+          scripts/run_named_tests.sh \
+            --require RUSTDRIVE_LOGICAL_PUBLISHER_URL \
+            --require RUSTDRIVE_LOGICAL_SUBSCRIBER_URL \
+            --require RUSTDRIVE_LOGICAL_PUBLISHER_CONNINFO \
+            rustdrive tenant_move_online \
+            usage::an_online_move_carries_the_usage_of_an_uploading_tenant \
+            usage::the_quota_singletons_skip_a_tenant_importing_in_an_online_move
       - name: Cursor continuity across an online move (task 3.6)
         run: |
           scripts/run_named_tests.sh \

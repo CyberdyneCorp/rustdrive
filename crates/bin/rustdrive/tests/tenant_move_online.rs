@@ -30,7 +30,9 @@
 //!   fences.
 //!
 //! The exit gate's isolation and fallback tests (tasks 9.1 and 9.4) are in
-//! `tenant_move_online/exit_gate.rs`.
+//! `tenant_move_online/exit_gate.rs`; the fenced and online moves of a tenant with usage
+//! counters, caps, a plan and snapshots (quotas tasks 7.1 and 7.2) in
+//! `tenant_move_online/usage.rs`.
 //!
 //! The logical tests run one at a time and drop the replication objects a failure leaves;
 //! `.github/workflows/online-move.yml` runs them.
@@ -39,6 +41,8 @@
 #[path = "tenant_move_online/exit_gate.rs"]
 mod exit_gate;
 mod support;
+#[path = "tenant_move_online/usage.rs"]
+mod usage;
 
 use std::collections::{BTreeMap, BTreeSet};
 use std::future::Future;
@@ -574,10 +578,10 @@ impl Shards {
 
     /// The move use cases of one mover node, on adapters and connections of its own as each
     /// process has: a node that dies takes its connections with it, and the snapshot it
-    /// exported for verification pass 3.
+    /// exported for verification pass 3. Without a logical `pair` it can only move fenced.
     async fn node(
         &self,
-        pair: &Pair,
+        pair: impl Into<Option<&Pair>>,
         store: Arc<dyn MoveStore>,
         settings: MoveSettings,
     ) -> TenantMoves {
@@ -598,12 +602,14 @@ impl Shards {
             BTreeMap::from([(s0(), mover_shard(0)), (s1(), mover_shard(1))]),
             Duration::from_hours(1),
         );
-        let replication = pair.replication_url(self.database(&s0()));
+        let replication = pair
+            .into()
+            .map(|pair| pair.replication_url(self.database(&s0())));
         let replicator = PgTenantReplicator::new(
             BTreeMap::from([
                 (
                     s0(),
-                    ReplicationShard::connect_lazy(&self.urls[0], Some(replication)).unwrap(),
+                    ReplicationShard::connect_lazy(&self.urls[0], replication).unwrap(),
                 ),
                 (
                     s1(),
