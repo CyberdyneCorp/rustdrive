@@ -581,7 +581,7 @@ fn storage_line(usage: &StorageUsage) -> String {
     };
     let state = match figure.level {
         100.. => " · full: uploads are refused, deleting frees space",
-        80..=99 => " · nearly full",
+        1..=99 => " · nearly full",
         _ => "",
     };
     format!("Storage: {}{whose}{state}", figure.text())

@@ -411,7 +411,7 @@ fn usage_lines(usage: &StorageUsage, key: u64, p: &Palette) -> Vec<Node> {
 fn level_state(level: u8) -> Option<&'static str> {
     match level {
         100.. => Some("! Exceeded · uploads are refused"),
-        80..=99 => Some("▲ Nearly full"),
+        1..=99 => Some("▲ Nearly full"),
         _ => None,
     }
 }
@@ -419,7 +419,7 @@ fn level_state(level: u8) -> Option<&'static str> {
 fn level_color(level: u8, p: &Palette) -> Rgb {
     match level {
         100.. => p.danger,
-        80..=99 => p.warning,
+        1..=99 => p.warning,
         _ => p.accent,
     }
 }

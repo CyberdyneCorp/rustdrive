@@ -51,21 +51,21 @@
 
 ## 5. CLI and TUI
 
-- [ ] 5.1 CLI exit code 7 (`Exit::QuotaExceeded`, `Exit::ALL`, `docs/cli.md` table) and the scope/free-space message; verify the exit-code table test and a test against a fake server answering 507
-- [ ] 5.2 `rustdrive usage [--json]` with a Termite panel; verify snapshot tests (styled, plain, JSON) and exit 3 without a session
-- [ ] 5.3 TUI: status-line usage in Files, transfer queue failure with the quota reason and no automatic retry, Home usage tile; verify replay snapshot tests for each state (no limit, 85 %, 100 %, refused transfer)
-- [ ] 5.4 TUI console Admin → Usage (plan, status, sync, override, refresh, users with caps, set and clear) gated on `drive.admin.quotas` and the admin scope; verify view tests over the fake remote, including the hidden screen without the permission
-- [ ] 5.5 Docs: `docs/cli.md` (`usage`, exit code 7), `docs/tui.md` (status line, Home tile, Admin → Usage); new screenshots `docs/images/tui-admin-usage.png` and `cli-usage.png` referenced from `README.md`
+- [x] 5.1 CLI exit code 7 (`Exit::QuotaExceeded`, `Exit::ALL`, `docs/cli.md` table) and the scope/free-space message; verify the exit-code table test and a test against a fake server answering 507
+- [x] 5.2 `rustdrive usage [--json]` with a Termite panel; verify snapshot tests (styled, plain, JSON) and exit 3 without a session
+- [x] 5.3 TUI: status-line usage in Files, transfer queue failure with the quota reason and no automatic retry, Home usage tile; verify replay snapshot tests for each state (no limit, 85 %, 100 %, refused transfer)
+- [x] 5.4 TUI console Admin → Usage (plan, status, sync, override, refresh, users with caps, set and clear) gated on `drive.admin.quotas` and the admin scope; verify view tests over the fake remote, including the hidden screen without the permission
+- [x] 5.5 Docs: `docs/cli.md` (`usage`, exit code 7), `docs/tui.md` (status line, Home tile, Admin → Usage); new screenshots `docs/images/tui-admin-usage.png` and `cli-usage.png` referenced from `README.md`
 
 ## 6. Web app
 
-- [ ] 6.1 `UsageVM` and the shell usage bar (caller and tenant figures, 80/95/100 styles, refresh after uploads and deletes and every 60 s); verify Vitest view-model tests with a fake service and a Testing Library test of the bar
-- [ ] 6.2 Warning banner (dismissible per session below 100 %, permanent at 100 %) driven by `UsageVM` and, for admins, quota events from the SSE `ChangeFeed`; verify view-model tests for dismissal, re-show on a higher level and the permanent state
-- [ ] 6.3 Upload queue: `quota_exceeded` shown with the scope and free space, no automatic retry; verify a view-model test
-- [ ] 6.4 `UsageAdminVM` and `/admin/usage` (plan panel, refresh, 30-day chart, users table with cap editing) behind the admin route rule; verify Vitest tests, a not-authorized route test that calls no admin endpoint, and `svelte-check`
+- [x] 6.1 `UsageVM` and the shell usage bar (caller and tenant figures, 80/95/100 styles, refresh after uploads and deletes and every 60 s); verify Vitest view-model tests with a fake service and a Testing Library test of the bar
+- [x] 6.2 Warning banner (dismissible per session below 100 %, permanent at 100 %) driven by `UsageVM` and, for admins, quota events from the SSE `ChangeFeed`; verify view-model tests for dismissal, re-show on a higher level and the permanent state
+- [x] 6.3 Upload queue: `quota_exceeded` shown with the scope and free space, no automatic retry; verify a view-model test
+- [x] 6.4 `UsageAdminVM` and `/admin/usage` (plan panel, refresh, 30-day chart, users table with cap editing) behind the admin route rule; verify Vitest tests, a not-authorized route test that calls no admin endpoint, and `svelte-check`
 - [ ] 6.5 Regenerate the web API client from OpenAPI; verify CI passes
 - [ ] 6.6 Playwright stack flows in `web/tests/stack/usage.spec.ts`: an admin sets a cap, the capped user's upload is refused with the cap message, the banner appears at 80 %; verify in the web stack job
-- [ ] 6.7 Docs: `README.md` screens (`docs/images/web-usage.png`, `web-admin-usage.png`), `docs/quotas.md` user-facing section
+- [x] 6.7 Docs: `README.md` screens (`docs/images/web-usage.png`, `web-admin-usage.png`), `docs/quotas.md` user-facing section
 
 ## 7. Moves and the exit gate
 

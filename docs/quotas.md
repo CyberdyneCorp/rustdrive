@@ -86,6 +86,8 @@ required. An anonymous file-request uploader gets the refusal without any figure
 | WebDAV | 507 Insufficient Storage |
 | S3 | 403 `QuotaExceeded` (S3 clients retry 5xx; Ceph RGW answers the same) |
 | MCP | tool error naming the scope and the free bytes |
+| CLI | exit 7, naming the scope and the free space |
+| Web app, TUI | the upload fails with the scope and the free space, and is not retried |
 | Public file-request upload | 507 without figures |
 
 Each refusal counts once in `rustdrive_quota_refusals_total{interface,scope}` (`api`, `s3`,
@@ -208,6 +210,32 @@ operators every tenant's, with physical bytes, at `/v1/operator/usage/snapshots`
 ([operator API](ops/operator-api.md)) or with `rustdrive admin usage snapshots (--tenant <org> |
 --all) --from <day> --to <day> [--csv]`. The CSV columns are `organization, day, logical_bytes, peak_bytes, reserved_bytes,
 physical_bytes, versions, plan, limit_bytes, taken_at`.
+
+## In the web app
+
+- **Usage bar.** The sidebar shows your used storage against your cap, when you have one, and
+  the organization's against its limit. The bars change color at 80 %, 95 % and 100 %. Without a
+  limit only the used size is shown.
+- **Warning banner.** From 80 % of either limit a banner names the limit and the free space.
+  Dismissing it hides it until you sign in again (a page reload counts) or the level rises. At
+  100 % it stays: new uploads are refused, and deleting files still works.
+- **Refused uploads.** The upload queue marks the file "Failed: storage quota exceeded" and says
+  whether the organization's storage is full or your cap is reached, with the free space. It is
+  not retried automatically; free some space, then press **Resume**.
+- **Admin → Usage** (needs `drive.admin.quotas`). Shows the plan, its status and last sync, the
+  limit, the operator's override (read-only) and the last 30 days, and lists users with their
+  used and pending bytes. **Set cap**, **Change cap** and **Clear** manage a user's cap, in GB of
+  1024³ bytes. **Refresh plan** queues a plan sync, which the worker runs.
+
+Trashed files and old versions count. To free space, empty the trash or delete versions.
+
+## In the terminal
+
+- `rustdrive usage [--json]` prints your figures and the organization's; a refused write exits 7
+  ([CLI](cli.md#storage-usage)).
+- `rustdrive tui` shows them under the Files panes and in a Home tile, and has Admin → Usage for
+  caps and plan refreshes. Its cap field takes a unit: `20 GB` is 20 × 10^9 bytes and `20 GiB`
+  20 × 2^30 ([TUI](tui.md#admin-4)).
 
 ## Operator commands
 
