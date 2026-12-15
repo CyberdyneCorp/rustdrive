@@ -1,0 +1,44 @@
+{
+  "db_name": "PostgreSQL",
+  "query": "SELECT (SELECT logical_bytes FROM tenant_usage WHERE tenant_id = $1)\n                          AS logical_bytes,\n                      (SELECT reserved_bytes FROM tenant_usage WHERE tenant_id = $1)\n                          AS reserved_bytes,\n                      (SELECT count(*) FROM versions WHERE tenant_id = $1) AS \"versions!\",\n                      (SELECT COALESCE(sum(size), 0)::bigint FROM blobs\n                       WHERE tenant_id = $1 AND state = 'active') AS \"physical!\"",
+  "describe": {
+    "columns": [
+      {
+        "ordinal": 0,
+        "name": "logical_bytes",
+        "type_info": "Int8",
+        "origin": "Expression"
+      },
+      {
+        "ordinal": 1,
+        "name": "reserved_bytes",
+        "type_info": "Int8",
+        "origin": "Expression"
+      },
+      {
+        "ordinal": 2,
+        "name": "versions!",
+        "type_info": "Int8",
+        "origin": "Expression"
+      },
+      {
+        "ordinal": 3,
+        "name": "physical!",
+        "type_info": "Int8",
+        "origin": "Expression"
+      }
+    ],
+    "parameters": {
+      "Left": [
+        "Uuid"
+      ]
+    },
+    "nullable": [
+      null,
+      null,
+      null,
+      null
+    ]
+  },
+  "hash": "a16bb87c759dc86e7cd8d2a345075a82bb59c31cb72021f0927231718bfb2b8b"
+}

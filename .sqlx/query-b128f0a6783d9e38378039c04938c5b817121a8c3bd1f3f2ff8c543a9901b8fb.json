@@ -1,0 +1,20 @@
+{
+  "db_name": "PostgreSQL",
+  "query": "UPDATE tenant_quotas\n             SET plan = $2, plan_status = $3, entitlement_id = $4, entitlement_expires_at = $5,\n                 plan_limit_bytes = $6, synced_at = $7, sync_error = NULL, sync_failures = 0,\n                 updated_at = $7\n             WHERE tenant_id = $1",
+  "describe": {
+    "columns": [],
+    "parameters": {
+      "Left": [
+        "Uuid",
+        "Text",
+        "Text",
+        "Text",
+        "Timestamptz",
+        "Int8",
+        "Timestamptz"
+      ]
+    },
+    "nullable": []
+  },
+  "hash": "b128f0a6783d9e38378039c04938c5b817121a8c3bd1f3f2ff8c543a9901b8fb"
+}

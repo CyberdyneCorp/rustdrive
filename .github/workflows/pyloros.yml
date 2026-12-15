@@ -1,7 +1,7 @@
 name: Pyloros
 
 # The ReBAC model (deploy/pyloros/rebac-model.json), the Pyloros setup script and the ReBAC adapter's
-# contract suite. See docs/pyloros.md.
+# contract suite, and the entitlement listing the quotas plan sync reads. See docs/pyloros.md.
 # It runs only for changes to the files below. `offline` always runs then. `contract` needs the pinned
 # Pyloros image, which is built from the private Pyloros repository, so it runs only when the
 # PYLOROS_READ_TOKEN secret is available.
@@ -18,6 +18,8 @@ on:
       - crates/domain/src/rebac.rs
       - crates/application/src/fakes/rebac.rs
       - crates/application/src/authz/**
+      - crates/application/src/ports/entitlement_directory.rs
+      - crates/application/src/quota/resolve.rs
       - crates/interfaces/http/tests/authz_matrix.rs
       - crates/bin/rustdrive/tests/listing_perf.rs
       - crates/bin/rustdrive/tests/search_perf.rs
@@ -121,6 +123,10 @@ jobs:
       # evaluator runs the same list in ci.yml's cargo test).
       - name: ReBAC adapter contract suite
         run: python3 tests/pyloros/rebac_contract.py
+      # Quotas task 3.7: the entitlement listing the plan sync reads (organization grants, every
+      # parsed field, revocation, no personal grant) and the 401 a service client gets at this pin.
+      - name: Entitlement listing contract test
+        run: python3 tests/pyloros/entitlements_contract.py
       # Tasks 3.1, 3.7 and phase-3 6.6: every role against every endpoint, the listing budget and
       # the search budget (10,000 nodes), on live Pyloros. The script creates the matrix's users
       # and removes them again. --nocapture prints the budgets' per-query timings on passing runs

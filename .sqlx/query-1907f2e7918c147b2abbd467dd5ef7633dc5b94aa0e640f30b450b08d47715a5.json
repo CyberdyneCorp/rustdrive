@@ -1,0 +1,51 @@
+{
+  "db_name": "PostgreSQL",
+  "query": "WITH v AS (\n                   SELECT created_by AS subject_id, sum(size)::bigint AS logical\n                   FROM versions WHERE tenant_id = $1 GROUP BY 1\n               ), u AS (\n                   SELECT created_by AS subject_id, sum(length)::bigint AS reserved\n                   FROM uploads\n                   WHERE tenant_id = $1 AND state IN ('active', 'committing') GROUP BY 1\n               ), sums AS (\n                   SELECT subject_id, COALESCE(v.logical, 0) AS logical,\n                          COALESCE(u.reserved, 0) AS reserved\n                   FROM v FULL JOIN u USING (subject_id)\n               ), counted AS (\n                   SELECT subject_id, logical_bytes, reserved_bytes\n                   FROM user_usage WHERE tenant_id = $1\n               )\n               SELECT subject_id AS \"subject_id!\",\n                      COALESCE(c.logical_bytes, 0) AS \"counted_logical!\",\n                      COALESCE(c.reserved_bytes, 0) AS \"counted_reserved!\",\n                      COALESCE(s.logical, 0) AS \"logical!\",\n                      COALESCE(s.reserved, 0) AS \"reserved!\"\n               FROM sums s FULL JOIN counted c USING (subject_id)\n               ORDER BY subject_id",
+  "describe": {
+    "columns": [
+      {
+        "ordinal": 0,
+        "name": "subject_id!",
+        "type_info": "Text",
+        "origin": "Expression"
+      },
+      {
+        "ordinal": 1,
+        "name": "counted_logical!",
+        "type_info": "Int8",
+        "origin": "Expression"
+      },
+      {
+        "ordinal": 2,
+        "name": "counted_reserved!",
+        "type_info": "Int8",
+        "origin": "Expression"
+      },
+      {
+        "ordinal": 3,
+        "name": "logical!",
+        "type_info": "Int8",
+        "origin": "Expression"
+      },
+      {
+        "ordinal": 4,
+        "name": "reserved!",
+        "type_info": "Int8",
+        "origin": "Expression"
+      }
+    ],
+    "parameters": {
+      "Left": [
+        "Uuid"
+      ]
+    },
+    "nullable": [
+      null,
+      null,
+      null,
+      null,
+      null
+    ]
+  },
+  "hash": "1907f2e7918c147b2abbd467dd5ef7633dc5b94aa0e640f30b450b08d47715a5"
+}

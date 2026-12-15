@@ -131,6 +131,39 @@ groups:
           summary: "{{ $value }} blob objects are missing from the store"
           description: "blob.reconcile found blob rows without a store object; their rows are kept for investigation."
 
+      # Quotas: the plan sync has not refreshed some tenant's plan for an hour (Pyloros down,
+      # refusing the service client, or no worker leading quotas.plan_sync). Enforcement goes on
+      # with the cached plans (fail open); the threshold is quotas.sync_stale_alert_seconds'
+      # default.
+      - alert: RustdriveQuotaPlanSyncStale
+        expr: max(rustdrive_quota_plan_sync_age_seconds) > 3600
+        for: 5m
+        labels:
+          severity: warning
+        annotations:
+          summary: "A tenant's plan has not been synced for {{ $value | humanizeDuration }}"
+          description: "quotas.plan_sync keeps the cached plans; check rustdrive_quota_plan_sync_failures_total by reason and rustdrive admin quota status."
+
+      # Tenants whose entitlements name only plans missing from quotas.plans are on the fallback
+      # plan: add the plan to the table or set an override.
+      - alert: RustdriveQuotaUnknownPlan
+        expr: max(rustdrive_quota_unknown_plan_tenants) > 0
+        for: 15m
+        labels:
+          severity: warning
+        annotations:
+          summary: "{{ $value }} tenants hold a plan missing from quotas.plans"
+          description: "Their plan sync recorded plan_status unknown_plan and gave them quotas.fallback_plan."
+
+      # The reconcile keeps correcting counters: some write path forgets to count.
+      - alert: RustdriveUsageDriftRecurring
+        expr: sum by (scope) (increase(rustdrive_usage_corrections_total[1d])) >= 3
+        labels:
+          severity: warning
+        annotations:
+          summary: "usage.reconcile corrected {{ $value }} {{ $labels.scope }} counters in a day"
+          description: "Usage counters drifted repeatedly; the usage.corrected events name the tenants and users. A write path likely misses its accounting."
+
       # A node's dependency check fails (S10); /readyz answers 503 naming it. On a node that
       # exports rustdrive_shard_ready (or rustdrive_catalog_ready), its `shard:<id>` (or `catalog`)
       # check alerts below instead, once per shard across nodes; a node without them (one

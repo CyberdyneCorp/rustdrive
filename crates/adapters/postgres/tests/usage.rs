@@ -297,7 +297,7 @@ async fn levels_and_the_quota_row_read_back() {
 }
 
 #[tokio::test]
-async fn usage_reports_page_users_and_read_the_sync_state_and_snapshots() {
+async fn usage_reports_page_users_and_read_the_snapshots_beside_the_sync_state() {
     use rustdrive_application::ports::{PageCursor, PageRequest, UserSort};
     use time::macros::date;
 
@@ -342,8 +342,8 @@ async fn usage_reports_page_users_and_read_the_sync_state_and_snapshots() {
     let err = tx.usage_reports().users(tenant, UserSort::Used, &forged);
     assert_eq!(err.await.unwrap_err().code(), ErrorCode::InvalidRequest);
 
-    let state = tx.usage_reports().plan_sync_state(tenant).await.unwrap();
-    assert_eq!(state.unwrap().sync_error, None);
+    let quota = tx.quotas().get(tenant).await.unwrap();
+    assert_eq!(quota.unwrap().sync_error, None);
     tx.commit().await.unwrap();
     sqlx::query("UPDATE tenant_quotas SET sync_error = 'pyloros: 503' WHERE tenant_id = $1;")
         .bind(tenant.as_uuid())
@@ -369,8 +369,8 @@ async fn usage_reports_page_users_and_read_the_sync_state_and_snapshots() {
         .unwrap();
     }
     let mut tx = uow.begin().await.unwrap();
-    let state = tx.usage_reports().plan_sync_state(tenant).await.unwrap();
-    assert_eq!(state.unwrap().sync_error.as_deref(), Some("pyloros: 503"));
+    let quota = tx.quotas().get(tenant).await.unwrap();
+    assert_eq!(quota.unwrap().sync_error.as_deref(), Some("pyloros: 503"));
     let days = tx
         .usage_reports()
         .snapshots(tenant, date!(2026 - 12 - 01), date!(2026 - 12 - 02));

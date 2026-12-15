@@ -1,0 +1,172 @@
+{
+  "db_name": "PostgreSQL",
+  "query": "SELECT tenant_id, plan, plan_status, plan_limit_bytes, synced_at, override_bytes,\n                    override_reason, entitlement_id, entitlement_expires_at, sync_error,\n                    sync_failures, operator_plan, operator_plan_expires_at\n             FROM tenant_quotas WHERE tenant_id = $1",
+  "describe": {
+    "columns": [
+      {
+        "ordinal": 0,
+        "name": "tenant_id",
+        "type_info": "Uuid",
+        "origin": {
+          "Table": {
+            "table": "tenant_quotas",
+            "name": "tenant_id"
+          }
+        }
+      },
+      {
+        "ordinal": 1,
+        "name": "plan",
+        "type_info": "Text",
+        "origin": {
+          "Table": {
+            "table": "tenant_quotas",
+            "name": "plan"
+          }
+        }
+      },
+      {
+        "ordinal": 2,
+        "name": "plan_status",
+        "type_info": "Text",
+        "origin": {
+          "Table": {
+            "table": "tenant_quotas",
+            "name": "plan_status"
+          }
+        }
+      },
+      {
+        "ordinal": 3,
+        "name": "plan_limit_bytes",
+        "type_info": "Int8",
+        "origin": {
+          "Table": {
+            "table": "tenant_quotas",
+            "name": "plan_limit_bytes"
+          }
+        }
+      },
+      {
+        "ordinal": 4,
+        "name": "synced_at",
+        "type_info": "Timestamptz",
+        "origin": {
+          "Table": {
+            "table": "tenant_quotas",
+            "name": "synced_at"
+          }
+        }
+      },
+      {
+        "ordinal": 5,
+        "name": "override_bytes",
+        "type_info": "Int8",
+        "origin": {
+          "Table": {
+            "table": "tenant_quotas",
+            "name": "override_bytes"
+          }
+        }
+      },
+      {
+        "ordinal": 6,
+        "name": "override_reason",
+        "type_info": "Text",
+        "origin": {
+          "Table": {
+            "table": "tenant_quotas",
+            "name": "override_reason"
+          }
+        }
+      },
+      {
+        "ordinal": 7,
+        "name": "entitlement_id",
+        "type_info": "Text",
+        "origin": {
+          "Table": {
+            "table": "tenant_quotas",
+            "name": "entitlement_id"
+          }
+        }
+      },
+      {
+        "ordinal": 8,
+        "name": "entitlement_expires_at",
+        "type_info": "Timestamptz",
+        "origin": {
+          "Table": {
+            "table": "tenant_quotas",
+            "name": "entitlement_expires_at"
+          }
+        }
+      },
+      {
+        "ordinal": 9,
+        "name": "sync_error",
+        "type_info": "Text",
+        "origin": {
+          "Table": {
+            "table": "tenant_quotas",
+            "name": "sync_error"
+          }
+        }
+      },
+      {
+        "ordinal": 10,
+        "name": "sync_failures",
+        "type_info": "Int4",
+        "origin": {
+          "Table": {
+            "table": "tenant_quotas",
+            "name": "sync_failures"
+          }
+        }
+      },
+      {
+        "ordinal": 11,
+        "name": "operator_plan",
+        "type_info": "Text",
+        "origin": {
+          "Table": {
+            "table": "tenant_quotas",
+            "name": "operator_plan"
+          }
+        }
+      },
+      {
+        "ordinal": 12,
+        "name": "operator_plan_expires_at",
+        "type_info": "Timestamptz",
+        "origin": {
+          "Table": {
+            "table": "tenant_quotas",
+            "name": "operator_plan_expires_at"
+          }
+        }
+      }
+    ],
+    "parameters": {
+      "Left": [
+        "Uuid"
+      ]
+    },
+    "nullable": [
+      false,
+      true,
+      false,
+      true,
+      true,
+      true,
+      true,
+      true,
+      true,
+      true,
+      false,
+      true,
+      true
+    ]
+  },
+  "hash": "2328354576f2eb03427fbce10135c8a8ed6261c075f79832ff928ef1466c6914"
+}

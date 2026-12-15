@@ -60,6 +60,8 @@ impl Exchange {
 
     /// dav-server's error for `err`, keeping `err` when it must decide the answer.
     pub(crate) fn fail(&self, err: &AppError) -> FsError {
+        // The kept copy drops the figures, so `error_response` never counts it again.
+        rustdrive_application::quota::metrics::count_refusal("dav", err);
         let mapped = fs_error(err);
         if mapped == FsError::GeneralFailure && severity(err.code()) == 0 {
             tracing::error!(error = %err, "webdav filesystem call failed");

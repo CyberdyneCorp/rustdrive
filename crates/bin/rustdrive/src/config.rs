@@ -81,7 +81,7 @@ pub use operator::OperatorConfig;
 // Quotas and usage metering (change `quotas-usage-metering`, Q20).
 mod quotas;
 
-pub use quotas::{QuotasConfig, UsageConfig};
+pub use quotas::{PlanSource, QuotasConfig, UsageConfig};
 
 pub use shards::{
     CatalogConfig, MoveConfig, ShardConfig, ShardConnection, TenancyConfig, WorkerConfig,

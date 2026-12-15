@@ -170,6 +170,7 @@ impl IntoResponse for ApiError {
         let err = self.0;
         let (status, code) = status_of(err.code());
         log(&err, status);
+        rustdrive_application::quota::metrics::count_refusal("api", &err);
         let detail = client_detail(&err);
         let mut response = problem_with(status, code, detail, err.extra());
         let headers = response.headers_mut();
@@ -201,6 +202,32 @@ mod tests {
             let wire = serde_json::to_value(wire).unwrap();
             assert_eq!(wire, code.as_str(), "{code:?}");
         }
+    }
+
+    #[test]
+    fn a_quota_refusal_is_counted_once_on_the_api() {
+        let refusal = rustdrive_domain::Refusal {
+            scope: rustdrive_domain::QuotaScope::Tenant,
+            limit_bytes: 10,
+            used_bytes: 10,
+            required_bytes: 1,
+        };
+        let recorder = metrics_exporter_prometheus::PrometheusBuilder::new().build_recorder();
+        metrics::with_local_recorder(&recorder, || {
+            let res = ApiError(AppError::quota_exceeded(refusal)).into_response();
+            assert_eq!(res.status(), StatusCode::INSUFFICIENT_STORAGE);
+            let other = ApiError(AppError::not_found()).into_response();
+            assert_eq!(other.status(), StatusCode::NOT_FOUND);
+        });
+        let rendered = recorder.handle().render();
+        let counted: Vec<&str> = rendered
+            .lines()
+            .filter(|l| l.starts_with("rustdrive_quota_refusals_total"))
+            .collect();
+        assert_eq!(
+            counted,
+            ["rustdrive_quota_refusals_total{interface=\"api\",scope=\"tenant\"} 1"]
+        );
     }
 
     #[test]

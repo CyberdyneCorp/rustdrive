@@ -99,6 +99,7 @@ pub(crate) fn error_result(code: ErrorCode, detail: &str) -> CallToolResult {
 /// The tool error of a failed use case. Internal details stay in the log; a retryable failure
 /// (an undetermined authorization answer, a dependency down) says when to retry.
 pub(crate) fn app_error(err: &AppError) -> CallToolResult {
+    rustdrive_application::quota::metrics::count_refusal("mcp", err);
     let code = err.code().client_facing();
     if code == ErrorCode::Internal {
         tracing::error!(error = %err, "mcp tool failed");

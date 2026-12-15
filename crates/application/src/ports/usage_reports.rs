@@ -1,5 +1,6 @@
-//! What the usage endpoints read besides the counters (quotas Q15, Q17): the users' figures
-//! page by page, the plan sync's state and the tenant's daily snapshots. Reached through
+//! What the usage endpoints read besides the counters and the plan cache (quotas Q15, Q17):
+//! the users' figures page by page and the tenant's daily snapshots, which the reconcile
+//! writes ([`crate::ports::UsageSnapshotRepo`]). Reached through
 //! [`crate::uow::Tx::usage_reports`]; read-only.
 
 use async_trait::async_trait;
@@ -29,24 +30,20 @@ pub struct UserUsage {
     pub level: Level,
 }
 
-/// The plan sync's state of a tenant (`tenant_quotas`), beyond what a charge reads.
-#[derive(Debug, Clone, PartialEq, Eq, Default)]
-pub struct PlanSyncState {
-    pub entitlement_expires_at: Option<Timestamp>,
-    pub sync_error: Option<String>,
-}
-
 /// One tenant's figures of one UTC day (`usage_snapshots`).
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct DailyUsage {
     pub day: Date,
+    /// The day's closing stored bytes.
     pub logical: u64,
     pub peak: u64,
     pub reserved: u64,
     pub physical: u64,
     pub versions: u64,
     pub plan: Option<PlanName>,
+    /// The effective limit; `None`: unlimited.
     pub limit: Option<u64>,
+    /// When it was taken: after the day ended, late when no worker ran at midnight.
     pub taken_at: Timestamp,
 }
 
@@ -59,12 +56,6 @@ pub trait UsageReports: Send {
         sort: UserSort,
         page: &PageRequest,
     ) -> Result<Page<UserUsage>, AppError>;
-
-    /// The tenant's plan sync state; `None` without a `tenant_quotas` row.
-    async fn plan_sync_state(
-        &mut self,
-        tenant: TenantId,
-    ) -> Result<Option<PlanSyncState>, AppError>;
 
     /// The tenant's snapshots of the days `from..=to`, oldest first.
     async fn snapshots(

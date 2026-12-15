@@ -113,6 +113,9 @@ pub mod quota_repo;
 pub mod usage_repo;
 // Quotas and usage metering: the usage endpoints (decision Q15).
 pub mod usage_reports;
+// Quotas group 3: plan sync and reconcile (Q3, Q12, Q17).
+pub mod entitlement_directory;
+pub mod usage_reconcile;
 
 pub use annotation_repo::{AnnotationFilter, AnnotationRepo};
 pub use audit_log::AuditLog;
@@ -201,6 +204,11 @@ pub use site_snapshot_repo::SiteSnapshotRepo;
 
 pub use wal_positions::WalPositions;
 // Quotas and usage metering.
+pub use entitlement_directory::{DirectoryError, Entitlement, EntitlementDirectory};
 pub use quota_repo::{InitialPlan, QuotaRepo, TenantQuota};
+pub use quota_repo::{SyncHealth, SyncedPlan};
+pub use usage_reconcile::{
+    Figures, Measured, Measurement, UsageReconcileReader, UsageSnapshotRepo,
+};
 pub use usage_repo::{Counters, TenantUsage, UsageDelta, UsageOutcome, UsageRepo};
-pub use usage_reports::{DailyUsage, PlanSyncState, UsageReports, UserSort};
+pub use usage_reports::{DailyUsage, UsageReports, UserSort};

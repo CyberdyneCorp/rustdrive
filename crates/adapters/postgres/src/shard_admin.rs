@@ -38,6 +38,12 @@ pub struct TenantHolding {
     pub short_id: Option<String>,
 }
 
+/// Which served tenants' snapshots to read: those among `tenants` and of `org`, each when set.
+struct SnapshotFilter {
+    tenants: Option<Vec<Uuid>>,
+    org: Option<String>,
+}
+
 /// The residency states whose tenant this shard serves (`fenced`: reads only, while it moves).
 const HELD: &str = "SELECT tenant_id FROM tenant_residency WHERE state IN ('active', 'fenced')";
 
@@ -223,11 +229,26 @@ impl ShardAdmin {
         rows.into_iter().map(usage_of_row).collect()
     }
 
-    /// The daily usage snapshots of the served tenants among `tenants` from `from` to `to`,
-    /// by organization then day (quotas Q17).
+    /// `admin usage snapshots`: the daily usage snapshots of the served tenants (of `org`'s
+    /// only, with one) from `from` to `to`, by organization then day (quotas Q17).
+    pub async fn usage_snapshots(
+        &self,
+        org: Option<&OrgId>,
+        from: Date,
+        to: Date,
+    ) -> Result<Vec<UsageSnapshotRow>, AppError> {
+        let filter = SnapshotFilter {
+            tenants: None,
+            org: org.map(|o| o.as_str().to_owned()),
+        };
+        self.snapshots_among(filter, from, to).await
+    }
+
+    /// The daily usage snapshots of the served tenants `filter` keeps from `from` to `to`, by
+    /// organization then day (quotas Q17).
     async fn snapshots_among(
         &self,
-        tenants: Vec<Uuid>,
+        filter: SnapshotFilter,
         from: Date,
         to: Date,
     ) -> Result<Vec<UsageSnapshotRow>, AppError> {
@@ -238,13 +259,16 @@ impl ShardAdmin {
              FROM usage_snapshots s
              JOIN tenants t ON t.id = s.tenant_id
              JOIN tenant_residency r ON r.tenant_id = s.tenant_id
-             WHERE r.state IN ('active', 'fenced') AND s.tenant_id = ANY($1)
+             WHERE r.state IN ('active', 'fenced')
+               AND ($1::uuid[] IS NULL OR s.tenant_id = ANY($1))
+               AND ($4::text IS NULL OR t.org_id = $4)
                AND s.day BETWEEN $2 AND $3
              ORDER BY t.org_id, s.day",
         )
-        .bind(tenants)
+        .bind(filter.tenants)
         .bind(from)
         .bind(to)
+        .bind(filter.org)
         .fetch_all(&self.pool)
         .await
         .map_err(db_err)?;
@@ -365,7 +389,11 @@ impl ShardReports for ShardAdmin {
         from: Date,
         to: Date,
     ) -> Result<Vec<UsageSnapshotRow>, AppError> {
-        self.snapshots_among(uuids(tenants), from, to).await
+        let filter = SnapshotFilter {
+            tenants: Some(uuids(tenants)),
+            org: None,
+        };
+        self.snapshots_among(filter, from, to).await
     }
 }
 

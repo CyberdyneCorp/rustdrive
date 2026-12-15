@@ -89,6 +89,8 @@ All design questions raised while writing the changes are closed; see the decisi
 - [ ] Ask the Pyloros maintainers to make the ReBAC check depth limit (`MAX_DEPTH = 16`) configurable, so the 14-level nesting cap can be raised
 - [x] Keep `RebacAuthz`'s bulk checks off the Pyloros timeout: done in `bound-bulk-check-latency` with bulk checks of 25 items, 4 at a time, and a search that checks the page's candidates first. The cost was not the round trip per chunk: Pyloros evaluates a bulk check's items one after another, so one 100-item request took 0.2 s to over 1 s on a CI runner
 - [ ] Ask the Pyloros maintainers to evaluate a `check/bulk`'s items together instead of one after another (about 19 statements per item for a drive owner), and to keep its edge lookup from staying on a sequential scan planned while the relationship table was nearly empty ([design](openspec/changes/bound-bulk-check-latency/design.md))
+- [ ] Ask the Pyloros maintainers to let a service client read the admin entitlement listing (a read scope such as `entitlements:read`, filtered by organization), so `quotas.plan_source = "pyloros"` can replace operator-recorded plans ([pyloros](docs/pyloros.md#the-entitlement-directory))
+- [ ] Ask the Pyloros maintainers for outbound `entitlement.*` webhooks, so a grant or revocation syncs the tenant's plan at once instead of at the next sync interval
 
 ## Backlog (not scheduled)
 

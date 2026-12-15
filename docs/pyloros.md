@@ -211,6 +211,30 @@ Pyloros v0.1.0 evaluates the items of a bulk check one after another in one tran
 
 The slow runs match a stale plan in Pyloros' database. Its connections keep prepared statements, and a plan made while the relationship table was nearly empty scans the whole table until the table is next vacuumed or analyzed. A new install can be in that state right after a large import, until autovacuum runs (within about a minute by default). If checks stay slow, run `ANALYZE pyloros_object_relationships; ANALYZE pyloros_user_relationships;` in Pyloros' database. The measurements are in the [design](../openspec/changes/bound-bulk-check-latency/design.md).
 
+## The entitlement directory
+
+With `quotas.plan_source = "pyloros"` the plan sync ([quotas](quotas.md#the-plan-sync)) reads each
+tenant's organization grants of product `rustdrive` from `GET /api/v1/admin/entitlements?
+organization_id=<org>&product_key=rustdrive&page_size=200`, following `page` until `total`
+grants were read (`PylorosEntitlementDirectory`, `crates/adapters/auth-pyloros/src/entitlements.rs`).
+It uses the `authz.pyloros` service client with a client-credentials token of scope
+`entitlements:read`.
+
+At the pinned Pyloros (v0.1.0) the listing accepts only a Pyloros administrator's first-party
+token: the service client's token gets 401. Every sync then records `unauthorized` and keeps the
+cached plan. That is why `operator` is the default plan source, in which operators record plans
+with `rustdrive admin quota plan`. Switching to `pyloros` needs a Pyloros release whose listing
+accepts a service client with a read scope (a ROADMAP follow-up). Pyloros also sends no
+outbound webhook for entitlement changes, so freshness comes from the sync interval and
+`rustdrive admin quota sync`.
+
+`tests/pyloros/entitlements_contract.py` checks the listing against the pinned image. As the
+setup's administrator it grants an organization `pro`, `team` and a grant expiring in ten
+minutes, plus a personal grant to a member. It then reads them with the adapter's query and
+checks every field the adapter parses, the exact expiry and revocation (`status` `revoked`
+with `revoked_at`). It also checks that the personal grant is not listed. Finally it asserts
+that the service client's token is refused with 401, so the test fails once a new pin accepts it.
+
 ## CI
 
 `.github/workflows/pyloros.yml`:
@@ -219,6 +243,6 @@ The slow runs match a stale plan in Pyloros' database. Its connections keep prep
 | --- | --- |
 | `offline` | `test_offline.py` |
 | `gate` | Reports whether the `PYLOROS_READ_TOKEN` secret is available; without it, `contract` is skipped with a notice |
-| `contract` | Builds the pinned Pyloros image and `cyberauth` from the private repository, starts Postgres, Pyloros and single-node RustFS from `deploy/compose.yaml`, runs `seed-dev.sh`, the model contract test, the `/mcp` contract test (once each as the seeded member, admin and guest), the ReBAC adapter contract suite, the authorization matrix and the listing and search budgets (`authz_matrix.py`), the two-node sharing test (task 2.5, `--package rustdrive --test sharing_nodes`), `setup.sh --check`, then `test_setup.py` |
+| `contract` | Builds the pinned Pyloros image and `cyberauth` from the private repository, starts Postgres, Pyloros and single-node RustFS from `deploy/compose.yaml`, runs `seed-dev.sh`, the model contract test, the `/mcp` contract test (once each as the seeded member, admin and guest), the ReBAC adapter contract suite, the authorization matrix and the listing and search budgets (`authz_matrix.py`), the two-node sharing test (task 2.5, `--package rustdrive --test sharing_nodes`), the entitlement listing contract test (`entitlements_contract.py`), `setup.sh --check`, then `test_setup.py` |
 
 The workflow runs on pull requests and pushes to `main` that touch `deploy/pyloros/`, `tests/pyloros/`, `deploy/compose.yaml`, the ReBAC adapter (`crates/adapters/auth-pyloros/`), the contract suite, the in-memory evaluator, the `RebacPort` (`crates/application/src/ports/rebac.rs`) and the domain ReBAC types it sends (`crates/domain/src/rebac.rs`), `RebacAuthz` and the decision cache (`crates/application/src/authz/`), the outbox (`crates/application/src/outbox/`), the sharing use cases and their two-node test, the matrix and listing budget tests, the Pyloros clone script, the Rust setup action or the workflow itself, and on demand (`workflow_dispatch`). The image is built from the private Pyloros repository, so `contract` cannot run until the repository has the `PYLOROS_READ_TOKEN` secret (decision B6).

@@ -39,6 +39,7 @@ owners:
   W2-SAFETY: phase 9, the replication janitor (tenancy/replication_janitor.rs)
   W2-VERIFY: phase 9, the online move's verification after cut-over (tenancy/moves/online/post_verify.rs)
   tui-console: the read-only operator API (interfaces/http/src/auth/operator.rs)
+  quotas: change quotas-usage-metering, plan sync, reconcile and refusals (application/src/quota/metrics.rs)
 
 metrics:
   # HTTP requests (the layer in interfaces/http/src/metrics_layer.rs), recorded on every role that
@@ -294,6 +295,73 @@ metrics:
     roles: [worker]
     owner: W2-GC-HOLDS
     help: Bytes the last dry-run sweep would have reclaimed
+
+  # Quotas (application/src/quota/metrics.rs). The plan sync's and the reconcile's series are the
+  # lock holder's (a node that loses the lock resets its gauges to zero; read them with max()).
+  # Refusals are counted by the interface that answered `quota_exceeded`.
+  - name: rustdrive_quota_refusals_total
+    type: counter
+    unit: none
+    labels: [interface, scope]
+    label_values:
+      interface: [api, s3, dav, mcp, share]
+      scope: [tenant, user]
+    roles: [api, s3, dav, mcp]
+    owner: quotas
+    condition: a write was refused for a quota on this node
+    help: Writes refused because they would pass the tenant's limit or the user's cap
+  - name: rustdrive_quota_plan_sync_failures_total
+    type: counter
+    unit: none
+    labels: [reason]
+    label_values:
+      reason: [unauthorized, unavailable, timeout]
+    roles: [worker]
+    owner: quotas
+    help: Plan lookups that failed and kept the tenant's cached plan, by reason
+  - name: rustdrive_quota_plan_sync_age_seconds
+    type: gauge
+    unit: seconds
+    labels: []
+    roles: [worker]
+    owner: quotas
+    help: Age of the oldest successful plan sync among the shard's tenants
+  - name: rustdrive_quota_unknown_plan_tenants
+    type: gauge
+    unit: none
+    labels: []
+    roles: [worker]
+    owner: quotas
+    help: Tenants whose current entitlements name only plans missing from the plan table
+  - name: rustdrive_usage_drift_bytes
+    type: histogram
+    unit: bytes
+    labels: [scope]
+    label_values:
+      scope: [tenant, user]
+    buckets: [1000, 1000000, 100000000, 1000000000, 10000000000, 100000000000, 1000000000000]
+    roles: [worker]
+    owner: quotas
+    condition: the reconcile corrected a counter on this node
+    help: Absolute drift the reconcile corrected, per corrected scope
+  - name: rustdrive_usage_corrections_total
+    type: counter
+    unit: none
+    labels: [scope]
+    label_values:
+      scope: [tenant, user]
+    roles: [worker]
+    owner: quotas
+    help: Usage counters the reconcile corrected, by scope
+  - name: rustdrive_usage_reconcile_seconds
+    type: histogram
+    unit: seconds
+    labels: []
+    buckets: [0.01, 0.05, 0.1, 0.5, 1, 5, 15, 60, 300]
+    roles: [worker]
+    owner: quotas
+    condition: the reconcile visited a tenant on this node
+    help: Duration of one tenant's usage reconcile
 
   # Database pools (postgres/src/db.rs).
   - name: rustdrive_db_pool_connections
