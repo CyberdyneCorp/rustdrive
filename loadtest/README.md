@@ -18,6 +18,7 @@ Uploads stay in Rust: k6's JavaScript runtime cannot hold a 5 GB body.
 | Path | What |
 | --- | --- |
 | `k6/listing.js`, `k6/download.js`, `k6/mixed.js` | The scenarios |
+| `k6/quota_uploads.js`, `local/quota-overhead.sh` | 200 concurrent uploads into one organization with and without quotas, and the p95 they add (`k6/lib/compare_overhead.py`; [reference runs](../docs/ops/reference-runs/README.md#quota-overhead)) |
 | `k6/lib/` | Configuration, executors, API calls and metrics, the report (`report.js`, tested with `executor.js` by `report_test.js`), and `merge_summaries.py`, which adds up the reports of several k6 processes |
 | `seed/seed.py` | Creates what the scenarios read, over the public API with the `rustdrive` CLI |
 | `thresholds/*.json` | One profile per environment: the limits (`thresholds`), the load (`load`: VUs and duration per scenario) and what to seed (`seed`) |
@@ -122,6 +123,7 @@ Every scenario writes one JSON report:
   "download_bytes": 16911433728,
   "download_mb_per_s": 93.744,
   "uploads": 0,
+  "upload_p95_ms": null,
   "thresholds": {
     "download_mb_per_s": { "limit": 60, "value": 93.744, "ok": true },
     "max_5xx": { "limit": 0, "value": 0, "ok": true },

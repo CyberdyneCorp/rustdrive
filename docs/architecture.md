@@ -32,6 +32,7 @@ Source plan: [Rustdrive — Architecture & Delivery Plan](https://claude.ai/arti
 | 2026-12-12 | Decision D10 reversed by the owner (visual-refresh): the CLI renders its human output with Termite (tables, panels, colors, progress) whenever stdout is a terminal, and prints the earlier plain text otherwise; Termite stays out of the server crates and `rustdrive-client` (`cli.yml` job `termite-free`) |
 | 2026-12-12 | The `tui` cargo feature is removed (tui-console K20): every `rustdrive` build has `rustdrive tui`. Phase 4c's C11 kept the feature off only to keep CLI-only builds free of Termite, which is obsolete since visual-refresh V5 links Termite into every build through `rustdrive-cli`; the server crates and `rustdrive-client` stay Termite-free (`cli.yml` job `termite-free`) |
 | 2026-12-12 | The TUI is an operations console (tui-console K1–K22): Home, Files, Activity, Admin and Operator sections, gated by the caller's roles, permissions, scopes and install permissions from `GET /v1/me`. A read-only operator API (`/v1/operator/*`, off by default with `operator.enabled`) answers holders of the install permission `drive.operator.read` in the configured operator organization with the `rustdrive:admin` scope, with ids, placement, sizes and counts only, never tenant content |
+| 2026-12-14 | Storage quotas and usage metering (Q1–Q20, [quotas](quotas.md)). A plan table in the configuration maps a plan name to a storage limit, and only the organization's Pyloros entitlement names a tenant's plan (a personal one is ignored); until Pyloros lets a service client read entitlements, operators record the plan. Every stored version counts at its logical size, trash included, for the tenant and for the user who uploaded it; a resumable upload reserves its declared length in the transaction that creates it, so no race passes a limit. The plan sync fails open: an outage of Pyloros never shrinks a limit. Past a limit, writes that add bytes are refused and nothing else is: 507 on REST and WebDAV, `403 QuotaExceeded` on S3, because S3 clients retry a 5xx and re-send the body |
 
 ## Guiding decisions
 
@@ -159,6 +160,14 @@ PostgreSQL is the source of truth for everything except file bytes; blobs hold o
 
 ```sql
 tenants(id, name, auth_org_id, quota_bytes, kek_ref, convergence_secret_ref)
+        -- quota_bytes: no longer read, replaced by tenant_quotas.override_bytes
+tenant_quotas(tenant_id, plan, plan_status, plan_limit_bytes, entitlement_id, synced_at,
+              sync_error, override_bytes, override_reason, ...)   -- cached plan and override
+tenant_usage(tenant_id, logical_bytes, reserved_bytes, peak_bytes, level, reconciled_at)
+user_usage(tenant_id, subject_id, logical_bytes, reserved_bytes, cap_bytes, level)
+      -- counters changed in the transaction of each version and upload session
+usage_snapshots(tenant_id, day, logical_bytes, peak_bytes, reserved_bytes, physical_bytes,
+                versions, plan, limit_bytes, taken_at)
 drives(id, tenant_id, kind: personal|shared, name, owner_id)
 nodes(id, drive_id, parent_id, kind: file|folder|shortcut, name, mime,
       current_version_id, size, starred_by[], trashed_at, trashed_by,
@@ -328,7 +337,9 @@ Every use case writes its event to `events` in the same transaction as the state
 
 ### Event kinds
 
-`file.created|updated|moved|renamed|trashed|restored|deleted`, `version.created`, `permission.added|removed`, `link.created|revoked`, `metadata.updated`, `annotation.*`, `comment.*`, `file_request.upload_received`, `hook.completed|failed`, `ipfs.pinned`, `arweave.confirmed`, `site.published`.
+`file.created|updated|moved|renamed|trashed|restored|deleted`, `version.created`, `permission.added|removed`, `link.created|revoked`, `metadata.updated`, `annotation.*`, `comment.*`, `file_request.upload_received`, `hook.completed|failed`, `ipfs.pinned`, `arweave.confirmed`, `site.published`, `quota.warning|exceeded|cleared`.
+
+The quota events belong to no file: they reach holders of `drive.admin.quotas`, and the user a cap event names. `quota.plan_changed`, `quota.override_set`, `quota.cap_set` and `usage.corrected` stay out of the feed and of webhooks; the first three are audited.
 
 ## WebAssembly upload hooks
 
@@ -381,11 +392,11 @@ Any node can serve any request: upload state lives in Postgres and RustFS multip
 
 ### Upload
 
-1. Client sends tus chunks to any API node.
+1. Client creates an upload, which reserves its length against the tenant's limit and the user's cap (507 when it does not fit), and sends tus chunks to any API node.
 2. The node hashes the plaintext (SHA-256, optionally CIDv1) and encrypts it segment by segment into a RustFS multipart upload under a staging key.
 3. Pre-commit hooks run.
 4. If the tenant locator already exists, staging is dropped (dedup); otherwise it moves to the content key.
-5. One transaction writes blobs, versions, nodes, events and audit.
+5. One transaction writes blobs, versions, nodes, usage counters, events and audit.
 6. Jobs are queued: virus scan, indexing, post-commit hooks, optional IPFS/Arweave.
 
 ### Download
@@ -400,7 +411,7 @@ Authz check → stream from RustFS → decrypt → client, with segment-aligned 
 - PostgreSQL: a primary with an optional streaming replica, connected directly (no PgBouncer: singleton and job-kind advisory locks and `LISTEN` need session-level connections, phase 7 decision S7); listings and metadata reads may use the replica, with read-your-writes through `X-Rustdrive-Consistency` LSN tokens. Phase 8 shards tenants across several such clusters, each tenant on exactly one, with a small catalog database mapping tenants to shards ([phase-8-tenant-sharding](../openspec/changes/phase-8-tenant-sharding/design.md)).
 - Workers: `SKIP LOCKED` claims with leases and heartbeats, idempotent handlers, per-kind concurrency limits, a dead-letter state.
 - Cross-node events: events → `LISTEN/NOTIFY` wake-ups in v1 (NATS later) → cache invalidation, SSE, webhooks.
-- Singleton tasks (trash purge, blob GC, audit chain writer, checkpoints) via Postgres advisory-lock leader election.
+- Singleton tasks (trash purge, blob GC, audit chain writer, checkpoints, plan sync, usage reconcile) via Postgres advisory-lock leader election.
 - Blob GC is two-phase: refcount 0 → grace period → delete.
 
 ### Tenant sharding (phase 8)

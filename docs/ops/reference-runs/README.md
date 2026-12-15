@@ -90,6 +90,32 @@ run as well as between two holders.
 Commit the directory (without the bulky `*.log` files if they exceed a few MB; keep them as a CI
 or release artifact instead) and link it from the phase-7 row of `ROADMAP.md`.
 
+## Quota overhead
+
+Storage quotas make every upload of an organization change one counter row. The load check of
+the change `quotas-usage-metering` (task 3.9) keeps 200 uploads of 16 KiB in flight into one
+organization, each virtual user in a folder of its own, with a plan table and without one, five
+60-second runs each in alternating order on fresh databases. It compares the median of the runs'
+p95 upload time (request to 201, the commit included) and fails when quotas add more than 10 %.
+
+| Target | Limit | Where it is measured |
+| --- | --- | --- |
+| p95 upload time with quotas against without | at most 10 % more | `loadtest/local/quota-overhead.sh`, nightly (`nightly.yml`, job `quotas`) |
+
+"Without" is an installation that configures no plan. It refuses nothing but still keeps the
+counters, so this measures the enforcement, not the metering.
+
+```bash
+scripts/fetch_ops_tools.sh k6 && export PATH="$PWD/.compat/tools/bin:$PATH"
+export LOADTEST_ADMIN_DATABASE_URL=postgres://rustdrive:rustdrive@127.0.0.1:25432/rustdrive
+export LOADTEST_BLOB_ENDPOINT=http://127.0.0.1:29000
+cargo build --release -p rustdrive --bin rustdrive --example test_issuer
+loadtest/local/quota-overhead.sh docs/ops/reference-runs/quotas-$(date -u +%Y-%m-%d)-$(git rev-parse --short HEAD)
+```
+
+Commit the run's directory (or the nightly job's `quota-overhead` artifact) here: `report.json`
+holds both medians, the overhead and the verdict.
+
 ## Runs
 
 None yet.

@@ -197,6 +197,11 @@ enforced.
 `rustdrive admin usage reconcile --tenant <org> [--dry-run]` reconciles one tenant now and
 prints the drift per scope (with `--dry-run`, only prints it).
 
+A tenant's counters, plan, caps and snapshots live on its shard and move with it
+([tenant moves](ops/sharding/moves.md)): the destination enforces the same limits from the same
+figures after the cut-over. The plan sync and the reconcile leave a tenant alone on a shard that
+is importing it, has fenced it or no longer holds it.
+
 ## Daily snapshots
 
 On its first visit of a tenant after 00:00 UTC, the reconcile writes the day that ended: the
