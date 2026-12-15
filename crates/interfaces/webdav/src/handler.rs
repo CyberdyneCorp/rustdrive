@@ -188,6 +188,8 @@ pub fn error_response(err: &AppError) -> Response {
         ErrorCode::NotFound | ErrorCode::Quarantined => StatusCode::NOT_FOUND,
         ErrorCode::NotImplemented => StatusCode::NOT_IMPLEMENTED,
         ErrorCode::Locked => StatusCode::LOCKED,
+        // RFC 4918 section 11.5; the detail names the scope and the free bytes.
+        ErrorCode::QuotaExceeded => StatusCode::INSUFFICIENT_STORAGE,
         code if code.is_unavailable() => StatusCode::SERVICE_UNAVAILABLE,
         _ => StatusCode::INTERNAL_SERVER_ERROR,
     };
@@ -209,7 +211,7 @@ pub fn error_response(err: &AppError) -> Response {
 /// `423`: an unavailable dependency becomes a `500` and a lock conflict a `403`, never a
 /// success; [`fs::Exchange`] then replaces the response with the `503` or `423` itself. An
 /// upload hook's rejection is a `403` whose `text/plain` body [`fs::Exchange`] fills with the
-/// hook's reason.
+/// hook's reason, and a storage-quota refusal a `507` whose body names the scope.
 /// Requests the tree refuses (a move across drives or into itself, a drive root, past the depth
 /// limit, a trashed node) are `403`.
 pub fn fs_error(err: &AppError) -> FsError {
@@ -227,6 +229,7 @@ pub fn fs_error(err: &AppError) -> FsError {
         | ErrorCode::Conflict => FsError::Forbidden,
         ErrorCode::NameConflict => FsError::Exists,
         ErrorCode::PayloadTooLarge => FsError::TooLarge,
+        ErrorCode::QuotaExceeded => FsError::InsufficientStorage,
         ErrorCode::NotImplemented => FsError::NotImplemented,
         _ => FsError::GeneralFailure,
     }
@@ -273,6 +276,26 @@ mod tests {
             fs_error(&AppError::hook_rejected("no invoice number")),
             FsError::Forbidden
         );
+    }
+
+    #[tokio::test]
+    async fn a_quota_refusal_is_507_with_the_reason_as_plain_text() {
+        let refusal = rustdrive_domain::Refusal {
+            scope: rustdrive_domain::QuotaScope::User,
+            limit_bytes: 10,
+            used_bytes: 8,
+            required_bytes: 5,
+        };
+        let err = AppError::quota_exceeded(refusal);
+        assert_eq!(fs_error(&err), FsError::InsufficientStorage);
+        let res = error_response(&err);
+        assert_eq!(res.status(), StatusCode::INSUFFICIENT_STORAGE);
+        let body = axum::body::to_bytes(res.into_body(), usize::MAX)
+            .await
+            .unwrap();
+        let text = String::from_utf8_lossy(&body);
+        assert!(text.contains("your storage cap"), "{text}");
+        assert!(text.contains("2 of 10 bytes free"), "{text}");
     }
 
     #[tokio::test]

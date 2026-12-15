@@ -8,7 +8,8 @@
 //! - `/` lists the readable drives ([`tree::read_dir`]); a folder lists its live children.
 //! - GET and HEAD stream the current version, with `Range` ([`read`]).
 //! - PUT goes through the upload use cases ([`write`], decision C8): a new version over an
-//!   existing file, keeping its ID.
+//!   existing file, keeping its ID. A PUT or COPY past the storage quota is `507` with the
+//!   reason as plain text; PROPFIND answers the RFC 4331 quota properties of collections.
 //! - DELETE trashes, MKCOL creates a folder ([`tree`]). A DELETE of the backup an app's safe
 //!   save left behind merges the saved file into it instead, so the file keeps its ID
 //!   (`usecases::tree::merge_safe_save`, within `dav.safe_save_window_seconds`).
@@ -41,6 +42,7 @@ use dav_server::fs::{
     ReadDirMeta,
 };
 use rustdrive_application::credentials::Principal;
+use rustdrive_application::usecases::upload;
 use rustdrive_application::{AppError, Services};
 
 pub use copymove::{CopyMove, copy_or_move};
@@ -163,6 +165,16 @@ impl GuardedFileSystem<Principal> for NodeFs {
     fn remove_file<'a>(&'a self, path: &'a DavPath, principal: &'a Principal) -> FsFuture<'a, ()> {
         let window = self.safe_save_window;
         self.run(tree::remove(&self.services, principal, path, window))
+    }
+
+    /// RFC 4331 `DAV:quota-used-bytes` and `DAV:quota-available-bytes` of collections: the
+    /// caller's tighter scope (their cap when it leaves less room than the tenant's limit),
+    /// and no available bytes without any limit (quotas Q19).
+    fn get_quota<'a>(&'a self, principal: &'a Principal) -> FsFuture<'a, (u64, Option<u64>)> {
+        self.run(async move {
+            let room = upload::room(&self.services, &principal.ctx).await?;
+            Ok((room.used, room.limit))
+        })
     }
 
     fn have_props<'a>(

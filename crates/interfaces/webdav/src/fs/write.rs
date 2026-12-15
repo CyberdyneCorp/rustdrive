@@ -6,7 +6,9 @@
 //! (`Content-Length`, or Finder's `X-Expected-Entity-Length`) feeds an internal resumable
 //! upload in 5 MiB chunks as it arrives, so at most one chunk is held. A longer body of unknown
 //! length is `413`: a resumable upload needs its length up front. A body that ends short of its
-//! announced length commits nothing (dav-server answers `400`).
+//! announced length commits nothing (dav-server answers `400`). A known length past the
+//! tenant's storage limit or the caller's cap is `507` before any body byte is read (quotas
+//! Q11).
 //!
 //! PUT over an existing file adds a version to it, keeping its ID.
 
@@ -44,7 +46,13 @@ pub(crate) async fn open(
     let target = target(&services, principal, path, options).await?;
     let mime_type = exchange.content_type();
     let sink = match options.size {
-        Some(size) if size > services.settings.simple_upload_max_bytes => {
+        // A known length that does not fit the quota is refused before any body byte; a
+        // larger one is refused by the session's reservation.
+        Some(size) if size <= services.settings.simple_upload_max_bytes => {
+            upload::precheck_write(&services, &principal.ctx, size).await?;
+            Sink::Memory
+        }
+        Some(size) => {
             let cmd = CreateUpload {
                 target: target.clone(),
                 length: size,
