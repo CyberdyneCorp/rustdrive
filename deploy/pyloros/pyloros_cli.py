@@ -7,6 +7,7 @@ from __future__ import annotations
 
 import json
 import os
+import secrets
 import shutil
 import subprocess
 import sys
@@ -32,6 +33,12 @@ class SetupError(Exception):
 def fail(message: str) -> None:
     print(f"error: {message}", file=sys.stderr)
     sys.exit(1)
+
+
+def new_password() -> str:
+    """A random password. The prefix holds every character class Pyloros requires (lower, upper,
+    digit, symbol), since the random part may lack one."""
+    return "Rd0-" + secrets.token_urlsafe(24)
 
 
 def is_loopback(url: str) -> bool:

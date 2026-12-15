@@ -13,7 +13,6 @@ from __future__ import annotations
 import argparse
 import json
 import os
-import secrets
 import sys
 import urllib.error
 import urllib.request
@@ -32,6 +31,7 @@ from pyloros_cli import (
     admin_session,
     fail,
     is_loopback,
+    new_password,
     read_env,
     update_env,
 )
@@ -42,10 +42,6 @@ EMAIL_DOMAIN = "rustdrive.example.com"  # Pyloros rejects reserved TLDs such as 
 
 # role key -> env key prefix. The admin user is also the Pyloros operator.
 USERS = {"admin": "RUSTDRIVE_DEV_ADMIN", "member": "RUSTDRIVE_DEV_MEMBER", "guest": "RUSTDRIVE_DEV_GUEST"}
-
-
-def new_password() -> str:
-    return "Rd-" + secrets.token_urlsafe(24)
 
 
 def register_operator(url: str, email: str, password: str) -> None:

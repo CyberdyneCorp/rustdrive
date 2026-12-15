@@ -41,6 +41,7 @@ from pyloros_cli import (  # noqa: E402
     ENV_PYLOROS_URL,
     Cyberauth,
     admin_session,
+    new_password,
     read_env,
 )
 
@@ -121,7 +122,7 @@ class Fixtures:
 
     def user(self, name: str) -> str:
         email = f"{name}-{self.suffix}@rustdrive.example.com"
-        password = "Rd-" + secrets.token_urlsafe(24)
+        password = new_password()
         user_id = self.cli.run("users", "create", "--email", email, "--password-stdin", stdin=password)["user_id"]
         self.cleanup.callback(self.cli.run, "users", "delete", user_id, "--yes", check=False, parse=False)
         return user_id
