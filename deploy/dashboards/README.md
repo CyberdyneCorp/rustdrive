@@ -12,6 +12,7 @@ for a rustdrive installation (phase 7, task 3.6). They read only the metrics of 
 | `authz.json` | `rustdrive-authz` | ReBAC backend checks, decision cache, replica read routing |
 | `jobs.json` | `rustdrive-jobs` | Job backlog, oldest ready job, outcomes, dead letters |
 | `gc.json` | `rustdrive-gc` | Blob GC candidates, deletions, reclaimed bytes, holds, orphans, missing objects, dry runs |
+| `quotas.json` | `rustdrive-quotas` | Plan sync staleness, failures and unknown plans; usage reconcile corrections, drift and duration; quota refusals |
 | `shards.json` | `rustdrive-shards` | Shard and catalog readiness, per-shard pools, jobs, replica reads and singletons, routing cache and retries, tenant moves and fenced time |
 | `online-moves.json` | `rustdrive-online-moves` | Online tenant moves (phase 9): moves by step, tables by sync state, replication lag, retained WAL and apply errors per source shard, orphaned replication objects, online fence duration and attempts, step durations, post-cut-over verification |
 

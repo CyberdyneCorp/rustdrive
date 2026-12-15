@@ -101,3 +101,70 @@ pub(crate) fn record_reconcile_duration(took: Duration) {
 pub fn record_refusal(interface: &'static str, scope: QuotaScope) {
     counter!(REFUSALS, "interface" => interface, "scope" => scope.as_str()).increment(1);
 }
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    /// `(name, has a condition, buckets)` of each contract metric owned by `quotas`.
+    fn contract() -> Vec<(String, bool, Option<Vec<f64>>)> {
+        let text = include_str!("../../../../deploy/observability/metrics.yaml");
+        text.split("\n  - name: ")
+            .skip(1)
+            .filter(|entry| entry.lines().any(|l| l.trim() == "owner: quotas"))
+            .map(|entry| {
+                let name = entry.lines().next().unwrap().trim().to_owned();
+                let buckets = entry
+                    .lines()
+                    .find_map(|l| l.trim().strip_prefix("buckets: "))
+                    .map(|list| {
+                        list.trim_matches(['[', ']'])
+                            .split(", ")
+                            .map(|b| b.parse().unwrap())
+                            .collect()
+                    });
+                (name, entry.contains("\n    condition:"), buckets)
+            })
+            .collect()
+    }
+
+    #[test]
+    fn the_worker_exposes_every_unconditional_quota_metric_from_registration() {
+        let contract = contract();
+        let names: Vec<&str> = contract.iter().map(|(n, _, _)| n.as_str()).collect();
+        let mut ours = vec![
+            REFUSALS,
+            SYNC_FAILURES,
+            SYNC_AGE,
+            UNKNOWN_PLAN_TENANTS,
+            DRIFT_BYTES,
+            CORRECTIONS,
+            RECONCILE_SECONDS,
+        ];
+        ours.sort_unstable();
+        let mut listed = names.clone();
+        listed.sort_unstable();
+        assert_eq!(listed, ours, "the contract lists exactly the quota metrics");
+
+        let recorder = metrics_exporter_prometheus::PrometheusBuilder::new().build_recorder();
+        metrics::with_local_recorder(&recorder, register_worker_metrics);
+        let rendered = recorder.handle().render();
+        for (name, conditional, _) in &contract {
+            let exposed = rendered.lines().any(|l| l.starts_with(name.as_str()));
+            let worker = *name != REFUSALS;
+            assert_eq!(exposed, worker && !conditional, "{name}");
+        }
+    }
+
+    #[test]
+    fn the_histogram_buckets_are_the_contracts() {
+        for (name, _, buckets) in contract() {
+            let expected: Option<&[f64]> = match name.as_str() {
+                DRIFT_BYTES => Some(DRIFT_BUCKETS),
+                RECONCILE_SECONDS => Some(RECONCILE_BUCKETS),
+                _ => None,
+            };
+            assert_eq!(buckets.as_deref(), expected, "{name}");
+        }
+    }
+}
