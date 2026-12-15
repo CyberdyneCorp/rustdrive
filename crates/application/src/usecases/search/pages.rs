@@ -23,9 +23,13 @@ pub(super) struct Found {
     pub next: Option<SearchCursor>,
 }
 
-/// Reads candidates after `after`, a batch at a time, confirms each batch with
-/// `readable_nodes`, and keeps the readable ones until the page is full, the candidates run
-/// out, or `search.max_batches` batches were read.
+/// Reads candidates after `after`, a batch at a time, confirms them with `readable_nodes`, and
+/// keeps the readable ones until the page is full, the candidates run out, or
+/// `search.max_batches` batches were read.
+///
+/// Each batch is confirmed in two steps: as many candidates as the page still needs, then the
+/// rest if some of those were unreadable. A caller who reads every match, such as the drive's
+/// owner, thus pays for one page of checks, not for the whole batch.
 pub(super) async fn collect(
     s: &Services,
     ctx: &RequestContext,
@@ -47,7 +51,15 @@ pub(super) async fn collect(
             )
             .await?;
         let more = batch.len() >= batch_size;
-        let readable = s.authz.readable_nodes(ctx, &batch).await?;
+        let mut readable = s
+            .authz
+            .readable_nodes(ctx, &batch[..page.missing().min(batch.len())])
+            .await?;
+        let unreadable = readable.iter().any(|ok| !ok);
+        if unreadable && readable.len() < batch.len() {
+            let rest = &batch[readable.len()..];
+            readable.extend(s.authz.readable_nodes(ctx, rest).await?);
+        }
         after = page.take(batch, &readable, more);
         if after.is_none() || page.is_full() {
             break;
@@ -77,6 +89,11 @@ impl Page {
 
     fn is_full(&self) -> bool {
         self.items.len() >= self.limit
+    }
+
+    /// Results still wanted.
+    fn missing(&self) -> usize {
+        self.limit.saturating_sub(self.items.len())
     }
 
     /// Keeps the readable nodes of `batch` until the page is full. Returns where the search

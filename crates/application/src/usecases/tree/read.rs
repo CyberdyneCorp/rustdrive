@@ -504,7 +504,8 @@ mod tests {
         let first = list_children(&world.services, &ctx, cmd).await.unwrap();
 
         assert_eq!(names(&first), [kids[0].name.as_str()]);
-        let checks = FILTER_SCAN_LIMIT / usize::from(FILTER_BATCH);
+        let bulk_items = 25;
+        let checks = FILTER_SCAN_LIMIT / bulk_items;
         assert_eq!(world.graph.calls() - before, 1 + checks);
         let cursor = first.next.clone().expect("more candidates follow");
         let cmd = list(

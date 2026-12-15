@@ -197,6 +197,20 @@ The script creates four users and an organization holding the first of them (Pyl
 
 The cases cover inheritance down folders, each role's levels, sibling isolation, unknown users, drive organizers and members (with the root-folder `editor` grant that keeps phase-1 members' `write`, D-2.2), group and organization grants, bulk checks in input order and at 100 items, lookups paged in id order at 1 and 1,000 per page, page limits, idempotent writes and deletes, 100-operation batches, a move as one batch, and the hop and work limits answering undecided, never a denial, both for a single check and per item of a bulk check (whose decidable neighbours keep their decisions). On the adapter a limit case accepts only Pyloros' 503 as "undecided", so a timeout or lost connection cannot pass it.
 
+### How long a bulk check takes
+
+Pyloros v0.1.0 evaluates the items of a bulk check one after another in one transaction. An item costs as many SQL statements as its walk needs: about 19 for a file that a drive's owner reads through its folders, 1 for a file with a direct grant. So the duration grows with the number of items:
+
+| State | Per item (owner) | 100 items | 25 items |
+| --- | --- | --- | --- |
+| Local dev stack | 1.2 ms | 120 ms | 32 ms |
+| CI runner | about 2 ms | 200 ms | 50 ms (computed) |
+| CI runner, slow runs | 7-9 ms | 0.7 s to over 1 s | about 230 ms (computed) |
+
+`authz.pyloros.request_timeout_ms` (1 s) bounds each request, so a 100-item check could time out and answer 503. `RebacAuthz` therefore sends 25 items per request, at most 4 requests at a time ([authz.md](authz.md)). Do not raise the timeout to hide slow checks.
+
+The slow runs match a stale plan in Pyloros' database. Its connections keep prepared statements, and a plan made while the relationship table was nearly empty scans the whole table until the table is next vacuumed or analyzed. A new install can be in that state right after a large import, until autovacuum runs (within about a minute by default). If checks stay slow, run `ANALYZE pyloros_object_relationships; ANALYZE pyloros_user_relationships;` in Pyloros' database. The measurements are in the [design](../openspec/changes/bound-bulk-check-latency/design.md).
+
 ## The entitlement directory
 
 With `quotas.plan_source = "pyloros"` the plan sync ([quotas](quotas.md#the-plan-sync)) reads each

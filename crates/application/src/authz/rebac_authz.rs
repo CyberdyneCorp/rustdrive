@@ -9,9 +9,9 @@
 //!   of the nodes is checked first. A node inherits its parent's permissions through its
 //!   `parent` tuple, so it holds at least the parent's level and only the higher levels are
 //!   checked; below a parent the caller manages, nothing is (the parent-readable shortcut,
-//!   design D-2.5). The remaining items go out in bulk checks of up to 100.
+//!   design D-2.5).
 //! - **Readable nodes** ([`AuthzPort::readable_nodes`], listing and change-feed filters): one
-//!   `read` item per node, so a page of 100 children is one bulk check (design D-2.5).
+//!   `read` item per node (design D-2.5).
 //! - **A drive** ([`AuthzPort::drive_access`]): the drive's permissions, raised by the root
 //!   folder's up to `write`. A shared-drive member holds `drive#member` (read) and an `editor`
 //!   grant on the root folder (B2), so they keep the phase-1 `write`; `manage` on a drive only
@@ -25,6 +25,11 @@
 //!   objects or 20,000 relationship rows, and the walk from one drive membership covers every
 //!   node of the drive through the `parent` tuples (design D-2.5).
 //!
+//! The items of one rating go out in bulk checks of [`CHUNK_ITEMS`], up to [`MAX_LANES`] at a time.
+//! Pyloros evaluates a bulk check's items one after another, about 19 SQL statements for a file
+//! the caller reads through the drive, so a request's duration grows with its items and a large
+//! one can pass `authz.pyloros.request_timeout_ms` (change `bound-bulk-check-latency`).
+//!
 //! It fails closed: an undetermined decision or an unreachable graph is 503 `unavailable`,
 //! never a denial and never an allow. Objects of another tenant answer `None` without a port
 //! call (task 2.6).
@@ -33,10 +38,11 @@ use std::collections::BTreeMap;
 use std::sync::Arc;
 
 use async_trait::async_trait;
-use rustdrive_domain::rebac::MAX_BULK_CHECKS;
+use futures::{StreamExt, TryStreamExt, stream};
 use rustdrive_domain::{
     Access, BulkCheck, Check, DomainError, Drive, DriveId, Node, NodeId, ObjectRef, SubjectId,
 };
+use tokio::sync::{Semaphore, SemaphorePermit};
 
 use super::relationships::parent_object;
 use crate::context::RequestContext;
@@ -47,6 +53,18 @@ use crate::uow::UnitOfWork;
 /// Nodes of one parent in a [`AuthzPort::nodes_access`] request from which the parent is
 /// checked first: for a single node the extra round trip saves nothing.
 const SHORTCUT_MIN_CHILDREN: usize = 2;
+
+/// Items per bulk check, well under Pyloros' limit of 100: at the slowest rate seen in CI
+/// (9 ms per item) a request stays under a quarter of the default 1 s timeout.
+const CHUNK_ITEMS: usize = 25;
+/// Bulk checks one rating sends at a time.
+const MAX_LANES: usize = 4;
+/// Bulk checks in flight beyond one per rating, over every rating of one [`RebacAuthz`].
+/// Pyloros v0.1.0 serves everything from 15 database connections by default.
+const EXTRA_LANES: usize = 8;
+
+/// One item to check: the index of its query, the object and the level.
+type Item = (usize, ObjectRef, Access);
 
 /// One object to rate, known to hold at least `floor`, asked about levels up to `ceiling`.
 #[derive(Debug, Clone, Copy)]
@@ -89,6 +107,8 @@ pub struct RebacAuthz {
     rebac: Arc<dyn RebacPort>,
     uow: Arc<dyn UnitOfWork>,
     memberships: Arc<dyn AuthzPort>,
+    /// The [`EXTRA_LANES`] left; shared by clones.
+    extra_lanes: Arc<Semaphore>,
 }
 
 impl RebacAuthz {
@@ -104,6 +124,7 @@ impl RebacAuthz {
             rebac,
             uow,
             memberships,
+            extra_lanes: Arc::new(Semaphore::new(EXTRA_LANES)),
         }
     }
 
@@ -118,8 +139,8 @@ impl RebacAuthz {
         self.rate(ctx, &queries).await
     }
 
-    /// Whether the caller holds `level` on each object, in input order: one item per object,
-    /// up to 100 per bulk check. An object of another tenant is `false` without a port call.
+    /// Whether the caller holds `level` on each object, in input order: one item per object.
+    /// An object of another tenant is `false` without a port call.
     pub async fn holds(
         &self,
         ctx: &RequestContext,
@@ -132,37 +153,60 @@ impl RebacAuthz {
     }
 
     /// The highest allowed level of each query, never below its floor. The items go out in
-    /// bulk checks of up to 100, in input order.
+    /// bulk checks of [`CHUNK_ITEMS`], several at a time ([`Self::lanes`]); one that fails, or
+    /// leaves an item undecided, fails the whole rating.
     async fn rate(
         &self,
         ctx: &RequestContext,
         queries: &[Query],
     ) -> Result<Vec<Option<Access>>, AppError> {
-        let mut best: Vec<Option<Access>> = queries.iter().map(|q| q.floor).collect();
-        let items: Vec<(usize, ObjectRef, Access)> = queries
+        let items: Vec<Item> = queries
             .iter()
             .enumerate()
             .filter(|(_, q)| q.object.tenant() == ctx.tenant)
             .flat_map(|(index, q)| q.levels().map(move |level| (index, q.object, level)))
             .collect();
-        for chunk in items.chunks(MAX_BULK_CHECKS) {
-            let wanted = chunk.iter().map(|(_, object, level)| (*object, *level));
-            let bulk = BulkCheck::new(ctx.tenant, ctx.subject.clone(), wanted.collect())
-                .map_err(cross_tenant)?;
-            let decisions = self.rebac.check_bulk(&bulk).await?;
-            if decisions.len() != chunk.len() {
-                // An item the graph did not answer is undetermined: 503, never a denial.
-                return Err(AppError::unavailable(
-                    "the authorization graph answered a bulk check partially",
-                ));
-            }
-            for ((index, _, level), decision) in chunk.iter().zip(decisions) {
-                if decision.allowed()? {
-                    best[*index] = best[*index].max(Some(*level));
-                }
+        let chunks: Vec<_> = items
+            .chunks(CHUNK_ITEMS)
+            .map(|chunk| self.allowed(ctx, chunk))
+            .collect();
+        let extra = self.lanes(chunks.len());
+        let allowed: Vec<Vec<bool>> = stream::iter(chunks)
+            .buffered(1 + extra.len())
+            .try_collect()
+            .await?;
+        let mut best: Vec<Option<Access>> = queries.iter().map(|q| q.floor).collect();
+        for ((index, _, level), allowed) in items.iter().zip(allowed.into_iter().flatten()) {
+            if allowed {
+                best[*index] = best[*index].max(Some(*level));
             }
         }
         Ok(best)
+    }
+
+    /// The lanes a rating of `chunks` bulk checks gets beyond its own, held until the permits
+    /// drop. Never waits: when the others took them all, the rating sends one check at a time,
+    /// so a busy or stuck graph cannot queue ratings behind each other.
+    fn lanes(&self, chunks: usize) -> Vec<SemaphorePermit<'_>> {
+        (1..chunks.min(MAX_LANES))
+            .map_while(|_| self.extra_lanes.try_acquire().ok())
+            .collect()
+    }
+
+    /// Whether each item of `chunk` is allowed, in order, by one bulk check.
+    async fn allowed(&self, ctx: &RequestContext, chunk: &[Item]) -> Result<Vec<bool>, AppError> {
+        let wanted = chunk.iter().map(|(_, object, level)| (*object, *level));
+        let bulk = BulkCheck::new(ctx.tenant, ctx.subject.clone(), wanted.collect())
+            .map_err(cross_tenant)?;
+        let decisions = self.rebac.check_bulk(&bulk).await?;
+        if decisions.len() != chunk.len() {
+            // An item the graph did not answer is undetermined: 503, never a denial.
+            return Err(AppError::unavailable(
+                "the authorization graph answered a bulk check partially",
+            ));
+        }
+        let decided = decisions.into_iter().map(|d| Ok(d.allowed()?));
+        decided.collect()
     }
 
     /// Rates `nodes`, checking first every parent that holds several of them (module docs).
@@ -365,11 +409,13 @@ mod tests {
         DriveRole, NewNode, NodeKind, NodeName, Relationship, ScopedSubject, ShareRole, SubjectId,
         TenantId,
     };
+    use std::sync::atomic::{AtomicUsize, Ordering};
+    use std::time::Duration;
     use uuid::Uuid;
 
     use crate::error::ErrorCode;
     use crate::fakes::{FakeRebac, FakeWorld, TestAuthz};
-    use crate::ports::{Clock, IdGen};
+    use crate::ports::{Clock, Decision, IdGen, RebacError};
 
     struct Fixture {
         world: FakeWorld,
@@ -530,9 +576,9 @@ mod tests {
     }
 
     /// Below an unreadable folder, every child needs all four levels: 30 children are 120 items,
-    /// two bulk checks of at most 100.
+    /// five bulk checks of at most 25.
     #[tokio::test]
-    async fn children_of_an_unreadable_folder_are_checked_in_bulks_of_100() {
+    async fn children_of_an_unreadable_folder_are_checked_in_bulks() {
         let (world, authz) = mirrored();
         let (_, root) = world.personal_drive("alice").await;
         let kids = children(&world, &root, 30).await;
@@ -551,13 +597,13 @@ mod tests {
         }
         assert_eq!(
             world.graph.calls(),
-            3,
-            "the parent, then 120 items in two bulks"
+            1 + 5,
+            "the parent, then 120 items in five bulks"
         );
     }
 
     /// Listing filters ask one `read` item per node: 100 children of an unreadable folder are
-    /// one bulk check, 150 are two; another tenant's node is unreadable without a call.
+    /// four bulk checks, 150 are six; another tenant's node is unreadable without a call.
     #[tokio::test]
     async fn readable_nodes_is_one_read_item_per_node() {
         let (world, authz) = mirrored();
@@ -571,9 +617,9 @@ mod tests {
         let bob = world.ctx("bob");
 
         let first = authz.readable_nodes(&bob, &kids[..100]).await.unwrap();
-        assert_eq!(world.graph.calls(), 1);
+        assert_eq!(world.graph.calls(), 4);
         let all = authz.readable_nodes(&bob, &kids).await.unwrap();
-        assert_eq!(world.graph.calls(), 3);
+        assert_eq!(world.graph.calls(), 10);
         assert_eq!(&all[..100], &first[..]);
         for (i, readable) in all.iter().enumerate() {
             assert_eq!(*readable, i % 3 == 0, "child {i}");
@@ -585,7 +631,7 @@ mod tests {
             authz.readable_nodes(&bob, &[theirs]).await.unwrap(),
             [false]
         );
-        assert_eq!(world.graph.calls(), 3, "no call for another tenant's node");
+        assert_eq!(world.graph.calls(), 10, "no call for another tenant's node");
     }
 
     /// Hand-off from wave 2 (decision B9): the parent shortcut never rates a quarantined child,
@@ -748,6 +794,156 @@ mod tests {
             .await
             .unwrap_err();
         assert_eq!(err.code(), ErrorCode::Unavailable);
+    }
+
+    /// A graph that, like Pyloros, takes `per_item` for each item of a bulk check and answers
+    /// `Unavailable` past the adapter's 1 s request timeout. It allows objects with an even ID.
+    #[derive(Debug, Default)]
+    struct SlowGraph {
+        per_item: Duration,
+        /// The ID of an object whose bulk check fails.
+        fails_on: Option<u128>,
+        /// The ID of an object it cannot decide.
+        undecided: Option<u128>,
+        in_flight: AtomicUsize,
+        most_in_flight: AtomicUsize,
+    }
+
+    impl SlowGraph {
+        fn decide(&self, object: ObjectRef) -> Decision {
+            let id = object.id().as_u128();
+            if self.undecided == Some(id) {
+                Decision::Undetermined
+            } else if id.is_multiple_of(2) {
+                Decision::Allowed
+            } else {
+                Decision::Denied
+            }
+        }
+    }
+
+    #[async_trait]
+    impl RebacPort for SlowGraph {
+        async fn check(&self, check: &Check) -> Result<Decision, RebacError> {
+            Ok(self.decide(check.object()))
+        }
+        async fn check_bulk(&self, checks: &BulkCheck) -> Result<Vec<Decision>, RebacError> {
+            let now = self.in_flight.fetch_add(1, Ordering::SeqCst) + 1;
+            self.most_in_flight.fetch_max(now, Ordering::SeqCst);
+            let items = checks.items();
+            let work = self.per_item * u32::try_from(items.len()).unwrap();
+            let timeout = Duration::from_secs(1);
+            tokio::time::sleep(work.min(timeout)).await;
+            self.in_flight.fetch_sub(1, Ordering::SeqCst);
+            let failed =
+                |(object, _): &(ObjectRef, Access)| self.fails_on == Some(object.id().as_u128());
+            if work >= timeout || items.iter().any(failed) {
+                return Err(RebacError::Unavailable("no answer within 1s".into()));
+            }
+            Ok(items
+                .iter()
+                .map(|(object, _)| self.decide(*object))
+                .collect())
+        }
+        async fn lookup_resources(
+            &self,
+            _lookup: &rustdrive_domain::Lookup,
+            _page: &crate::ports::LookupPage,
+        ) -> Result<crate::ports::ResourcePage, RebacError> {
+            unreachable!("ratings never look resources up")
+        }
+        async fn write(
+            &self,
+            _batch: &rustdrive_domain::RelationshipBatch,
+        ) -> Result<(), RebacError> {
+            unreachable!("ratings never write")
+        }
+    }
+
+    /// `holds(read)` on the files 0 to `count` over `graph`, and how long it took.
+    async fn rate_files(
+        authz: &RebacAuthz,
+        world: &FakeWorld,
+        count: u128,
+    ) -> (Result<Vec<bool>, AppError>, Duration) {
+        let file = |i| ObjectRef::file(world.tenant(), NodeId::from_uuid(Uuid::from_u128(i)));
+        let objects: Vec<ObjectRef> = (0..count).map(file).collect();
+        let alice = world.ctx("alice");
+        let started = tokio::time::Instant::now();
+        let held = authz.holds(&alice, &objects, Access::Read).await;
+        (held, started.elapsed())
+    }
+
+    fn over(graph: SlowGraph) -> (FakeWorld, Arc<SlowGraph>, RebacAuthz) {
+        let world = FakeWorld::new();
+        let graph = Arc::new(graph);
+        let authz = RebacAuthz::new(graph.clone(), world.uow.clone(), world.authz.clone());
+        (world, graph, authz)
+    }
+
+    /// Search spec, "Search latency": 200 candidates at the slowest rate seen in CI (9 ms per
+    /// item) stay within the 500 ms budget; slower still, no bulk check reaches the timeout.
+    #[tokio::test(start_paused = true)]
+    async fn a_large_rating_on_a_slow_graph_is_answered_in_order_and_in_time() {
+        for (per_item, limit) in [(9, 500), (30, 2_000)] {
+            let (world, _, authz) = over(SlowGraph {
+                per_item: Duration::from_millis(per_item),
+                ..SlowGraph::default()
+            });
+            let (held, took) = rate_files(&authz, &world, 200).await;
+            let expected: Vec<bool> = (0..200).map(|i| i % 2 == 0).collect();
+            assert_eq!(held.unwrap(), expected, "{per_item} ms per item");
+            assert!(
+                took < Duration::from_millis(limit),
+                "{per_item} ms: {took:?}"
+            );
+        }
+    }
+
+    /// Wherever the failed or undecided item is, the whole rating is 503, never a denial.
+    #[tokio::test(start_paused = true)]
+    async fn one_failed_or_undecided_bulk_check_fails_the_whole_rating() {
+        for id in [0, 60, 199] {
+            let failing = SlowGraph {
+                fails_on: Some(id),
+                ..SlowGraph::default()
+            };
+            let undecided = SlowGraph {
+                undecided: Some(id),
+                ..SlowGraph::default()
+            };
+            for graph in [failing, undecided] {
+                let (world, _, authz) = over(graph);
+                let (held, _) = rate_files(&authz, &world, 200).await;
+                assert_eq!(
+                    held.unwrap_err().code(),
+                    ErrorCode::Unavailable,
+                    "item {id}"
+                );
+            }
+        }
+    }
+
+    /// One rating sends at most `MAX_LANES` bulk checks at a time; many ratings together send
+    /// one each plus `EXTRA_LANES`, and give the extra lanes back.
+    #[tokio::test(start_paused = true)]
+    async fn the_bulk_checks_in_flight_are_bounded() {
+        let (world, graph, authz) = over(SlowGraph {
+            per_item: Duration::from_millis(1),
+            ..SlowGraph::default()
+        });
+        rate_files(&authz, &world, 400).await.0.unwrap();
+        assert_eq!(graph.most_in_flight.load(Ordering::SeqCst), MAX_LANES);
+
+        let ratings = (0..20).map(|_| rate_files(&authz, &world, 400));
+        for (held, _) in futures::future::join_all(ratings).await {
+            held.unwrap();
+        }
+        assert_eq!(
+            graph.most_in_flight.load(Ordering::SeqCst),
+            20 + EXTRA_LANES
+        );
+        assert_eq!(authz.extra_lanes.available_permits(), EXTRA_LANES);
     }
 
     /// A graph that drops the last decision of every bulk check.

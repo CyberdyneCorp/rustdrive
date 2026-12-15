@@ -274,9 +274,9 @@ Pyloros model rules (verified at commit 7b0b5ff):
 ### How checks are used
 
 - Single object: `POST /rebac/check`, cached up to 5 s, dropped on the writing node immediately and on every other node within 2 s from the event stream.
-- Folder listing: page children from Postgres, then one `check/bulk` (up to 100) per page.
+- Folder listing: page children from Postgres, then `check/bulk` requests of 25 for the page's children.
 - Shared with me: a local `share_index` projection of every direct grant (to users, groups and the organization), updated in the same transaction as the outbox entry that writes the relationship to Pyloros. The listing reads the rows of the caller, their groups and their organization (at most 10,000 per request, then `truncated`) and confirms each page with `check/bulk`.
-- Search: filter candidates in Postgres, then `check/bulk` the top N.
+- Search: filter candidates in Postgres, then `check/bulk` as many as the page needs.
 - Moves: rewrite one `parent` relationship; inheritance follows. A move that would exceed the nesting cap is refused.
 - Share links and file requests: not in the graph. A token resolves locally to node, role and constraints, valid for that subtree only.
 
