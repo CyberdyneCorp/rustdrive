@@ -10,7 +10,7 @@
 //!   This is the spec's scenario, and its p99 must stay within the budget on every graph.
 //! - a **grantee** holding direct `viewer` grants on every other child (relationships and
 //!   `share_index` rows, as the sharing use cases write them) and nothing on the folder: every
-//!   page is filtered, its candidates are the 500 granted children, one bulk check per 100 of
+//!   page is filtered, its candidates are the 500 granted children, one bulk check per 25 of
 //!   them (asserted).
 //!
 //! The graph:
@@ -23,8 +23,8 @@
 //! - With `RUSTDRIVE_TEST_PYLOROS_URL`, `RUSTDRIVE_TEST_PYLOROS_CLIENT_ID`,
 //!   `RUSTDRIVE_TEST_PYLOROS_CLIENT_SECRET` and `RUSTDRIVE_TEST_MATRIX_USERS` set
 //!   (`tests/pyloros/authz_matrix.py` sets them), a live Pyloros co-located with the test. The
-//!   owner's budget is asserted; the grantee's latencies are reported, because a cold Pyloros
-//!   `check/bulk` of 100 items alone takes 120-190 ms on v0.1.0 (docs/authz.md). The run
+//!   owner's budget is asserted; the grantee's latencies are reported, because their cold
+//!   pages wait for up to 200 checks on Pyloros (docs/authz.md). The run
 //!   deletes the relationships it wrote.
 //!
 //! Needs `RUSTDRIVE_TEST_DATABASE_URL` (and `psql`); skipped when unset, unless
@@ -74,8 +74,10 @@ use support::node::TestDatabase;
 
 /// Children of the listed folder.
 const CHILDREN: usize = 1_000;
-/// Children per page, and per bulk check of the filter.
+/// Children per page.
 const PAGE_SIZE: usize = 100;
+/// Candidates per bulk check of the filter (`RebacAuthz`).
+const BULK_ITEMS: usize = 25;
 /// Walks of the whole folder per caller.
 const WALKS: usize = 10;
 /// The spec's budget for one page at the 99th percentile.
@@ -471,9 +473,9 @@ async fn measure(bench: &Bench, app: &axum::Router, token: &str, folder: NodeId)
         let (latencies, seen) = walk(app, token, folder).await;
         assert_eq!(seen, expected, "{token} sees every readable child once");
         if let (0, Some(before), Some(after)) = (walk_no, before, bench.graph.calls()) {
-            // The first walk is cold: the folder, one bulk per 100 candidates, and at most one
-            // more per page, whose filter resumes inside a batch. Never one check per child.
-            let most = 1 + CHILDREN.div_ceil(PAGE_SIZE) + latencies.len();
+            // The first walk is cold: the folder, one bulk check per 25 candidates, and at most
+            // one more per page, whose filter resumes inside a batch. Never one check per child.
+            let most = 1 + CHILDREN.div_ceil(BULK_ITEMS) + latencies.len();
             assert!(
                 after - before <= most,
                 "{token}: {} graph calls",

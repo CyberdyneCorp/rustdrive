@@ -87,7 +87,8 @@ All design questions raised while writing the changes are closed; see the decisi
 - [x] Ask the Termite maintainer to add a license: done, Termite is `MIT OR Apache-2.0` with tagged releases (2026-12-05)
 - [ ] Choose and register the sites domain name, with wildcard DNS and a wildcard certificate: blocks the first production deployment of the `sites` role, not phase 6 (docs and samples use the placeholder `rustdrive-sites.example`, development and CI `sites.localhost`)
 - [ ] Ask the Pyloros maintainers to make the ReBAC check depth limit (`MAX_DEPTH = 16`) configurable, so the 14-level nesting cap can be raised
-- [ ] Send `RebacAuthz`'s 100-item `check/bulk` chunks concurrently instead of one after another (`crates/application/src/authz/rebac_authz.rs`), under its own OpenSpec change since it touches the authorization path: a cold search first page for the drive owner costs one Pyloros round trip per chunk, 0.6-1.5 s on a CI runner (search spec, "Search latency"; [docs/ci.md](docs/ci.md))
+- [x] Keep `RebacAuthz`'s bulk checks off the Pyloros timeout: done in `bound-bulk-check-latency` with bulk checks of 25 items, 4 at a time, and a search that checks the page's candidates first. The cost was not the round trip per chunk: Pyloros evaluates a bulk check's items one after another, so one 100-item request took 0.2 s to over 1 s on a CI runner
+- [ ] Ask the Pyloros maintainers to evaluate a `check/bulk`'s items together instead of one after another (about 19 statements per item for a drive owner), and to keep its edge lookup from staying on a sequential scan planned while the relationship table was nearly empty ([design](openspec/changes/bound-bulk-check-latency/design.md))
 
 ## Backlog (not scheduled)
 
