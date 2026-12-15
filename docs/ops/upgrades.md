@@ -44,11 +44,11 @@ abort them with `rustdrive migrate --abort-online-moves`
   `crates/bin/rustdrive/tests/legacy_drop_lockout.rs` (`rustdrive migrate` refuses the drop
   during an online move).
 
-## `tenants.quota_bytes` (shard migrations 1300–1303)
+## `tenants.quota_bytes` (shard migrations 1300–1304)
 
 | | Release | What changes |
 | --- | --- | --- |
-| Expand | Quotas and usage metering | Migration 1300 creates `tenant_quotas`, `tenant_usage`, `user_usage` and `usage_snapshots`; 1301 gives every tenant a zero, never-reconciled `tenant_usage` row and a `tenant_quotas` row on the fallback status; 1302 copies every non-null `tenants.quota_bytes` into `tenant_quotas.override_bytes` (reason `migrated from tenants.quota_bytes`, by `migration:1302`); 1303 builds `versions_by_creator` concurrently. Enforcement never reads `tenants.quota_bytes`; the column stays, and the operator API reports it until it reports the effective limit instead. |
+| Expand | Quotas and usage metering | Migration 1300 creates `tenant_quotas`, `tenant_usage`, `user_usage` and `usage_snapshots`; 1301 gives every tenant a zero, never-reconciled `tenant_usage` row and a `tenant_quotas` row on the fallback status; 1302 copies every non-null `tenants.quota_bytes` into `tenant_quotas.override_bytes` (reason `migrated from tenants.quota_bytes`, by `migration:1302`); 1303 builds `versions_by_creator` concurrently; 1304 adds the operator-recorded plan to `tenant_quotas` (`operator_plan`, its expiry, who and when; all nullable). Enforcement never reads `tenants.quota_bytes`; the column stays, and the operator API reports it until it reports the effective limit instead. |
 | Contract | A later release | Drops `tenants.quota_bytes`, once no pod reads it. |
 
 - `tenants.quota_bytes` was never enforced; from this release the copied value is the tenant's
@@ -56,7 +56,7 @@ abort them with `rustdrive migrate --abort-online-moves`
 - A migrated tenant's counters start unreconciled: nothing is refused and no level event is
   written for it until the first `usage.reconcile` pass recomputes them from its versions and
   uploads. A tenant created by this release starts reconciled (it stores nothing yet).
-- 1300 to 1302 run with `lock_timeout = 10s`; 1302 updates only the new `tenant_quotas` and
+- 1300 to 1302 and 1304 run with `lock_timeout = 10s` (1304 only adds nullable columns); 1302 updates only the new `tenant_quotas` and
   reads `tenants`. 1303 runs outside a transaction (`CREATE INDEX CONCURRENTLY`) and takes no
   lock that blocks writes to `versions`.
 - The four tables are tenant rows: a tenant move copies them (rule `Copy`) and an online move

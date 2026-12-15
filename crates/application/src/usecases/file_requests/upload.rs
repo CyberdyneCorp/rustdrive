@@ -380,9 +380,11 @@ async fn store_blob(s: &Services, tx: &mut dyn Tx, file: &Incoming) -> Result<Bl
     Ok(stored.id)
 }
 
-/// A quota refusal as the anonymous uploader sees it: no figures (file-requests spec).
+/// A quota refusal as the anonymous uploader sees it: no figures (file-requests spec). It is
+/// counted here, on the `share` interface, since the answer no longer carries its scope.
 fn anonymous_refusal(err: AppError) -> AppError {
     if err.code() == ErrorCode::QuotaExceeded {
+        crate::quota::metrics::count_refusal("share", &err);
         AppError::quota_exceeded_anonymous()
     } else {
         err

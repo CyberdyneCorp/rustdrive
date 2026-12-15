@@ -1,0 +1,65 @@
+# promtool test rules: the quota alerts (stale plan sync, unknown plan, recurring drift).
+rule_files:
+  - ../rules.yaml
+
+evaluation_interval: 1m
+
+tests:
+  - name: a plan sync older than an hour fires after 5 minutes
+    interval: 1m
+    input_series:
+      - series: 'rustdrive_quota_plan_sync_age_seconds{instance="worker-0"}'
+        values: '3000+60x20'
+      - series: 'rustdrive_quota_plan_sync_age_seconds{instance="worker-1"}'
+        values: '0x20'
+    alert_rule_test:
+      - eval_time: 10m
+        alertname: RustdriveQuotaPlanSyncStale
+        exp_alerts: []
+      - eval_time: 16m
+        alertname: RustdriveQuotaPlanSyncStale
+        exp_alerts:
+          - exp_labels:
+              severity: warning
+            exp_annotations:
+              summary: "A tenant's plan has not been synced for 1h 6m 0s"
+              description: "quotas.plan_sync keeps the cached plans; check rustdrive_quota_plan_sync_failures_total by reason and rustdrive admin quota status."
+
+  - name: an unknown plan fires after 15 minutes
+    interval: 1m
+    input_series:
+      - series: 'rustdrive_quota_unknown_plan_tenants{instance="worker-0"}'
+        values: '0x5 2x30'
+    alert_rule_test:
+      - eval_time: 15m
+        alertname: RustdriveQuotaUnknownPlan
+        exp_alerts: []
+      - eval_time: 25m
+        alertname: RustdriveQuotaUnknownPlan
+        exp_alerts:
+          - exp_labels:
+              severity: warning
+            exp_annotations:
+              summary: "2 tenants hold a plan missing from quotas.plans"
+              description: "Their plan sync recorded plan_status unknown_plan and gave them quotas.fallback_plan."
+
+  - name: three corrections in a day fire, one does not
+    interval: 1h
+    input_series:
+      - series: 'rustdrive_usage_corrections_total{instance="worker-0",scope="user"}'
+        values: '0 1 1 2 3 3 3'
+      - series: 'rustdrive_usage_corrections_total{instance="worker-0",scope="tenant"}'
+        values: '0 1 1 1 1 1 1'
+    alert_rule_test:
+      - eval_time: 2h
+        alertname: RustdriveUsageDriftRecurring
+        exp_alerts: []
+      - eval_time: 5h
+        alertname: RustdriveUsageDriftRecurring
+        exp_alerts:
+          - exp_labels:
+              severity: warning
+              scope: user
+            exp_annotations:
+              summary: "usage.reconcile corrected 3 user counters in a day"
+              description: "Usage counters drifted repeatedly; the usage.corrected events name the tenants and users. A write path likely misses its accounting."

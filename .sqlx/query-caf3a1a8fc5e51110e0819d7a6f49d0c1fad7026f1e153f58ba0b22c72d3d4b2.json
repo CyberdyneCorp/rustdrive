@@ -1,0 +1,15 @@
+{
+  "db_name": "PostgreSQL",
+  "query": "DELETE FROM usage_snapshots WHERE tenant_id = $1 AND day < $2",
+  "describe": {
+    "columns": [],
+    "parameters": {
+      "Left": [
+        "Uuid",
+        "Date"
+      ]
+    },
+    "nullable": []
+  },
+  "hash": "caf3a1a8fc5e51110e0819d7a6f49d0c1fad7026f1e153f58ba0b22c72d3d4b2"
+}

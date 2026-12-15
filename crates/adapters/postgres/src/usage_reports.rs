@@ -5,7 +5,7 @@ use async_trait::async_trait;
 use rustdrive_application::AppError;
 use rustdrive_application::ports::page::{Page, PageCursor, PageRequest};
 use rustdrive_application::ports::usage_reports::UserUsage;
-use rustdrive_application::ports::{DailyUsage, PlanSyncState, UsageReports, UserSort};
+use rustdrive_application::ports::{DailyUsage, UsageReports, UserSort};
 use rustdrive_domain::{Level, PlanName, SubjectId, TenantId, Timestamp};
 use sqlx::types::time::Date;
 
@@ -119,23 +119,6 @@ impl UsageReports for PgTx {
             items: items.into_iter().map(UserUsage::from).collect(),
             next,
         })
-    }
-
-    async fn plan_sync_state(
-        &mut self,
-        tenant: TenantId,
-    ) -> Result<Option<PlanSyncState>, AppError> {
-        let row = sqlx::query!(
-            "SELECT entitlement_expires_at, sync_error FROM tenant_quotas WHERE tenant_id = $1",
-            tenant.as_uuid(),
-        )
-        .fetch_optional(self.conn())
-        .await
-        .map_err(db_err)?;
-        Ok(row.map(|r| PlanSyncState {
-            entitlement_expires_at: r.entitlement_expires_at,
-            sync_error: r.sync_error,
-        }))
     }
 
     async fn snapshots(

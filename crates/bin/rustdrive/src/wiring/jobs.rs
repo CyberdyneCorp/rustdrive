@@ -100,6 +100,8 @@ fn register(
     // Phase 7: each stream fills its own wiring file.
     super::blob_gc::register(registry, config, db)?;
     super::audit_verify::register(registry, config, db)?;
+    // Quotas (change quotas-usage-metering, group 3).
+    super::quotas::register(registry, config, db)?;
     Ok(())
 }
 
@@ -336,15 +338,14 @@ mod tests {
         for name in [
             "ipfs.orphan_sweep",
             "audit.anchor_scan",
+            "quotas.plan_sync",
+            "usage.reconcile",
             "confirmations.purge",
             "rebac.outbox_relay",
         ] {
             assert!(names.contains(&name), "{name}: {names:?}");
         }
-        // `quotas.plan_sync` and `usage.reconcile` (quotas Q20) register with group 3 of the
-        // change; the default already leaves them their two connections.
-        let quota_singletons = 2;
-        let needed = u32::try_from(names.len() + quota_singletons + LOCK_HEADROOM).unwrap();
+        let needed = u32::try_from(names.len() + LOCK_HEADROOM).unwrap();
         assert!(
             config.database.lock_connections >= needed,
             "{} singletons + {LOCK_HEADROOM} > {}",

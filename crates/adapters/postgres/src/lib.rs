@@ -77,6 +77,8 @@ mod tenants;
 mod uploads;
 mod usage;
 mod usage_reports;
+// Quotas: the reconcile's reads and the daily snapshots.
+mod usage_reconcile;
 mod versions_read;
 mod versions_write;
 // Phase 5.
@@ -100,3 +102,4 @@ pub use replica::{POLL_INTERVAL, PgWalPositions, RETRY_AFTER, ReplicaPool, regis
 pub use search::PgSearchIndex;
 pub use singleton::{PgSingletonGuard, PgSingletonLock};
 pub use tx::{PgTenantUnitOfWork, PgTx, PgUnitOfWork};
+pub use usage_reconcile::PgUsageReconcileReader;

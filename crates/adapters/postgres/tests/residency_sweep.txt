@@ -14,6 +14,7 @@ singleton confirmations.purge
 singleton dav.lock_sweep
 singleton hooks.run_retention
 singleton ipfs.orphan_sweep
+singleton quotas.plan_sync
 singleton rebac.backfill
 singleton rebac.outbox_prune
 singleton rebac.outbox_relay
@@ -21,6 +22,7 @@ singleton s3.multipart_expiry
 singleton sites.ipns_republish
 singleton trash.purge
 singleton upload.expiry
+singleton usage.reconcile
 singleton virus_scan.sweep
 singleton webhooks.dispatch
 singleton webhooks.retention
@@ -31,6 +33,7 @@ kind hook.post_commit
 kind ipfs.pin
 kind ipfs.unpin
 kind keys.rotate
+kind quotas.plan_sync_tenant
 kind site.build
 kind site.unpublish
 kind virus_scan

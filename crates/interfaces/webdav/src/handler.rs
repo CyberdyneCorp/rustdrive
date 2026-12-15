@@ -173,6 +173,7 @@ fn climbs_out(req: &Request) -> bool {
 /// The HTTP response for a use-case error outside dav-server (authentication, TLS).
 /// Authorization never fails open: an unavailable dependency is `503`.
 pub fn error_response(err: &AppError) -> Response {
+    rustdrive_application::quota::metrics::count_refusal("dav", err);
     let status = match err.code() {
         ErrorCode::Unauthenticated | ErrorCode::PasswordRequired => {
             let mut res = (StatusCode::UNAUTHORIZED, "authentication required").into_response();

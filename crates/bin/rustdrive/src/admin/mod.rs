@@ -13,6 +13,9 @@ pub mod reports;
 pub mod shard;
 pub mod tenant;
 pub mod tenant_move;
+// Quotas (change quotas-usage-metering).
+pub mod quota;
+pub mod usage;
 
 use clap::Subcommand;
 
@@ -41,6 +44,12 @@ pub enum AdminCommand {
     /// Reports across every shard (phase 8).
     #[command(subcommand)]
     Report(reports::ReportCommand),
+    /// A tenant's plan, limit override and plan sync (quotas).
+    #[command(subcommand)]
+    Quota(quota::QuotaCommand),
+    /// Usage reconcile and daily snapshots (quotas).
+    #[command(subcommand)]
+    Usage(usage::UsageCommand),
 }
 
 pub async fn run(config: &Config, command: AdminCommand) -> anyhow::Result<()> {
@@ -52,5 +61,7 @@ pub async fn run(config: &Config, command: AdminCommand) -> anyhow::Result<()> {
         AdminCommand::Tenant(cmd) => tenant::run(config, cmd).await,
         AdminCommand::Catalog(cmd) => catalog::run(config, cmd).await,
         AdminCommand::Report(cmd) => reports::run(config, cmd).await,
+        AdminCommand::Quota(cmd) => quota::run(config, cmd).await,
+        AdminCommand::Usage(cmd) => usage::run(config, cmd).await,
     }
 }

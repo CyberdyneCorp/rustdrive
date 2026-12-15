@@ -115,4 +115,41 @@ pub trait UsageRepo: Send {
         subject: &SubjectId,
         level: Level,
     ) -> Result<(), AppError>;
+
+    // The reconcile (Q12, Q17).
+
+    /// Up to `limit` resident `active` tenants due for a reconcile: every never-reconciled one
+    /// first (whatever `limit`), then those reconciled at or before `due_before`, oldest first.
+    async fn reconcile_due(
+        &mut self,
+        due_before: Timestamp,
+        limit: u32,
+    ) -> Result<Vec<TenantId>, AppError>;
+
+    /// Adds the reconcile's `drift` to the tenant's counters (floored at zero, the peak kept at
+    /// least the new figure) and marks them reconciled at `at`; returns them. Creates the row,
+    /// at zero, when the tenant has none.
+    async fn reconciled(
+        &mut self,
+        tenant: TenantId,
+        drift: UsageDelta,
+        at: Timestamp,
+    ) -> Result<TenantUsage, AppError>;
+
+    /// Adds `drift` to `subject`'s counters (floored at zero), creating the row when missing;
+    /// returns them.
+    async fn correct_user(
+        &mut self,
+        tenant: TenantId,
+        subject: &SubjectId,
+        drift: UsageDelta,
+        at: Timestamp,
+    ) -> Result<Counters, AppError>;
+
+    /// Deletes the tenant's user rows with nothing stored or reserved and no cap; returns how
+    /// many.
+    async fn delete_idle_users(&mut self, tenant: TenantId) -> Result<u64, AppError>;
+
+    /// Starts a new day's peak at the current stored bytes (after the daily snapshot).
+    async fn reset_peak(&mut self, tenant: TenantId) -> Result<(), AppError>;
 }

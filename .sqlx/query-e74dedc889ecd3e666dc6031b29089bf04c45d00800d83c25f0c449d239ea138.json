@@ -1,0 +1,17 @@
+{
+  "db_name": "PostgreSQL",
+  "query": "UPDATE tenant_quotas\n             SET sync_error = left($2, 512), sync_failures = sync_failures + 1,\n                 plan_status = CASE WHEN $3 THEN 'unauthorized' ELSE plan_status END,\n                 updated_at = $4\n             WHERE tenant_id = $1",
+  "describe": {
+    "columns": [],
+    "parameters": {
+      "Left": [
+        "Uuid",
+        "Text",
+        "Bool",
+        "Timestamptz"
+      ]
+    },
+    "nullable": []
+  },
+  "hash": "e74dedc889ecd3e666dc6031b29089bf04c45d00800d83c25f0c449d239ea138"
+}

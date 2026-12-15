@@ -1,0 +1,29 @@
+{
+  "db_name": "PostgreSQL",
+  "query": "SELECT tenant_id AS \"tenant_id!\" FROM tenant_quotas\n               WHERE tenant_id IN (SELECT tenant_id FROM tenant_residency WHERE state = 'active')\n                 AND ((synced_at IS NULL AND sync_failures = 0) OR updated_at <= $1)\n               ORDER BY synced_at IS NOT NULL, updated_at, tenant_id\n               LIMIT $2",
+  "describe": {
+    "columns": [
+      {
+        "ordinal": 0,
+        "name": "tenant_id!",
+        "type_info": "Uuid",
+        "origin": {
+          "Table": {
+            "table": "tenant_quotas",
+            "name": "tenant_id"
+          }
+        }
+      }
+    ],
+    "parameters": {
+      "Left": [
+        "Timestamptz",
+        "Int8"
+      ]
+    },
+    "nullable": [
+      false
+    ]
+  },
+  "hash": "8d4cd3e6d41aa633df90633794a290a5aba4d94b4ab4004429e2dfbaa63fe029"
+}
