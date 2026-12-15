@@ -6,7 +6,7 @@ export interface PresentedError {
 	title: string;
 	status?: number;
 	code?: string;
-	/** Transient failures (network, 408, 429, 5xx) offer a retry. */
+	/** Transient failures (network, 408, 429, 5xx but 507) offer a retry. */
 	retryable: boolean;
 	/** Seconds the server asked to wait before a retry (`Retry-After`). */
 	retryAfterSeconds?: number;
@@ -20,7 +20,11 @@ export const NETWORK_ERROR_TITLE = 'Could not reach Rustdrive. Check your connec
 export const SESSION_EXPIRED_TITLE = 'Your session has ended. Sign in again.';
 export const UNEXPECTED_ERROR_TITLE = 'Something went wrong.';
 
+/** 507 `quota_exceeded`: retrying cannot help until the usage or the limit changes. */
+const INSUFFICIENT_STORAGE = 507;
+
 function isRetryableStatus(status: number): boolean {
+	if (status === INSUFFICIENT_STORAGE) return false;
 	return status >= 500 || RETRYABLE_STATUSES.has(status);
 }
 

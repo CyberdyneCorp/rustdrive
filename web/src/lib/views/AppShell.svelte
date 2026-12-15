@@ -3,7 +3,9 @@
 	import { resolve } from '$app/paths';
 	import { ADMIN_HOOKS } from '$lib/models/hooks/types';
 	import { PUBLISH_SITE } from '$lib/models/sites/types';
+	import { ADMIN_QUOTAS } from '$lib/models/usage/types';
 	import type { ShellVM } from '$lib/viewmodels/ShellVM.svelte';
+	import type { UsageVM } from '$lib/viewmodels/usage/UsageVM.svelte';
 	import ErrorPanel from './ErrorPanel.svelte';
 	import { navSection, type NavSection } from './navigation';
 	import SessionBar from './SessionBar.svelte';
@@ -11,6 +13,8 @@
 	import IconButton from './ui/IconButton.svelte';
 	import type { IconName } from './ui/icons';
 	import { provideShellSlots } from './ui/shellSlots.svelte';
+	import UsageBanner from './usage/UsageBanner.svelte';
+	import UsageBar from './usage/UsageBar.svelte';
 
 	interface Props {
 		shell: ShellVM;
@@ -18,10 +22,12 @@
 		path?: string;
 		/** The open drive, if any: the sidebar then links its trash. */
 		driveId?: string;
+		/** The signed-in user's storage usage: the sidebar bar and the warning banner. */
+		usage?: UsageVM | null;
 		children: Snippet;
 	}
 
-	let { shell, path = '', driveId, children }: Props = $props();
+	let { shell, path = '', driveId, usage = null, children }: Props = $props();
 
 	const slots = provideShellSlots();
 	const navId = $props.id();
@@ -94,19 +100,25 @@
 			{#if slots.folders}
 				<div class="folders">{@render slots.folders()}</div>
 			{/if}
-			<nav aria-label="Manage" class="manage">
-				<p class="group" aria-hidden="true">Manage</p>
-				<ul>
-					{@render entry(resolve('/settings/access-keys'), 'settings', 'key', 'Settings')}
-					{@render entry(resolve('/settings/webhooks'), 'webhooks', 'webhooks', 'Webhooks')}
-					{#if shell.holds(ADMIN_HOOKS)}
-						{@render entry(resolve('/admin/hooks'), 'hooks', 'hooks', 'Hooks')}
-					{/if}
-					{#if shell.holds(PUBLISH_SITE)}
-						{@render entry(resolve('/sites'), 'sites', 'sites', 'Sites')}
-					{/if}
-				</ul>
-			</nav>
+			<div class="footer">
+				{#if usage}<UsageBar {usage} />{/if}
+				<nav aria-label="Manage" class="manage">
+					<p class="group" aria-hidden="true">Manage</p>
+					<ul>
+						{@render entry(resolve('/settings/access-keys'), 'settings', 'key', 'Settings')}
+						{@render entry(resolve('/settings/webhooks'), 'webhooks', 'webhooks', 'Webhooks')}
+						{#if shell.holds(ADMIN_HOOKS)}
+							{@render entry(resolve('/admin/hooks'), 'hooks', 'hooks', 'Hooks')}
+						{/if}
+						{#if shell.holds(ADMIN_QUOTAS)}
+							{@render entry(resolve('/admin/usage'), 'usage', 'storage', 'Usage')}
+						{/if}
+						{#if shell.holds(PUBLISH_SITE)}
+							{@render entry(resolve('/sites'), 'sites', 'sites', 'Sites')}
+						{/if}
+					</ul>
+				</nav>
+			</div>
 		</div>
 		{#if navOpen}
 			<!-- A pointer shortcut only: Escape and the links close the navigation for the keyboard. -->
@@ -137,6 +149,7 @@
 		</header>
 
 		<main>
+			{#if usage && shell.user}<UsageBanner {usage} />{/if}
 			<ErrorPanel
 				presenter={shell.errors}
 				onRetry={() => void shell.retry()}
@@ -236,9 +249,11 @@
 		margin: 0 calc(-1 * var(--space-3));
 		padding: 0 var(--space-3);
 	}
-	.manage {
+	.footer {
 		flex: none;
 		margin-top: auto;
+	}
+	.manage {
 		padding-top: var(--space-3);
 		border-top: 1px solid var(--color-border);
 	}

@@ -16,6 +16,9 @@
  *   is never answered.
  * - `GET /__public`: every public request so far (path and `Authorization` header, or null).
  *
+ * `GET /v1/usage` answers `USAGE`: 30 GB of an organization's 100 GB, no cap, so no warning
+ * shows. Specs that need other figures answer it themselves (`page.route`).
+ *
  * Preview files (`PREVIEWS`, outside the root listing) answer `GET /v1/files/{id}` and
  * `GET /v1/files/{id}/content`: a two-page PDF (`fixtures/preview.pdf`), Markdown with a script
  * in it, a PNG and an HTML page.
@@ -72,6 +75,13 @@ function fileEntry(id: string, name: string, kind: 'file' | 'folder', size: numb
 }
 
 const ROOT = fileEntry(DRIVE.rootId, DRIVE.name, 'folder', 0, null);
+
+const GB = 1024 ** 3;
+const USAGE = {
+	tenant: { usedBytes: 30 * GB, pendingBytes: 0, limitBytes: 100 * GB, level: 0, plan: 'pro' },
+	caller: { usedBytes: 2 * GB, pendingBytes: 0, capBytes: null, level: 0 },
+	enforced: true
+};
 
 /** A Markdown file whose script and event handler must never run in the preview. */
 const HOSTILE_MARKDOWN = '# Release notes\n\n<script>window.__pwned = 1</script>\n\n<img src=x onerror="window.__pwned = 2">\n';
@@ -178,6 +188,8 @@ function read(url: URL): Reply {
 			return json({ changes: [], nextCursor: 'c0' });
 		case 'metadata-schemas/':
 			return json({ schemas: [] });
+		case 'usage/':
+			return json(USAGE);
 		default: {
 			const file = files.find((f) => `files/${f.id}` === `${resource}/${id}`);
 			return file ? json(file) : notFound();

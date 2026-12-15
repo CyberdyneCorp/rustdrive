@@ -38,6 +38,16 @@ describe('AppShell', () => {
 		expect(screen.getByRole('link', { name: 'Hooks' })).toHaveAttribute('href', '/admin/hooks');
 	});
 
+	it('links Usage only for drive.admin.quotas', () => {
+		render(AppShell, { shell: shell(true), children });
+		expect(screen.queryByRole('link', { name: 'Usage' })).toBeNull();
+	});
+
+	it('links Usage for drive.admin.quotas', () => {
+		render(AppShell, { shell: shell(true, ['drive.admin.quotas']), children });
+		expect(screen.getByRole('link', { name: 'Usage' })).toHaveAttribute('href', '/admin/usage');
+	});
+
 	it('links Sites only for drive.site.publish', () => {
 		render(AppShell, { shell: shell(true), children });
 		expect(screen.queryByRole('link', { name: 'Sites' })).toBeNull();
@@ -124,6 +134,7 @@ describe('navigation', () => {
 		expect(navSection('/')).toBe('drives');
 		expect(navSection('/drives/d1/folders/f1')).toBe('drives');
 		expect(navSection('/drives/d1/trash')).toBe('trash');
+		expect(navSection('/admin/usage')).toBe('usage');
 		expect(navSection('/shared-with-me')).toBe('shared');
 		expect(navSection('/settings/access-keys')).toBe('settings');
 		expect(navSection('/settings/webhooks')).toBe('webhooks');

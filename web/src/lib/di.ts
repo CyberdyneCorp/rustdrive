@@ -38,6 +38,8 @@ import { httpCreditsApi } from './models/credits/httpCreditsApi';
 import { httpSitesApi } from './models/sites/httpSitesApi';
 import type { SitesApi } from './models/sites/SitesApi';
 import { httpStorageApi } from './models/storage/httpStorageApi';
+import { httpUsageApi } from './models/usage/httpUsageApi';
+import type { UsageApi } from './models/usage/UsageApi';
 import type { StorageApi } from './models/storage/StorageApi';
 
 /** Everything view models get injected with, built once per page load. */
@@ -71,6 +73,8 @@ export interface Services {
 	storage: StorageApi;
 	sites: SitesApi;
 	credits: CreditsApi;
+	/** Quotas: the caller's and the organization's storage usage, and Admin → Usage. */
+	usage: UsageApi;
 }
 
 /**
@@ -142,7 +146,8 @@ async function build(): Promise<Services> {
 		hooks: httpHooksApi(api),
 		storage: httpStorageApi(api),
 		sites: httpSitesApi(api),
-		credits: httpCreditsApi(api)
+		credits: httpCreditsApi(api),
+		usage: httpUsageApi(api)
 	};
 	return current;
 }

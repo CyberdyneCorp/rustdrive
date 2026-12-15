@@ -1,6 +1,7 @@
 <script lang="ts">
 	import type { UploadEntry, UploadQueueVM } from '$lib/viewmodels/upload/UploadQueueVM.svelte';
 	import { formatSize } from '../drive/driveFormat';
+	import { refusalText } from '../usage/usageText';
 
 	interface Props {
 		queue: UploadQueueVM;
@@ -18,7 +19,10 @@
 		interrupted: 'Interrupted: choose the file again to resume'
 	};
 
-	const statusText = (entry: UploadEntry) => (entry.rejection === null ? STATUS_TEXT[entry.status] : 'Rejected by an upload hook');
+	function statusText(entry: UploadEntry): string {
+		if (entry.rejection !== null) return 'Rejected by an upload hook';
+		return entry.quota === null ? STATUS_TEXT[entry.status] : 'Failed: storage quota exceeded';
+	}
 </script>
 
 {#if queue.entries.length > 0}
@@ -36,6 +40,8 @@
 						<span class="status">{statusText(entry)} · {entry.percent}% of {formatSize(entry.size)}</span>
 						{#if entry.rejection !== null}
 							<span class="error" data-testid="upload-rejection">{entry.rejection}</span>
+						{:else if entry.quota !== null}
+							<span class="error" data-testid="upload-quota">{refusalText(entry.quota)}</span>
 						{:else if entry.error}
 							<span class="error">{entry.error.title}</span>
 						{/if}

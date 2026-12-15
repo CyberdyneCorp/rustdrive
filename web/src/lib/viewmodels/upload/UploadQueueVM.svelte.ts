@@ -1,4 +1,5 @@
 import { hookRejectionReason } from '$lib/models/upload/hookRejection';
+import { quotaRefusal, type QuotaRefusal } from '$lib/models/usage/types';
 import type { StoredUpload, UploadHandle, UploadService } from '$lib/models/upload/UploadService';
 import { presentError, type PresentedError } from '../presentError';
 
@@ -21,6 +22,8 @@ export class UploadEntry {
 	error = $state<PresentedError | null>(null);
 	/** Why an upload hook refused the file, while the entry is `failed` because one did. */
 	rejection = $state<string | null>(null);
+	/** The storage limit that refused the file, while the entry is `failed` because of it. */
+	quota = $state<QuotaRefusal | null>(null);
 	file: File | null;
 	handle: UploadHandle | null = null;
 	stored: StoredUpload | null = null;
@@ -43,6 +46,8 @@ export type UploadedListener = (parentId: string) => void;
 
 /**
  * The upload queue: per-file progress, pause, resume and cancel. Uploads run a few at a time.
+ * A file refused for a storage limit (507 `quota_exceeded`) is marked failed with the refusal and
+ * is not retried: only the user's Resume sends it again.
  * After a reload, `restore()` lists the unfinished uploads this tab remembers; adding the same
  * file to the same folder again resumes it from the server's offset. One queue lives for the whole
  * page, so uploads continue while the user browses other folders.
@@ -110,6 +115,7 @@ export class UploadQueueVM {
 		entry.status = 'queued';
 		entry.error = null;
 		entry.rejection = null;
+		entry.quota = null;
 		this.#pump();
 	}
 
@@ -118,6 +124,7 @@ export class UploadQueueVM {
 		const wasActive = entry.status === 'uploading';
 		entry.status = 'cancelled';
 		entry.rejection = null;
+		entry.quota = null;
 		try {
 			if (entry.handle) await entry.handle.cancel();
 			else if (entry.stored) await this.#service.discard(entry.stored);
@@ -162,6 +169,7 @@ export class UploadQueueVM {
 		entry.status = status;
 		entry.error = error === null ? null : presentError(error);
 		entry.rejection = hookRejectionReason(error);
+		entry.quota = quotaRefusal(error);
 		if (status === 'done') {
 			entry.sent = entry.size;
 			for (const listener of this.#uploaded) listener(entry.parentId);

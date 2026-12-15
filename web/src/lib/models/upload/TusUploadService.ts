@@ -29,8 +29,15 @@ export function assertChunkSize(size: number): number {
 	return size;
 }
 
-/** Retries what tus retries by default (network, 5xx, 409, 423), plus one 401 after a token refresh. */
+/** 507 `quota_exceeded`: the storage is full, and sending again cannot help until usage changes. */
+const INSUFFICIENT_STORAGE = 507;
+
+/**
+ * Retries what tus retries by default (network, 5xx, 409, 423) except a quota refusal (507),
+ * plus one 401 after a token refresh.
+ */
 function retryable(status: number): boolean {
+	if (status === INSUFFICIENT_STORAGE) return false;
 	return status === 0 || status >= 500 || status === 409 || status === 423;
 }
 
