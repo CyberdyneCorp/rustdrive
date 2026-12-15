@@ -6,7 +6,10 @@ name: Nightly
 # 1 GiB download through an API node raises rustdrive_download_bytes_total{interface="api"} by at
 # least 1 GiB (crates/bin/rustdrive/tests/metrics_contract.rs). Phase-3 task 6.6: the search
 # latency budget on a 1,000,000-node tenant (crates/bin/rustdrive/tests/search_perf.rs; ci.yml
-# runs it with 100,000 nodes).
+# runs it with 100,000 nodes). Storage quotas, job `quotas`: the exit gate at its full size, a
+# 5 GiB upload into 6 GiB free (crates/bin/rustdrive/tests/quotas_gate.rs, quotas task 7.3;
+# quotas.yml runs it with 320 MiB), and the load check of 200 concurrent uploads with and
+# without a plan table (loadtest/local/quota-overhead.sh, quotas task 3.9).
 
 on:
   schedule:
@@ -86,6 +89,73 @@ jobs:
           df -h / /mnt
           docker logs --tail 200 blob
 
+  quotas:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 120
+    services:
+      postgres:
+        image: postgres:17-alpine@sha256:f9cf3e1f0066f0eb0c48707d864f0ac5941e9ff454a072077d97a4d278d07d73
+        env:
+          POSTGRES_USER: rustdrive
+          POSTGRES_PASSWORD: rustdrive
+          POSTGRES_DB: rustdrive
+        ports: ["5432:5432"]
+        options: >-
+          --health-cmd "pg_isready -U rustdrive" --health-interval 2s --health-timeout 5s --health-retries 30
+    env:
+      RUSTDRIVE_TEST_DATABASE_URL: postgres://rustdrive:rustdrive@127.0.0.1:5432/rustdrive
+      RUSTDRIVE_CONFORMANCE_ENDPOINT: http://127.0.0.1:9000
+      QUOTA_LOAD_OUT: ${{ github.workspace }}/.compat/quota-load
+    steps:
+      # As in resumable-upload: RustFS keeps two to three times the upload, on the temp disk.
+      - name: Free disk space
+        run: |
+          sudo rm -rf /usr/share/dotnet /usr/local/lib/android /opt/ghc /opt/hostedtoolcache/CodeQL
+          sudo mkdir -p /mnt/rustfs
+          sudo chmod 0777 /mnt/rustfs
+          df -h / /mnt
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+      - uses: ./.github/actions/setup-rust
+      - name: Start RustFS
+        run: |
+          docker run -d --name blob -p 127.0.0.1:9000:9000 -v /mnt/rustfs:/data \
+            -e RUSTFS_VOLUMES=/data -e RUSTFS_ACCESS_KEY=rustdrive -e RUSTFS_SECRET_KEY=rustdrive-dev-secret \
+            rustfs/rustfs:1.0.7@sha256:69bd3c4d8d79b74723bfd68c9fbd9085155d4d4b44a5a136d87502f3075cc68c
+          for _ in $(seq 60); do
+            curl -fs -o /dev/null http://127.0.0.1:9000/health && exit 0
+            sleep 2
+          done
+          docker logs blob
+          exit 1
+      - name: The quotas exit gate, 5 GiB into 6 GiB (task 7.3)
+        run: >-
+          cargo test --locked --release -p rustdrive --test quotas_gate --
+          --ignored --exact the_quotas_exit_gate --nocapture
+      - name: Build the load check's binaries
+        if: ${{ !cancelled() }}
+        run: cargo build --locked --release -p rustdrive --bin rustdrive --example test_issuer
+      - name: 200 concurrent uploads with and without quotas, p95 within 10 % (task 3.9)
+        if: ${{ !cancelled() }}
+        env:
+          LOADTEST_ADMIN_DATABASE_URL: ${{ env.RUSTDRIVE_TEST_DATABASE_URL }}
+          LOADTEST_BLOB_ENDPOINT: ${{ env.RUSTDRIVE_CONFORMANCE_ENDPOINT }}
+        run: |
+          scripts/fetch_ops_tools.sh k6
+          PATH="$PWD/.compat/tools/bin:$PATH" loadtest/local/quota-overhead.sh "$QUOTA_LOAD_OUT"
+      # To commit under docs/ops/reference-runs/ (its README, "Quota overhead").
+      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        if: always()
+        with:
+          name: quota-overhead
+          path: ${{ env.QUOTA_LOAD_OUT }}
+          retention-days: 30
+          if-no-files-found: ignore
+      - name: Disk and RustFS logs
+        if: failure()
+        run: |
+          df -h / /mnt
+          docker logs --tail 200 blob
+
   search-perf:
     runs-on: ubuntu-24.04
     timeout-minutes: 60
@@ -113,7 +183,7 @@ jobs:
   # A failed scheduled run would otherwise only email whoever last edited the cron: open an issue
   # for it, or comment on the one still open.
   report-failure:
-    needs: [resumable-upload, search-perf]
+    needs: [resumable-upload, quotas, search-perf]
     if: failure() && github.event_name == 'schedule'
     runs-on: ubuntu-24.04
     timeout-minutes: 10
@@ -136,5 +206,5 @@ jobs:
           if [ -n "$number" ]; then
             gh issue comment "$number" --body "Failed again: $RUN_URL"
           else
-            gh issue create --title "$title" --body "A nightly check (the task 14.1 resumable upload, crates/bin/rustdrive/tests/resumable_5gb.rs, the 1 GiB download counter, crates/bin/rustdrive/tests/metrics_contract.rs, or the search latency budget, crates/bin/rustdrive/tests/search_perf.rs) failed: $RUN_URL"
+            gh issue create --title "$title" --body "A nightly check (the task 14.1 resumable upload, crates/bin/rustdrive/tests/resumable_5gb.rs, the 1 GiB download counter, crates/bin/rustdrive/tests/metrics_contract.rs, the quotas exit gate, crates/bin/rustdrive/tests/quotas_gate.rs, the quota load check, loadtest/local/quota-overhead.sh, or the search latency budget, crates/bin/rustdrive/tests/search_perf.rs) failed: $RUN_URL"
           fi
