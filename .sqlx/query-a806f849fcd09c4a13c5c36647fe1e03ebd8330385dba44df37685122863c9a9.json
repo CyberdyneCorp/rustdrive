@@ -1,0 +1,24 @@
+{
+  "db_name": "PostgreSQL",
+  "query": "SELECT tenant_id AS \"tenant_id!\" FROM (\n                   SELECT tenant_id, reconciled_at FROM tenant_usage\n                   WHERE reconciled_at IS NULL\n                   UNION ALL\n                   (SELECT tenant_id, reconciled_at FROM tenant_usage\n                    WHERE reconciled_at <= $1\n                    ORDER BY reconciled_at, tenant_id\n                    LIMIT $2)\n               ) due\n               WHERE tenant_id IN (SELECT tenant_id FROM tenant_residency WHERE state = 'active')\n               ORDER BY reconciled_at NULLS FIRST, tenant_id",
+  "describe": {
+    "columns": [
+      {
+        "ordinal": 0,
+        "name": "tenant_id!",
+        "type_info": "Uuid",
+        "origin": "Expression"
+      }
+    ],
+    "parameters": {
+      "Left": [
+        "Timestamptz",
+        "Int8"
+      ]
+    },
+    "nullable": [
+      null
+    ]
+  },
+  "hash": "a806f849fcd09c4a13c5c36647fe1e03ebd8330385dba44df37685122863c9a9"
+}

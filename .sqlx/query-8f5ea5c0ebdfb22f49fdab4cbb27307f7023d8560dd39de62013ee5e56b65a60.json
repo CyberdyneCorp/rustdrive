@@ -1,0 +1,14 @@
+{
+  "db_name": "PostgreSQL",
+  "query": "DELETE FROM user_usage\n             WHERE tenant_id = $1 AND logical_bytes = 0 AND reserved_bytes = 0\n               AND cap_bytes IS NULL",
+  "describe": {
+    "columns": [],
+    "parameters": {
+      "Left": [
+        "Uuid"
+      ]
+    },
+    "nullable": []
+  },
+  "hash": "8f5ea5c0ebdfb22f49fdab4cbb27307f7023d8560dd39de62013ee5e56b65a60"
+}

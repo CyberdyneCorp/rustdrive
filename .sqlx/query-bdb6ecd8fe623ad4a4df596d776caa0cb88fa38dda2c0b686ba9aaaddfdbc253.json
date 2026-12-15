@@ -1,0 +1,18 @@
+{
+  "db_name": "PostgreSQL",
+  "query": "UPDATE tenant_quotas\n             SET plan = $2, plan_limit_bytes = $3, plan_status = COALESCE($4, plan_status),\n                 updated_at = $5\n             WHERE tenant_id = $1",
+  "describe": {
+    "columns": [],
+    "parameters": {
+      "Left": [
+        "Uuid",
+        "Text",
+        "Int8",
+        "Text",
+        "Timestamptz"
+      ]
+    },
+    "nullable": []
+  },
+  "hash": "bdb6ecd8fe623ad4a4df596d776caa0cb88fa38dda2c0b686ba9aaaddfdbc253"
+}

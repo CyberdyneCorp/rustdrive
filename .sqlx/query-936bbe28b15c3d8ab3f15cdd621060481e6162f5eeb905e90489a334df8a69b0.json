@@ -1,0 +1,14 @@
+{
+  "db_name": "PostgreSQL",
+  "query": "UPDATE tenant_usage SET peak_bytes = logical_bytes WHERE tenant_id = $1",
+  "describe": {
+    "columns": [],
+    "parameters": {
+      "Left": [
+        "Uuid"
+      ]
+    },
+    "nullable": []
+  },
+  "hash": "936bbe28b15c3d8ab3f15cdd621060481e6162f5eeb905e90489a334df8a69b0"
+}
