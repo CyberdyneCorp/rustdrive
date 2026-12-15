@@ -12,6 +12,7 @@ use rustdrive_client::types::labels::CreateLabelRequest;
 use rustdrive_client::types::links::{CreateLinkRequest, LinkRole};
 use rustdrive_client::types::metadata::RegisterMetadataSchemaRequest;
 use rustdrive_client::types::sharing::CreateGroupRequest;
+use rustdrive_client::types::usage::ListUserUsageQuery;
 use rustdrive_client::types::versions::ListVersionsQuery;
 use rustdrive_client::{Client, DownloadOptions, NewUpload, UploadTarget};
 use serde_json::json;
@@ -451,7 +452,10 @@ async fn audit_hashes(admin: &Client) -> Vec<String> {
 /// A's users with a storage cap: the sweep must store none. Usage itself may change, since
 /// mallory, a member of A, uploads to her own drive.
 async fn caps(admin: &Client) -> String {
-    let users = admin.list_user_usage(&Default::default()).await.unwrap();
+    let users = admin
+        .list_user_usage(&ListUserUsageQuery::default())
+        .await
+        .unwrap();
     let capped: Vec<_> = users
         .users
         .into_iter()
