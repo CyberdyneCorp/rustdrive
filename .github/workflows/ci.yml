@@ -374,7 +374,7 @@ jobs:
       # Phase 7 (S15, S17): also the image's FROM lines and the kind manifests, once they exist.
       - run: |
           files=(deploy/compose.yaml)
-          for file in deploy/image/Dockerfile deploy/kind/*.yaml; do
+          for file in deploy/image/Dockerfile deploy/image/web.Dockerfile deploy/kind/*.yaml; do
             if [ -f "$file" ]; then files+=("$file"); fi
           done
           python3 scripts/check_image_pins.py "${files[@]}"
