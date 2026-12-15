@@ -29,6 +29,17 @@ The answer is **201** with the file as JSON (`id`, `name`, `size`, `etag`, `curr
 
 `DELETE` abandons an upload; unfinished uploads are removed after `upload.expiry_hours` (24). Another user's upload answers **404**. How chunks are leased, staged and committed is described in [operations.md](../operations.md).
 
+## Storage quotas
+
+An upload, a new version, the creation of a resumable upload (for its `Upload-Length`), a copy and a version restore add stored bytes. One that would take the organization past its limit, or the caller past their cap, answers **507** `quota_exceeded` and stores nothing:
+
+```json
+{"status": 507, "code": "quota_exceeded", "detail": "the organization's storage limit is reached: 1 of 25 bytes free, 6 needed",
+ "scope": "tenant", "limitBytes": 25, "usedBytes": 24, "requiredBytes": 6}
+```
+
+`scope` is `tenant` or `user`, `usedBytes` includes the pending bytes of unfinished resumable uploads, and `requiredBytes` is the write's size. A simple upload with a `Content-Length` is refused before its body is read. Chunks of a resumable upload whose creation succeeded are never refused: its bytes were reserved. An anonymous upload to a file request answers **507** without figures. Reading, moving, sharing, trashing and deleting keep working at the limit; see [storage quotas](../quotas.md) and [storage usage](usage.md).
+
 ## Download
 
 `GET /v1/files/{fileId}/content` streams the current version (`?versionId=` for an older one) with an `ETag` that changes with the content only. `Range: bytes=a-b` answers **206** with `Content-Range`; a range that selects nothing answers **416**. `If-Range` with the current `ETag` keeps the range, so a resumed download never mixes two versions. All the rules are in [downloads.md](downloads.md).
