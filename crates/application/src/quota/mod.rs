@@ -11,6 +11,12 @@
 //! | [`release`] | versions are deleted (version delete, permanent delete, empty trash, purge, merge) | no |
 //! | [`precheck`] | before a known-length body is read (advisory, Q11) | yes, without changing anything |
 //!
+//! The worker side (group 3 of the change) lives beside it: [`sync`] (`quotas.plan_sync` and
+//! the `quotas.plan_sync_tenant` job, over an [`crate::ports::EntitlementDirectory`]:
+//! Pyloros' or [`OperatorPlans`]), [`resolve`] (which grant names the plan), [`reconcile`]
+//! (`usage.reconcile`: drift correction and daily snapshots), [`operator`] (the
+//! `rustdrive admin quota|usage` commands) and [`metrics`].
+//!
 //! Each changes the counters in the caller's transaction ([`UsageRepo::apply`]: the tenant row,
 //! then the user row), then, with a [`Meter`] carrying the level policy, recomputes the
 //! tenant's level and the user's (when they have a cap) from the committed bytes and appends
@@ -21,14 +27,25 @@
 //!
 //! [`UsageRepo::apply`]: crate::ports::UsageRepo::apply
 
+pub mod metrics;
+pub mod operator;
+mod operator_plans;
+pub mod reconcile;
+pub mod resolve;
 mod settings;
 #[cfg(test)]
 mod site_tests;
+pub mod sync;
+#[cfg(test)]
+mod sync_tests;
 mod tenant;
 #[cfg(test)]
 pub(crate) mod tests;
 
+pub use operator_plans::{OPERATOR_ENTITLEMENT, OperatorPlans};
+pub use reconcile::{Drift, ReconcileSettings, UsageReconcile};
 pub use settings::{PlanLimits, QuotaSettings};
+pub use sync::{PlanSync, PlanSyncJob, SyncOutcome, SyncSettings};
 pub use tenant::{PLAN_SYNC_TENANT_KIND, init_tenant, plan_sync_job};
 
 use std::collections::BTreeMap;

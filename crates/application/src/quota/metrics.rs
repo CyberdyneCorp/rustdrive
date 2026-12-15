@@ -1,0 +1,103 @@
+//! The quota and usage metrics (`deploy/observability/metrics.yaml`, quotas task 3.8).
+//!
+//! The plan sync and the reconcile record theirs on the worker that leads them; their gauges
+//! describe the holder's last pass, and a node that stops holding the lock resets them to zero,
+//! so `max()` over the nodes reads the current holder's value (as the GC gauges do). The
+//! refusal counter is the interfaces' to increment ([`record_refusal`]).
+
+use std::time::Duration;
+
+use metrics::{counter, describe_counter, describe_gauge, describe_histogram, gauge, histogram};
+use rustdrive_domain::QuotaScope;
+
+use crate::ports::DirectoryError;
+
+pub const REFUSALS: &str = "rustdrive_quota_refusals_total";
+pub const SYNC_FAILURES: &str = "rustdrive_quota_plan_sync_failures_total";
+pub const SYNC_AGE: &str = "rustdrive_quota_plan_sync_age_seconds";
+pub const UNKNOWN_PLAN_TENANTS: &str = "rustdrive_quota_unknown_plan_tenants";
+pub const DRIFT_BYTES: &str = "rustdrive_usage_drift_bytes";
+pub const CORRECTIONS: &str = "rustdrive_usage_corrections_total";
+pub const RECONCILE_SECONDS: &str = "rustdrive_usage_reconcile_seconds";
+
+/// Buckets of [`DRIFT_BYTES`], in bytes (the contract's): a kilobyte to a terabyte.
+pub const DRIFT_BUCKETS: &[f64] = &[1e3, 1e6, 1e8, 1e9, 1e10, 1e11, 1e12];
+/// Buckets of [`RECONCILE_SECONDS`] (the contract's), up to the default 300 s timeout.
+pub const RECONCILE_BUCKETS: &[f64] = &[0.01, 0.05, 0.1, 0.5, 1.0, 5.0, 15.0, 60.0, 300.0];
+
+const SCOPES: [QuotaScope; 2] = [QuotaScope::Tenant, QuotaScope::User];
+
+/// Describes the worker's quota metrics and records them at zero, so a worker's `/metrics`
+/// lists them before the first pass.
+pub fn register_worker_metrics() {
+    describe_counter!(
+        SYNC_FAILURES,
+        "Plan lookups that failed and kept the tenant's cached plan, by reason"
+    );
+    describe_gauge!(
+        SYNC_AGE,
+        metrics::Unit::Seconds,
+        "Age of the oldest successful plan sync among the shard's tenants"
+    );
+    describe_gauge!(
+        UNKNOWN_PLAN_TENANTS,
+        "Tenants whose current entitlements name only plans missing from the plan table"
+    );
+    describe_histogram!(
+        DRIFT_BYTES,
+        metrics::Unit::Bytes,
+        "Absolute drift the reconcile corrected, per corrected scope"
+    );
+    describe_counter!(
+        CORRECTIONS,
+        "Usage counters the reconcile corrected, by scope"
+    );
+    describe_histogram!(
+        RECONCILE_SECONDS,
+        metrics::Unit::Seconds,
+        "Duration of one tenant's usage reconcile"
+    );
+    for reason in DirectoryError::REASONS {
+        counter!(SYNC_FAILURES, "reason" => reason).absolute(0);
+    }
+    for scope in SCOPES {
+        counter!(CORRECTIONS, "scope" => scope.as_str()).absolute(0);
+    }
+    clear_sync_gauges();
+}
+
+/// Counts one plan lookup that failed.
+pub(crate) fn record_sync_failure(error: &DirectoryError) {
+    counter!(SYNC_FAILURES, "reason" => error.reason()).increment(1);
+}
+
+/// The holder's view of the shard after a pass.
+pub(crate) fn record_sync_health(oldest_age: Duration, unknown_plan: u64) {
+    gauge!(SYNC_AGE).set(oldest_age.as_secs_f64());
+    #[allow(clippy::cast_precision_loss, reason = "a tenant count")]
+    gauge!(UNKNOWN_PLAN_TENANTS).set(unknown_plan as f64);
+}
+
+/// A node that no longer holds `quotas.plan_sync` stops reporting.
+pub fn clear_sync_gauges() {
+    gauge!(SYNC_AGE).set(0.0);
+    gauge!(UNKNOWN_PLAN_TENANTS).set(0.0);
+}
+
+/// Records one corrected scope and its absolute drift in bytes.
+pub(crate) fn record_correction(scope: QuotaScope, drift_bytes: u64) {
+    counter!(CORRECTIONS, "scope" => scope.as_str()).increment(1);
+    #[allow(clippy::cast_precision_loss, reason = "a histogram sample")]
+    histogram!(DRIFT_BYTES, "scope" => scope.as_str()).record(drift_bytes as f64);
+}
+
+/// Records one tenant's reconcile duration.
+pub(crate) fn record_reconcile_duration(took: Duration) {
+    histogram!(RECONCILE_SECONDS).record(took.as_secs_f64());
+}
+
+/// Counts one refused write on `interface` (`api`, `s3`, `dav`, `mcp`, `share`): for the
+/// interfaces that map `quota_exceeded`.
+pub fn record_refusal(interface: &'static str, scope: QuotaScope) {
+    counter!(REFUSALS, "interface" => interface, "scope" => scope.as_str()).increment(1);
+}
