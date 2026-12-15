@@ -13,6 +13,9 @@ How to run the `rustdrive` binary: commands, roles, configuration, health checks
 | `rustdrive admin keys abort --tenant <org>` | Marks the tenant's running rotation failed when its job keeps failing, so a new rotation can start. Audited. |
 | `rustdrive admin keys shred --tenant <org> (--version-id <id> \| --all --confirm <org>)` | Crypto-shreds one blob's DEK, or every KEK of the tenant (a fresh KEK keeps new uploads working). Irreversible and audited. |
 | `rustdrive admin audit verify --tenant <org> [--from <seq>]` | Re-computes a tenant's audit hash chain and checks its signed checkpoints; exits non-zero at the first failing entry. |
+| `rustdrive admin quota plan\|override\|status\|sync --tenant <org> ...` | Records a tenant's plan (`operator` plan source), sets or clears its limit override, prints its plan cache and usage, or queues its plan sync. Plans and overrides are audited as `operator:cli`. See [quotas.md](quotas.md#operator-commands). |
+| `rustdrive admin usage reconcile --tenant <org> [--dry-run]` | Recomputes a tenant's usage counters now and prints the drift per scope. |
+| `rustdrive admin usage snapshots (--tenant <org> \| --all) --from <day> --to <day> [--csv]` | Lists daily usage snapshots, with physical bytes. |
 | `rustdrive openapi` | Prints the OpenAPI 3.1 document of the REST API (the committed `openapi/rustdrive.json`). |
 | `rustdrive version` | Prints the version. |
 | `rustdrive login`, `logout`, `whoami`, `ls`, `cp`, `mv`, `rm`, `share`, `link`, `request`, `meta`, `changes`, `sync`, `audit verify` | The client commands (phase 4b): clients of the REST API that read no server configuration and take `--server`, `--org` and `--json`. Usage errors exit 2; the other exit codes are listed in `crates/cli/src/exit.rs`. `login`, `logout`, `whoami`, `ls`, `cp`, `mv`, `rm`, `meta` and `sync` work; the others answer "not implemented" (exit 1) until their phase-4b tasks land. Local state: tokens in the OS keychain or `~/.config/rustdrive/tokens.json` (0600), the server `login` signed in to in `~/.config/rustdrive/cli.json` (used when `--server` is absent), and the upload resume cache in `~/.cache/rustdrive/uploads.json` (XDG variables honoured). Server commands ignore the client options, and client commands ignore `--config` (`RUSTDRIVE_CONFIG`). |
@@ -262,7 +265,7 @@ A secret written into the TOML file stops the process with an error. Secrets are
 | `operator.org_id` | | `operator.enabled` | The operator organization: the one organization in which `drive.operator.read` counts. A tenant admin who grants it in another organization gets 403 |
 | `operator.cache_seconds` | `5` | | How long each api node reuses an operator answer for the same query; concurrent identical queries share one computation. `0` turns the cache off; at most `60` |
 | `operator.rate_per_minute` | `120` | | Operator requests per subject per minute, counted in the catalog database for every api node (429 past it). From `1` to `10000` |
-| `quotas.plan_source` | `operator` | | Where a tenant's plan comes from ([quotas](quotas.md)): `operator` (recorded with `rustdrive admin quota plan`) or `pyloros` (the organization's current `rustdrive` entitlement, once Pyloros lets a service client read entitlements) |
+| `quotas.plan_source` | `operator` | | Where a tenant's plan comes from ([quotas](quotas.md)): `operator` (recorded with `rustdrive admin quota plan`) or `pyloros` (the organization's current `rustdrive` entitlement, once Pyloros lets a service client read entitlements). `pyloros` needs `authz.pyloros.url`, `client_id` and `client_secret`; a worker refuses to start without them |
 | `quotas.product_key` | `rustdrive` | | The Pyloros product whose entitlements name plans |
 | `quotas.plans.<plan>.storage_bytes` | | | The plan's storage limit in bytes (stored plus reserved logical bytes). No plan configured: usage is metered and nothing is limited. Plan names follow `^[a-z0-9][a-z0-9_.-]{0,63}$`; at most `9223372036854775807`. Env form: `RUSTDRIVE_QUOTAS__PLANS__PRO__STORAGE_BYTES=1099511627776` |
 | `quotas.fallback_plan` | `free` | | The plan of a tenant without a current entitlement, and of every new tenant until its first plan sync. Must be one of `quotas.plans` when any is configured |
@@ -271,7 +274,7 @@ A secret written into the TOML file stops the process with an error. Secrets are
 | `quotas.sync_interval_seconds` | `900` | | How often the `quotas.plan_sync` singleton refreshes every resident tenant's plan. From `60` to `86400` |
 | `quotas.sync_concurrency` | `4` | | Plan lookups the sync runs at a time. From `1` to `64` |
 | `quotas.sync_timeout_ms` | `5000` | | Timeout of one plan lookup; a failed lookup keeps the cached plan. From `100` to `60000` |
-| `quotas.sync_stale_alert_seconds` | `3600` | | Age of the oldest plan sync past which the staleness alert fires. From `60` to `604800` |
+| `quotas.sync_stale_alert_seconds` | `3600` | | Age of the oldest plan sync past which the sync logs a warning each pass. The `RustdriveQuotaPlanSyncStale` alert uses the default; change its threshold in `deploy/alerts/rules.yaml` with this. From `60` to `604800` |
 | `usage.reconcile_interval_seconds` | `21600` | | How often the `usage.reconcile` singleton recomputes every tenant's counters from its versions and uploads. From `300` to `604800` |
 | `usage.reconcile_timeout_seconds` | `300` | | Statement timeout of one tenant's reconcile. From `10` to `3600` |
 | `usage.snapshot_retention_days` | `400` | | How long daily usage snapshots are kept. From `1` to `3650` |
