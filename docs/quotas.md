@@ -118,3 +118,102 @@ or `subject` (user scope). They are written in the transaction of whatever moved
 an upload, a delete, a plan change, an override or a cap. A compensation that undoes an
 operation which could not complete only adjusts the counters; the next change of the tenant
 moves its level.
+
+## Where plans come from
+
+`quotas.plan_source` picks the source of each tenant's plan:
+
+- `operator` (the default): an operator records the plan the organization bought with
+  `rustdrive admin quota plan --tenant <org> --plan <name> [--expires <RFC 3339 time>]`. The
+  recorded plan applies at once and is audited (`quota.plan_changed`, actor `operator:cli`).
+  Rustdrive never calls Pyloros for plans in this mode.
+- `pyloros`: the plan sync reads the organization's `rustdrive` entitlements from Pyloros'
+  entitlement listing with the `authz.pyloros` service client. Pyloros v0.1.0 refuses a service
+  client there, so in this mode every sync fails with `unauthorized` and keeps the cached plan
+  until Pyloros allows it ([pyloros](pyloros.md#the-entitlement-directory)).
+
+Either way a tenant's plan resolves the same way. Only grants of the tenant's organization
+count; a user's personal grant never does. A grant is current while it is `active`, not
+revoked and not expired. Among current grants the plan with the largest configured limit wins
+(ties go to the smaller name). A tenant without a current grant gets `quotas.fallback_plan`
+(`plan_status` `fallback`). A tenant whose grants name only plans missing from `quotas.plans`
+also gets the fallback plan, with `plan_status` `unknown_plan` and the
+`RustdriveQuotaUnknownPlan` alert; add the plan to the table or set an override.
+
+## The plan sync
+
+The `quotas.plan_sync` singleton (one per shard) syncs every tenant the shard holds `active`
+once per `quotas.sync_interval_seconds` (900 by default). It ticks every minute and takes each
+tick's share of the tenants, at most `quotas.sync_concurrency` lookups at a time, each bounded
+by `quotas.sync_timeout_ms`. A tenant that is fenced, importing or gone is skipped. Each tenant
+is written in its own transaction: the plan, its status, the entitlement and its expiry, and
+the limit. When the plan or the limit moved it also writes `quota.plan_changed` (hidden,
+audited) and recomputes the tenant's level, which may write `quota.exceeded` when a plan
+shrinks below what is stored. The sync also applies a change of a plan's size in
+`quotas.plans` at the next pass, even while Pyloros is unreachable.
+
+`rustdrive admin quota sync --tenant <org>` queues the tenant's sync job
+(`quotas.plan_sync_tenant`), which a worker runs within seconds. New tenants get one at
+creation.
+
+### Failing open
+
+A lookup that fails (timeout, connection error, 401 or 403, 429, 5xx, an unreadable answer)
+never shrinks a limit: the plan, its limit and the entitlement stay as they were. The sync
+records the error and the count of failures in a row (`sync_error`, `sync_failures`, shown by
+`quota status`). It counts the failure in `rustdrive_quota_plan_sync_failures_total{reason}`.
+A 401 or 403 sets `plan_status` to `unauthorized`. A tenant never synced gets the fallback
+plan. `rustdrive_quota_plan_sync_age_seconds` is the age of the oldest successful sync, and
+`RustdriveQuotaPlanSyncStale` fires past an hour. Enforcement reads only the shard, so uploads
+within the cached limit go on through any Pyloros outage.
+
+## Overrides
+
+`rustdrive admin quota override --tenant <org> (--bytes <n> | --clear) --reason <text>` sets or
+clears a limit that replaces the plan's (lower or higher). Both are audited as
+`quota.override_set` with the reason and actor `operator:cli`, and recompute the level. No
+REST endpoint changes an override.
+
+## The reconcile
+
+The `usage.reconcile` singleton (one per shard) recomputes each `active` tenant's counters
+once per `usage.reconcile_interval_seconds` (6 hours by default). Tenants never reconciled go
+first. For each tenant it reads the counters and the sums of the versions and open upload
+sessions in one read-only `REPEATABLE READ` snapshot, which locks nothing, so uploads never
+wait for it. Its statements are bounded by `usage.reconcile_timeout_seconds`. A second, short
+transaction then adds the difference to the counters, so changes committed after the snapshot
+are kept. A non-zero drift writes `usage.corrected` (hidden) with the old and new figures per
+scope, recomputes the levels and counts in `rustdrive_usage_corrections_total{scope}` and
+`rustdrive_usage_drift_bytes{scope}`. `RustdriveUsageDriftRecurring` fires when one scope is
+corrected three times in a day: some write path is not counting. User rows with nothing stored
+or pending and no cap are deleted. The first reconcile of a migrated tenant also makes it
+enforced.
+
+`rustdrive admin usage reconcile --tenant <org> [--dry-run]` reconciles one tenant now and
+prints the drift per scope (with `--dry-run`, only prints it).
+
+## Daily snapshots
+
+On its first visit of a tenant after 00:00 UTC, the reconcile writes the day that ended: the
+closing stored bytes, the day's peak, pending bytes, physical bytes (the active blobs after
+deduplication), the version count, the plan and the effective limit. It then starts the new
+day's peak. A day missed because no worker ran over midnight is written at the next visit,
+with `taken_at` showing when; days missed entirely are not filled in. Snapshots older than
+`usage.snapshot_retention_days` (400) are pruned. Nothing is sent to Pyloros. Operators export
+them with `rustdrive admin usage snapshots (--tenant <org> | --all) --from <day> --to <day>
+[--csv]`. The CSV columns are `organization, day, logical_bytes, peak_bytes, reserved_bytes,
+physical_bytes, versions, plan, limit_bytes, taken_at`.
+
+## Operator commands
+
+The commands act on the database of the first configured shard, like `admin credits`, and need
+no running server. An unknown organization exits non-zero.
+
+| Command | Does |
+| --- | --- |
+| `rustdrive admin quota plan --tenant <org> --plan <name> [--expires <time>]` | records and applies the plan (`operator` plan source only) |
+| `rustdrive admin quota override --tenant <org> (--bytes <n> \| --clear) --reason <text>` | sets or clears the override |
+| `rustdrive admin quota status --tenant <org>` | prints the plan, its status, limits, override, entitlement, sync state and usage |
+| `rustdrive admin quota sync --tenant <org>` | queues a plan sync of the tenant |
+| `rustdrive admin usage reconcile --tenant <org> [--dry-run]` | reconciles the tenant now and prints the drift |
+| `rustdrive admin usage snapshots (--tenant <org> \| --all) --from <day> --to <day> [--csv]` | lists daily snapshots |

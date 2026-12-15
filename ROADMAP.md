@@ -87,6 +87,8 @@ All design questions raised while writing the changes are closed; see the decisi
 - [x] Ask the Termite maintainer to add a license: done, Termite is `MIT OR Apache-2.0` with tagged releases (2026-12-05)
 - [ ] Choose and register the sites domain name, with wildcard DNS and a wildcard certificate: blocks the first production deployment of the `sites` role, not phase 6 (docs and samples use the placeholder `rustdrive-sites.example`, development and CI `sites.localhost`)
 - [ ] Ask the Pyloros maintainers to make the ReBAC check depth limit (`MAX_DEPTH = 16`) configurable, so the 14-level nesting cap can be raised
+- [ ] Ask the Pyloros maintainers to let a service client read the admin entitlement listing (a read scope such as `entitlements:read`, filtered by organization), so `quotas.plan_source = "pyloros"` can replace operator-recorded plans ([pyloros](docs/pyloros.md#the-entitlement-directory))
+- [ ] Ask the Pyloros maintainers for outbound `entitlement.*` webhooks, so a grant or revocation syncs the tenant's plan at once instead of at the next sync interval
 
 ## Backlog (not scheduled)
 
