@@ -233,10 +233,9 @@ pub fn s3_error(err: &AppError) -> S3Error {
         | C::LastOwner
         | C::ConfirmationInvalid
         | C::SlugTaken => S3ErrorCode::OperationAborted,
-        // No phase-6 path reaches S3 (decision C25); mapped for completeness. The quota
-        // refusal is a stub until quotas task 4.6 answers `403 QuotaExceeded`: a 403 no client
-        // retries.
-        C::InsufficientCredits | C::QuotaExceeded => S3ErrorCode::AccessDenied,
+        // No phase-6 path reaches S3 (decision C25); mapped for completeness.
+        C::InsufficientCredits => S3ErrorCode::AccessDenied,
+        C::QuotaExceeded => return quota_exceeded(err),
         C::Locked => return locked(),
         C::InvalidRequest
         | C::UnsupportedMediaType
@@ -260,6 +259,17 @@ pub fn s3_error(err: &AppError) -> S3Error {
         return S3Error::new(code);
     }
     S3Error::with_message(code, err.detail().to_owned())
+}
+
+/// A storage quota refusal (quotas Q16): `403 QuotaExceeded`, as Ceph RGW answers it. S3 has
+/// no standard quota error; a 4xx is what matters, since S3 clients retry a 5xx (re-sending
+/// the whole body), and `QuotaExceeded` is a code S3 tools already print meaningfully. The
+/// message names the scope and the free bytes.
+fn quota_exceeded(err: &AppError) -> S3Error {
+    let code = S3ErrorCode::Custom("QuotaExceeded".into());
+    let mut s3 = S3Error::with_message(code, err.detail().to_owned());
+    s3.set_status_code(StatusCode::FORBIDDEN);
+    s3
 }
 
 /// S3 has no lock error; WebDAV's `423 Locked` is kept so clients see why (decision C14).

@@ -956,3 +956,134 @@ async fn a_folder_key_neither_deletes_nor_reveals_objects_outside_its_folder() {
         "inside, it deletes"
     );
 }
+
+// ---------------------------------------------------------------------------------------------
+// Storage quotas (quotas task 4.6): `403 QuotaExceeded`, after authorization.
+
+/// Limits alice's tenant to `bytes`, its counters reconciled.
+async fn limit_tenant(h: &Harness, bytes: u64) {
+    use rustdrive_application::ports::Clock as _;
+    let (tenant, now) = (h.world.tenant(), h.world.clock.now());
+    let state = h.world.uow.shared_state();
+    state
+        .lock()
+        .await
+        .usage
+        .limit_tenant(tenant, Some(bytes), now);
+}
+
+/// Caps alice at `bytes` in a tenant with ample room.
+async fn cap_alice(h: &Harness, bytes: u64) {
+    limit_tenant(h, 1 << 40).await;
+    let key = (h.world.tenant(), rustdrive_domain::SubjectId::new("alice"));
+    let state = h.world.uow.shared_state();
+    state.lock().await.usage.users.entry(key).or_default().cap = Some(bytes);
+}
+
+fn assert_quota_exceeded(answer: &Answer, scope: &str) {
+    assert_eq!(answer.status, StatusCode::FORBIDDEN, "{}", answer.body);
+    assert!(
+        answer.body.contains("<Code>QuotaExceeded</Code>"),
+        "{}",
+        answer.body
+    );
+    assert!(answer.body.contains(scope), "{scope}: {}", answer.body);
+}
+
+#[tokio::test]
+async fn put_object_past_the_limit_or_the_cap_is_quota_exceeded() {
+    let h = harness().await;
+    limit_tenant(&h, 3).await;
+    let answer = put(&h, "/personal/a.txt", &[], b"hello").await;
+    assert_quota_exceeded(&answer, "the organization");
+    assert!(node_named(&h.world, "a.txt").await.is_none());
+    assert!(h.world.uow.state().await.versions.versions.is_empty());
+
+    let h = harness().await;
+    cap_alice(&h, 3).await;
+    let answer = put(&h, "/personal/a.txt", &[], b"hello").await;
+    assert_quota_exceeded(&answer, "your storage cap");
+    assert!(node_named(&h.world, "a.txt").await.is_none());
+    let answer = put(&h, "/personal/b.txt", &[], b"abc").await;
+    assert_eq!(answer.status, StatusCode::OK, "{}", answer.body);
+}
+
+#[tokio::test]
+async fn a_read_only_key_in_a_full_tenant_is_access_denied_not_quota_exceeded() {
+    let h = harness().await;
+    limit_tenant(&h, 0).await;
+    let req = signed(("PUT", "/personal/a.txt", ""), &[], b"a", &h.reader);
+    let answer = send(h.app(), req).await;
+    assert_eq!(answer.status, StatusCode::FORBIDDEN, "{}", answer.body);
+    assert!(answer.body.contains("AccessDenied"), "{}", answer.body);
+    assert!(!answer.body.contains("QuotaExceeded"), "{}", answer.body);
+}
+
+#[tokio::test]
+async fn copy_object_past_the_limit_is_quota_exceeded_and_reads_and_deletes_still_work() {
+    let h = harness().await;
+    put(&h, "/personal/a.txt", &[], b"12345").await;
+    limit_tenant(&h, 7).await;
+    let headers = [("x-amz-copy-source", "/personal/a.txt")];
+    let answer = put(&h, "/personal/b.txt", &headers, b"").await;
+    assert_quota_exceeded(&answer, "the organization");
+    assert!(node_named(&h.world, "b.txt").await.is_none());
+
+    let req = signed(("GET", "/personal/a.txt", ""), &[], b"", &h.alice);
+    let read = send(h.app(), req).await;
+    assert_eq!(read.status, StatusCode::OK, "{}", read.body);
+    let req = signed(("DELETE", "/personal/a.txt", ""), &[], b"", &h.alice);
+    let deleted = send(h.app(), req).await;
+    assert_eq!(deleted.status, StatusCode::NO_CONTENT, "{}", deleted.body);
+}
+
+#[tokio::test]
+async fn parts_are_fast_checked_and_a_refused_completion_keeps_them() {
+    let h = harness().await;
+    put(&h, "/personal/source", &[], b"12345").await;
+    // 5 bytes stored, 8 free.
+    limit_tenant(&h, 13).await;
+    let path = "/personal/dest";
+    let id = create_upload(&h, path).await;
+    let e1 = upload_part(&h, 0, path, &id, 1, b"666666").await;
+
+    // A second part would take the staged parts past the free bytes.
+    let query = format!("partNumber=2&uploadId={id}");
+    let req = signed(("PUT", path, &query), &[], b"666666", &h.alice);
+    assert_quota_exceeded(&send(h.app(), req).await, "the organization");
+    // Resending part 1 replaces it, so only its new length counts.
+    let e1 = {
+        let resent = upload_part(&h, 1, path, &id, 1, b"777777").await;
+        assert_ne!(resent, e1);
+        resent
+    };
+    // UploadPartCopy is checked by the copied length.
+    let whole = [("x-amz-copy-source", "/personal/source")];
+    let req = signed(("PUT", path, &query), &whole, b"", &h.alice);
+    assert_quota_exceeded(&send(h.app(), req).await, "the organization");
+    let two_bytes = [
+        ("x-amz-copy-source", "/personal/source"),
+        ("x-amz-copy-source-range", "bytes=0-1"),
+    ];
+    let req = signed(("PUT", path, &query), &two_bytes, b"", &h.alice);
+    let copied = send(h.app(), req).await;
+    assert_eq!(copied.status, StatusCode::OK, "{}", copied.body);
+    assert_eq!(h.world.uow.state().await.s3_multipart.parts.len(), 2);
+
+    // The limit drops: the completion is refused with a plain 403 and keeps every part.
+    limit_tenant(&h, 7).await;
+    let xml = completion(&[(1, &e1)]);
+    let query = format!("uploadId={id}");
+    let req = signed(("POST", path, &query), &[], xml.as_bytes(), &h.alice);
+    assert_quota_exceeded(&send(h.app(), req).await, "the organization");
+    assert!(node_named(&h.world, "dest").await.is_none());
+    let req = signed(("GET", path, &query), &[], b"", &h.alice);
+    let listed = send(h.app(), req).await;
+    assert_eq!(listed.status, StatusCode::OK, "{}", listed.body);
+    assert_eq!(listed.body.matches("<Part>").count(), 2, "{}", listed.body);
+
+    // Aborting at the limit still works.
+    let req = signed(("DELETE", path, &query), &[], b"", &h.alice);
+    let aborted = send(h.app(), req).await;
+    assert_eq!(aborted.status, StatusCode::NO_CONTENT, "{}", aborted.body);
+}
