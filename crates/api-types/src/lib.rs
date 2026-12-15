@@ -33,6 +33,8 @@ pub mod anchoring;
 pub mod credits;
 pub mod sites;
 pub mod storage;
+// Quotas and usage metering.
+pub mod usage;
 
 pub use problem::{ErrorCode, Problem, SchemaViolation};
 

@@ -3,6 +3,8 @@
 use serde::{Deserialize, Serialize};
 use utoipa::ToSchema;
 
+pub use crate::usage::QuotaScope;
+
 /// Stable error codes. Clients branch on these, never on `title` or `detail`.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, Serialize, Deserialize, ToSchema)]
 #[serde(rename_all = "snake_case")]
@@ -152,6 +154,27 @@ pub struct Problem {
     /// `insufficient_credits`: the estimate, in winston.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub required: Option<String>,
+    /// `quota_exceeded`: whose limit the write would exceed, the organization's (`tenant`) or
+    /// the caller's cap (`user`). Absent on the public file-request route.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub scope: Option<QuotaScope>,
+    /// `quota_exceeded`: that scope's limit, in bytes.
+    #[serde(
+        default,
+        rename = "limitBytes",
+        skip_serializing_if = "Option::is_none"
+    )]
+    pub limit_bytes: Option<u64>,
+    /// `quota_exceeded`: the scope's stored plus reserved bytes.
+    #[serde(default, rename = "usedBytes", skip_serializing_if = "Option::is_none")]
+    pub used_bytes: Option<u64>,
+    /// `quota_exceeded`: the bytes the write needed.
+    #[serde(
+        default,
+        rename = "requiredBytes",
+        skip_serializing_if = "Option::is_none"
+    )]
+    pub required_bytes: Option<u64>,
 }
 
 #[cfg(test)]
@@ -180,6 +203,10 @@ mod tests {
             mismatch: None,
             balance: None,
             required: None,
+            scope: None,
+            limit_bytes: None,
+            used_bytes: None,
+            required_bytes: None,
         };
         let v = serde_json::to_value(&p).unwrap();
         assert_eq!(v["type"], "about:blank");
@@ -217,6 +244,10 @@ mod tests {
             mismatch: Some("missing export".into()),
             balance: Some("5".into()),
             required: Some("8".into()),
+            scope: None,
+            limit_bytes: None,
+            used_bytes: None,
+            required_bytes: None,
         };
         let v = serde_json::to_value(&p).unwrap();
         assert_eq!(v["code"], "schema_violation");
