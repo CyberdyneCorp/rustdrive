@@ -16,7 +16,7 @@ use std::time::Duration;
 use moves_support::{TestDb, empty_db, execute, seed, set_residency, shard, shard_db, tenant};
 use rustdrive_application::fakes::{FakeClock, FakeIds};
 use rustdrive_application::operator::{
-    self, AnswerCache, NodeInfo, OperatorContext, OperatorServices, OperatorShard,
+    self, AnswerCache, NodeInfo, OperatorContext, OperatorServices, OperatorShard, SnapshotQuery,
 };
 use rustdrive_application::ports::Clock;
 use rustdrive_application::ports::operator_catalog::{
@@ -25,12 +25,14 @@ use rustdrive_application::ports::operator_catalog::{
 use rustdrive_application::ports::page::PageRequest;
 use rustdrive_application::ports::tenant_moves::{MoveId, MoveStore, NewMove};
 use rustdrive_domain::shard::{MoveMode, PlacementEpoch, PlacementState, Shard, VerifyMode};
-use rustdrive_domain::{OrgId, TenantId};
+use rustdrive_domain::{OrgId, PlanStatus, TenantId};
 use rustdrive_postgres::DbSettings;
 use rustdrive_postgres::catalog::admin::CatalogAdmin;
 use rustdrive_postgres::catalog::{CatalogDb, PgMoveStore, PgTenantDirectory};
 use rustdrive_postgres::shard_admin::ShardAdmin;
 use sqlx::{Connection, Executor, PgConnection};
+use time::Date;
+use time::macros::date;
 use uuid::Uuid;
 
 const MARKER: &str = "MARKER-5c1e-tenant-content";
@@ -243,6 +245,102 @@ async fn the_reports_cover_both_shards_and_one_tenant() {
     assert_eq!(detail.audit.unwrap().status.as_deref(), Some("ok"));
 }
 
+#[tokio::test]
+async fn quota_figures_and_snapshots_come_from_each_tenants_shard() {
+    let Some(w) = world().await else { return };
+    let s = &w.services;
+    let (t1, t2) = (tenant(1).as_uuid(), tenant(2).as_uuid());
+    let s0 = &w.dbs[1];
+    for sql in [
+        format!(
+            "UPDATE tenant_quotas SET override_bytes = 4096, override_reason = 'trial'
+             WHERE tenant_id = '{t1}'"
+        ),
+        format!(
+            "UPDATE tenant_usage SET logical_bytes = 3500, level = 80 WHERE tenant_id = '{t1}'"
+        ),
+        format!(
+            "INSERT INTO usage_snapshots (tenant_id, day, logical_bytes, peak_bytes,
+                                          reserved_bytes, physical_bytes, versions, plan,
+                                          limit_bytes)
+             VALUES ('{t1}', DATE '2026-12-12', 7, 9, 1, 6, 2, 'pro', 4096)"
+        ),
+    ] {
+        execute(s0, &sql).await;
+    }
+    // Tenant 2 has no quota rows: no limit, nothing logical.
+    for table in ["tenant_quotas", "tenant_usage"] {
+        execute(
+            &w.dbs[2],
+            &format!("DELETE FROM {table} WHERE tenant_id = '{t2}'"),
+        )
+        .await;
+    }
+
+    let one = operator::tenant(s, &op(), &OrgId::new(org_of(tenant(1))))
+        .await
+        .unwrap();
+    let size = one.size.unwrap();
+    assert_eq!(
+        size.quota_bytes,
+        Some(4096),
+        "the override wins over the plan"
+    );
+    assert_eq!(size.quota.logical_bytes, 3500);
+    assert_eq!(size.quota.plan.unwrap().as_str(), "pro");
+    assert_eq!(size.quota.plan_status, Some(PlanStatus::Operator));
+    assert_eq!(size.quota.level.percent(), 80);
+    let two = operator::tenant(s, &op(), &OrgId::new(org_of(tenant(2))))
+        .await
+        .unwrap();
+    let size = two.size.unwrap();
+    assert_eq!((size.quota_bytes, size.quota.logical_bytes), (None, 0));
+    assert_eq!(size.quota.plan, None);
+    assert!(size.bytes > 0, "the physical bytes are still read");
+
+    let range = |from: Date, to: Date| SnapshotQuery {
+        org: None,
+        from: Some(from),
+        to: Some(to),
+    };
+    let page = operator::usage_snapshots(
+        s,
+        &op(),
+        &range(date!(2026 - 12 - 12), date!(2026 - 12 - 13)),
+        &PageRequest::first(10),
+    )
+    .await
+    .unwrap();
+    assert_eq!(page.shards_failed.len(), 0);
+    let t1_days: Vec<_> = page
+        .rows
+        .iter()
+        .filter(|r| r.tenant == tenant(1))
+        .map(|r| (r.day, r.physical_bytes, r.shard.as_str()))
+        .collect();
+    assert_eq!(
+        t1_days,
+        [
+            (date!(2026 - 12 - 12), 6, "s0"),
+            (date!(2026 - 12 - 13), 5, "s0")
+        ]
+    );
+    assert!(
+        page.rows
+            .iter()
+            .any(|r| r.tenant == tenant(2) && r.shard.as_str() == "s1")
+    );
+    let only = SnapshotQuery {
+        org: Some(OrgId::new(org_of(tenant(2)))),
+        ..range(date!(2026 - 12 - 13), date!(2026 - 12 - 13))
+    };
+    let page = operator::usage_snapshots(s, &op(), &only, &PageRequest::first(10))
+        .await
+        .unwrap();
+    assert_eq!(page.rows.len(), 1);
+    assert_eq!(page.rows[0].tenant, tenant(2));
+}
+
 /// Text and JSON columns of the tenant tables (those with a `tenant_id` column, and `tenants`),
 /// read from the migrated schema so a new table or column is covered without a list to keep.
 const TENANT_TEXT_COLUMNS: &str = "
@@ -403,6 +501,12 @@ async fn seeded_tenant_content_never_appears_in_an_operator_answer() {
         ),
         format!("{:?}", operator::usage(s, &op(), 20).await.unwrap()),
         format!("{:?}", operator::jobs(s, &op()).await.unwrap()),
+        format!(
+            "{:?}",
+            operator::usage_snapshots(s, &op(), &all_days(), &page)
+                .await
+                .unwrap()
+        ),
     ];
     for answer in &answers {
         assert!(!answer.contains(MARKER), "{answer}");
@@ -419,4 +523,12 @@ async fn seeded_tenant_content_never_appears_in_an_operator_answer() {
     assert_eq!(overview.audit.failed, 2);
     let detail = operator::tenant(s, &op(), &org).await.unwrap();
     assert_eq!(detail.audit.unwrap().status.as_deref(), Some("failed"));
+}
+
+fn all_days() -> SnapshotQuery {
+    SnapshotQuery {
+        org: None,
+        from: Some(date!(2026 - 01 - 01)),
+        to: Some(date!(2026 - 12 - 31)),
+    }
 }

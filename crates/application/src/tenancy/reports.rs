@@ -12,8 +12,8 @@ use std::time::Duration;
 
 use futures::stream::{FuturesUnordered, Stream, StreamExt};
 use rustdrive_domain::shard::{Residency, ShardId};
-use rustdrive_domain::{OrgId, TenantId};
-use time::OffsetDateTime;
+use rustdrive_domain::{Level, OrgId, PlanName, PlanStatus, TenantId};
+use time::{Date, OffsetDateTime};
 
 use crate::error::AppError;
 
@@ -115,10 +115,45 @@ pub struct TenantUsage {
     pub org: OrgId,
     /// `active`, or `fenced` while it moves away.
     pub residency: Residency,
-    /// Live (not destroyed) blobs and their bytes.
+    /// Live (not destroyed) blobs and their bytes: the physical, deduplicated figures.
     pub blobs: u64,
     pub bytes: u64,
+    /// The effective storage limit (the operator override, else the plan's); `None`:
+    /// unlimited.
     pub quota_bytes: Option<u64>,
+    /// The logical usage, plan and level (quotas Q15).
+    pub quota: QuotaFigures,
+}
+
+/// A tenant's quota figures as its shard keeps them (quotas Q9, Q15): what it stores at
+/// logical size, its cached plan and how it was resolved, and its level. A tenant without
+/// quota rows (created before the quotas release and not yet backfilled) has the defaults.
+#[derive(Debug, Clone, Default, PartialEq, Eq)]
+pub struct QuotaFigures {
+    /// Every stored version at its uploaded size, trash included.
+    pub logical_bytes: u64,
+    pub plan: Option<PlanName>,
+    pub plan_status: Option<PlanStatus>,
+    pub level: Level,
+}
+
+/// One tenant's daily usage snapshot (`usage_snapshots`, quotas Q17), with the physical bytes
+/// only operators see.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct UsageSnapshotRow {
+    pub tenant: TenantId,
+    pub org: OrgId,
+    pub day: Date,
+    pub logical_bytes: u64,
+    pub peak_bytes: u64,
+    pub reserved_bytes: u64,
+    pub physical_bytes: u64,
+    pub versions: u64,
+    /// The day's plan; a stored name that is not a plan name reads as `None`, so no free
+    /// text reaches an operator answer (K14).
+    pub plan: Option<PlanName>,
+    pub limit_bytes: Option<u64>,
+    pub taken_at: OffsetDateTime,
 }
 
 /// `report jobs`: one job kind's backlog on a shard.

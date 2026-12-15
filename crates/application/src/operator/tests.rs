@@ -106,6 +106,7 @@ impl World {
             blobs: 1,
             bytes,
             quota_bytes: Some(1000),
+            quota: crate::tenancy::reports::QuotaFigures::default(),
         });
     }
 }
@@ -480,7 +481,7 @@ async fn tenants_filter_and_show_sizes_and_routing_key_counts_only() {
     .await
     .unwrap();
     assert_eq!(all.tenants[0].routes.site_slug, 1);
-    assert_eq!(all.tenants[0].size.unwrap().bytes, 10);
+    assert_eq!(all.tenants[0].size.as_ref().unwrap().bytes, 10);
     assert_eq!(
         all.tenants[1].size, None,
         "its shard failed: unavailable, not zero"
@@ -667,4 +668,162 @@ async fn two_concurrent_overviews_ask_each_shard_once() {
     tokio::time::advance(Duration::from_secs(6)).await;
     overview(s, &op()).await.unwrap();
     assert_eq!(world.s0.calls(), 6);
+}
+
+// Quotas and usage metering (task 4.9).
+
+fn day(d: u8) -> time::Date {
+    time::Date::from_calendar_date(2026, time::Month::December, d).unwrap()
+}
+
+fn snapshot(n: u128, org: &str, d: u8, logical: u64) -> crate::tenancy::reports::UsageSnapshotRow {
+    crate::tenancy::reports::UsageSnapshotRow {
+        tenant: tid(n),
+        org: OrgId::new(org),
+        day: day(d),
+        logical_bytes: logical,
+        peak_bytes: logical + 5,
+        reserved_bytes: 1,
+        physical_bytes: logical / 2,
+        versions: 3,
+        plan: Some(rustdrive_domain::PlanName::parse("pro").unwrap()),
+        limit_bytes: Some(1000),
+        taken_at: time::macros::datetime!(2026-12-15 00:05 UTC),
+    }
+}
+
+#[tokio::test]
+async fn tenant_answers_carry_logical_bytes_plan_and_level_next_to_the_physical_ones() {
+    use rustdrive_domain::{Level, PlanName, PlanStatus};
+    let world = World::new();
+    world.place(1, "acme", "s0", PlacementState::Active);
+    world.s0.put_usage(TenantUsage {
+        tenant: tid(1),
+        org: OrgId::new("acme"),
+        residency: Residency::Active,
+        blobs: 1,
+        bytes: 250,
+        quota_bytes: Some(1000),
+        quota: crate::tenancy::reports::QuotaFigures {
+            logical_bytes: 400,
+            plan: Some(PlanName::parse("pro").unwrap()),
+            plan_status: Some(PlanStatus::Operator),
+            level: Level::NONE,
+        },
+    });
+    let detail = tenant(&world.services, &op(), &OrgId::new("acme"))
+        .await
+        .unwrap();
+    let size = detail.size.unwrap();
+    assert_eq!((size.bytes, size.quota.logical_bytes), (250, 400));
+    assert_eq!(size.quota_bytes, Some(1000));
+    assert_eq!(size.quota.plan_status, Some(PlanStatus::Operator));
+    let report = usage(&world.services, &op(), 20).await.unwrap();
+    assert_eq!(report.top[0].quota.logical_bytes, 400);
+    assert_eq!(report.top[0].quota.plan.as_ref().unwrap().as_str(), "pro");
+}
+
+#[tokio::test(start_paused = true)]
+async fn snapshots_page_by_tenant_and_name_a_shard_that_does_not_answer() {
+    let world = World::new();
+    world
+        .clock
+        .set(time::macros::datetime!(2026-12-15 09:00 UTC));
+    world.place(1, "acme", "s0", PlacementState::Active);
+    world.place(2, "beta", "s1", PlacementState::Active);
+    world.place(3, "core", "s0", PlacementState::Active);
+    for d in [13, 14] {
+        world.s0.put_snapshot(snapshot(1, "acme", d, 70));
+        world.s1.put_snapshot(snapshot(2, "beta", d, 40));
+        world.s0.put_snapshot(snapshot(3, "core", d, 10));
+    }
+    world.s0.put_snapshot(snapshot(1, "acme", 1, 9));
+    let all = SnapshotQuery {
+        org: None,
+        from: Some(day(13)),
+        to: None,
+    };
+    let first = usage_snapshots(&world.services, &op(), &all, &PageRequest::first(2))
+        .await
+        .unwrap();
+    let orgs: Vec<_> = first.rows.iter().map(|r| (r.org.as_str(), r.day)).collect();
+    assert_eq!(
+        orgs,
+        [
+            ("acme", day(13)),
+            ("acme", day(14)),
+            ("beta", day(13)),
+            ("beta", day(14))
+        ]
+    );
+    assert_eq!(first.rows[0].physical_bytes, 35);
+    assert_eq!(first.rows[0].shard, shard("s0"));
+    let next = PageRequest::after(first.next.unwrap(), 2);
+    let second = usage_snapshots(&world.services, &op(), &all, &next)
+        .await
+        .unwrap();
+    assert_eq!(second.rows.len(), 2);
+    assert!(second.next.is_none());
+
+    world.s1.set_mode(ShardMode::Hang);
+    let partial = usage_snapshots(&world.services, &op(), &all, &PageRequest::first(10))
+        .await
+        .unwrap();
+    assert_eq!(partial.rows.len(), 4, "acme's and core's days");
+    assert_eq!(partial.shards_failed.len(), 1);
+    assert_eq!(partial.shards_failed[0].shard, shard("s1"));
+}
+
+#[tokio::test]
+async fn snapshots_of_one_organization_default_to_thirty_days_and_refuse_bad_ranges() {
+    let world = World::new();
+    world
+        .clock
+        .set(time::macros::datetime!(2026-12-15 09:00 UTC));
+    world.place(1, "acme", "s0", PlacementState::Active);
+    world.s0.put_snapshot(snapshot(1, "acme", 14, 70));
+    world.s0.put_snapshot(snapshot(1, "acme", 15, 75));
+    let one = SnapshotQuery {
+        org: Some(OrgId::new("acme")),
+        from: None,
+        to: None,
+    };
+    let page = usage_snapshots(&world.services, &op(), &one, &PageRequest::first(20))
+        .await
+        .unwrap();
+    assert_eq!(
+        page.rows.len(),
+        1,
+        "up to yesterday: today has no snapshot yet"
+    );
+    assert!(world.s1.calls() == 0, "only the tenant's shard is asked");
+
+    let unknown = SnapshotQuery {
+        org: Some(OrgId::new("nobody")),
+        ..one.clone()
+    };
+    let err = usage_snapshots(&world.services, &op(), &unknown, &PageRequest::first(20))
+        .await
+        .unwrap_err();
+    assert_eq!(err.code(), ErrorCode::NotFound);
+
+    for (from, to) in [
+        (day(14), day(13)),
+        (day(1) - time::Duration::days(400), day(1)),
+    ] {
+        let bad = SnapshotQuery {
+            org: None,
+            from: Some(from),
+            to: Some(to),
+        };
+        let err = usage_snapshots(&world.services, &op(), &bad, &PageRequest::first(20))
+            .await
+            .unwrap_err();
+        assert_eq!(err.code(), ErrorCode::InvalidRequest);
+    }
+    let today = day(15);
+    assert_eq!(
+        snapshot_range(&one, today).unwrap(),
+        (day(14) - time::Duration::days(29), day(14))
+    );
 }

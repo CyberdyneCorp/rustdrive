@@ -3,7 +3,7 @@
 //! gets 403 `insufficient_scope` first), and no answer names tenant A.
 
 use rustdrive_client::types::operator::{
-    OperatorMovesQuery, OperatorTenantsQuery, OperatorUsageQuery,
+    OperatorMovesQuery, OperatorSnapshotsQuery, OperatorTenantsQuery, OperatorUsageQuery,
 };
 use uuid::Uuid;
 
@@ -54,6 +54,15 @@ impl Attacker {
                 "getOperatorUsage",
                 "installation",
                 c.operator_usage(&OperatorUsageQuery::default()).await,
+            )),
+            operator(not_found(
+                "getOperatorUsageSnapshots",
+                "A's organization",
+                c.operator_usage_snapshots(&OperatorSnapshotsQuery {
+                    org: Some(a.tenant.to_string()),
+                    ..OperatorSnapshotsQuery::default()
+                })
+                .await,
             )),
             operator(not_found(
                 "getOperatorJobs",

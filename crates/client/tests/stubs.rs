@@ -681,7 +681,7 @@ async fn hook_calls(admin: &Client) -> Vec<(&'static str, Result<()>)> {
 /// 403; `tests/operator.rs` reads them as an operator.
 async fn operator_calls(admin: &Client) -> Vec<(&'static str, Result<()>)> {
     use rustdrive_client::types::operator::{
-        OperatorMovesQuery, OperatorTenantsQuery, OperatorUsageQuery,
+        OperatorMovesQuery, OperatorSnapshotsQuery, OperatorTenantsQuery, OperatorUsageQuery,
     };
     vec![
         (
@@ -718,6 +718,13 @@ async fn operator_calls(admin: &Client) -> Vec<(&'static str, Result<()>)> {
             "getOperatorUsage",
             admin
                 .operator_usage(&OperatorUsageQuery::default())
+                .await
+                .map(drop),
+        ),
+        (
+            "getOperatorUsageSnapshots",
+            admin
+                .operator_usage_snapshots(&OperatorSnapshotsQuery::default())
                 .await
                 .map(drop),
         ),

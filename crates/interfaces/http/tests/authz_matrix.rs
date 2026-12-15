@@ -1867,7 +1867,7 @@ fn grants(role: Role) -> rustdrive_application::ports::auth::Grants {
     }
 }
 
-fn operator_rows() -> [(&'static str, &'static str); 8] {
+fn operator_rows() -> [(&'static str, &'static str); 9] {
     [
         ("getOperatorOverview", "/v1/operator/overview"),
         ("listOperatorShards", "/v1/operator/shards"),
@@ -1879,6 +1879,7 @@ fn operator_rows() -> [(&'static str, &'static str); 8] {
             "/v1/operator/moves/00000000-0000-0000-0000-00000000beef",
         ),
         ("getOperatorUsage", "/v1/operator/usage"),
+        ("getOperatorUsageSnapshots", "/v1/operator/usage/snapshots"),
         ("getOperatorJobs", "/v1/operator/jobs"),
     ]
 }

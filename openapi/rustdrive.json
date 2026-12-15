@@ -6496,6 +6496,92 @@
         ]
       }
     },
+    "/v1/operator/usage/snapshots": {
+      "get": {
+        "tags": [
+          "operator"
+        ],
+        "summary": "Daily usage snapshots of one organization or of a page of tenants, with physical bytes.",
+        "operationId": "getOperatorUsageSnapshots",
+        "parameters": [
+          {
+            "name": "org",
+            "in": "query",
+            "description": "One organization; absent: every tenant, a page of tenants at a time.",
+            "required": false,
+            "schema": {
+              "type": "string"
+            }
+          },
+          {
+            "name": "from",
+            "in": "query",
+            "description": "First day, `YYYY-MM-DD`; default 30 days before `to`.",
+            "required": false,
+            "schema": {
+              "type": "string"
+            }
+          },
+          {
+            "name": "to",
+            "in": "query",
+            "description": "Last day, `YYYY-MM-DD`; default yesterday (UTC). At most 400 days after `from`.",
+            "required": false,
+            "schema": {
+              "type": "string"
+            }
+          },
+          {
+            "name": "pageSize",
+            "in": "query",
+            "description": "Tenants per page: 1–100, default 20. Each page holds every day of its tenants.",
+            "required": false,
+            "schema": {
+              "type": "integer",
+              "format": "int32",
+              "minimum": 0
+            }
+          },
+          {
+            "name": "pageToken",
+            "in": "query",
+            "required": false,
+            "schema": {
+              "type": "string"
+            }
+          }
+        ],
+        "responses": {
+          "200": {
+            "description": "The days of one page of tenants",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/OperatorUsageSnapshotPage"
+                }
+              }
+            }
+          },
+          "default": {
+            "description": "Error",
+            "content": {
+              "application/problem+json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Problem"
+                }
+              }
+            }
+          }
+        },
+        "security": [
+          {
+            "bearer": [
+              "rustdrive:admin"
+            ]
+          }
+        ]
+      }
+    },
     "/v1/r/{token}": {
       "get": {
         "tags": [
@@ -11284,8 +11370,51 @@
             "type": "integer",
             "format": "int64"
           },
+          "level": {
+            "type": [
+              "integer",
+              "null"
+            ],
+            "format": "int32",
+            "description": "`0`, a warning level or `100`.",
+            "minimum": 0
+          },
+          "limitBytes": {
+            "type": [
+              "integer",
+              "null"
+            ],
+            "format": "int64",
+            "description": "The effective limit again, under its quotas name.",
+            "minimum": 0
+          },
+          "logicalBytes": {
+            "type": [
+              "integer",
+              "null"
+            ],
+            "format": "int64",
+            "description": "Every stored version at its uploaded size, trash included (the tenant's figure);\n`bytes` is the physical, deduplicated one. `null` when the shard did not answer.",
+            "minimum": 0
+          },
           "orgId": {
             "type": "string"
+          },
+          "plan": {
+            "type": [
+              "string",
+              "null"
+            ]
+          },
+          "planStatus": {
+            "oneOf": [
+              {
+                "$ref": "#/components/schemas/PlanStatus"
+              },
+              {
+                "type": "null"
+              }
+            ]
           },
           "quotaBytes": {
             "type": [
@@ -11293,6 +11422,7 @@
               "null"
             ],
             "format": "int64",
+            "description": "The effective storage limit (operator override, else the plan's); `null`: unlimited.",
             "minimum": 0
           },
           "routingKeys": {
@@ -11361,6 +11491,33 @@
             "type": "string",
             "format": "date-time"
           },
+          "level": {
+            "type": [
+              "integer",
+              "null"
+            ],
+            "format": "int32",
+            "description": "`0`, a warning level or `100`.",
+            "minimum": 0
+          },
+          "limitBytes": {
+            "type": [
+              "integer",
+              "null"
+            ],
+            "format": "int64",
+            "description": "The effective limit again, under its quotas name.",
+            "minimum": 0
+          },
+          "logicalBytes": {
+            "type": [
+              "integer",
+              "null"
+            ],
+            "format": "int64",
+            "description": "Every stored version at its uploaded size, trash included (the tenant's figure);\n`bytes` is the physical, deduplicated one. `null` when the shard did not answer.",
+            "minimum": 0
+          },
           "moves": {
             "type": "array",
             "items": {
@@ -11371,12 +11528,29 @@
           "orgId": {
             "type": "string"
           },
+          "plan": {
+            "type": [
+              "string",
+              "null"
+            ]
+          },
+          "planStatus": {
+            "oneOf": [
+              {
+                "$ref": "#/components/schemas/PlanStatus"
+              },
+              {
+                "type": "null"
+              }
+            ]
+          },
           "quotaBytes": {
             "type": [
               "integer",
               "null"
             ],
             "format": "int64",
+            "description": "The effective storage limit (operator override, else the plan's); `null`: unlimited.",
             "minimum": 0
           },
           "shard": {
@@ -11464,6 +11638,119 @@
             "type": "array",
             "items": {
               "$ref": "#/components/schemas/TopTenant"
+            }
+          }
+        }
+      },
+      "OperatorUsageSnapshot": {
+        "type": "object",
+        "description": "One tenant's figures of one UTC day, with the physical bytes (quotas Q17).",
+        "required": [
+          "orgId",
+          "tenantId",
+          "shard",
+          "day",
+          "usedBytes",
+          "peakBytes",
+          "pendingBytes",
+          "physicalBytes",
+          "versions",
+          "takenAt"
+        ],
+        "properties": {
+          "day": {
+            "type": "string",
+            "description": "`YYYY-MM-DD`.",
+            "example": "2026-12-14"
+          },
+          "limitBytes": {
+            "type": [
+              "integer",
+              "null"
+            ],
+            "format": "int64",
+            "minimum": 0
+          },
+          "orgId": {
+            "type": "string"
+          },
+          "peakBytes": {
+            "type": "integer",
+            "format": "int64",
+            "description": "The day's highest logical bytes.",
+            "minimum": 0
+          },
+          "pendingBytes": {
+            "type": "integer",
+            "format": "int64",
+            "minimum": 0
+          },
+          "physicalBytes": {
+            "type": "integer",
+            "format": "int64",
+            "description": "Live blobs' bytes after deduplication: the operator's cost.",
+            "minimum": 0
+          },
+          "plan": {
+            "type": [
+              "string",
+              "null"
+            ]
+          },
+          "shard": {
+            "type": "string",
+            "description": "The shard that answered."
+          },
+          "takenAt": {
+            "type": "string",
+            "format": "date-time"
+          },
+          "tenantId": {
+            "type": "string",
+            "format": "uuid"
+          },
+          "usedBytes": {
+            "type": "integer",
+            "format": "int64",
+            "description": "Logical bytes at the end of the day.",
+            "minimum": 0
+          },
+          "versions": {
+            "type": "integer",
+            "format": "int64",
+            "minimum": 0
+          }
+        }
+      },
+      "OperatorUsageSnapshotPage": {
+        "type": "object",
+        "description": "`GET /v1/operator/usage/snapshots`: the days of one page of tenants, by organization then\nday.",
+        "required": [
+          "generatedAt",
+          "snapshots",
+          "shardsFailed"
+        ],
+        "properties": {
+          "generatedAt": {
+            "type": "string",
+            "format": "date-time"
+          },
+          "nextPageToken": {
+            "type": [
+              "string",
+              "null"
+            ]
+          },
+          "shardsFailed": {
+            "type": "array",
+            "items": {
+              "$ref": "#/components/schemas/ShardFailed"
+            }
+          },
+          "snapshots": {
+            "type": "array",
+            "items": {
+              "$ref": "#/components/schemas/OperatorUsageSnapshot"
             }
           }
         }
@@ -12796,8 +13083,44 @@
             "format": "int64",
             "minimum": 0
           },
+          "level": {
+            "type": "integer",
+            "format": "int32",
+            "minimum": 0
+          },
+          "limitBytes": {
+            "type": [
+              "integer",
+              "null"
+            ],
+            "format": "int64",
+            "description": "The effective limit again, under its quotas name.",
+            "minimum": 0
+          },
+          "logicalBytes": {
+            "type": "integer",
+            "format": "int64",
+            "description": "Every stored version at its uploaded size; `bytes` is the physical figure.",
+            "minimum": 0
+          },
           "orgId": {
             "type": "string"
+          },
+          "plan": {
+            "type": [
+              "string",
+              "null"
+            ]
+          },
+          "planStatus": {
+            "oneOf": [
+              {
+                "$ref": "#/components/schemas/PlanStatus"
+              },
+              {
+                "type": "null"
+              }
+            ]
           },
           "quotaBytes": {
             "type": [
@@ -12805,6 +13128,7 @@
               "null"
             ],
             "format": "int64",
+            "description": "The effective storage limit; `null`: unlimited.",
             "minimum": 0
           },
           "shard": {

@@ -26,13 +26,16 @@ use rustdrive_application::ports::auth::{Grants, Identity};
 use rustdrive_application::ports::tenant_moves::{MoveId, TenantMove};
 use rustdrive_application::ports::{Clock, RateKey, RateLimiter};
 use rustdrive_application::tenancy::TenantRouter;
-use rustdrive_application::tenancy::reports::AuditState;
+use rustdrive_application::tenancy::reports::{
+    AuditState, QuotaFigures, TenantUsage, UsageSnapshotRow,
+};
 use rustdrive_domain::shard::{
     MoveMode, MoveStep, Placement, PlacementEpoch, PlacementState, RouteKey, RoutingKeyKind, Shard,
     ShardId, VerifyMode,
 };
 use rustdrive_domain::{
-    EventKind, InstallPermission, OrgId, Permission, Rate, Role, Scope, SubjectId, TenantId,
+    EventKind, InstallPermission, Level, OrgId, Permission, PlanName, PlanStatus, Rate, Role,
+    Scope, SubjectId, TenantId,
 };
 use rustdrive_http::{ApiState, AppState, PageTokens, router, router_with_operator};
 use serde_json::Value;
@@ -214,12 +217,13 @@ async fn get(app: axum::Router, path: &str, token: &str) -> Answer {
     call(app, Method::GET, path, Some(token)).await
 }
 
-const ENDPOINTS: [&str; 6] = [
+const ENDPOINTS: [&str; 7] = [
     "/v1/operator/overview",
     "/v1/operator/shards",
     "/v1/operator/tenants",
     "/v1/operator/moves",
     "/v1/operator/usage",
+    "/v1/operator/usage/snapshots",
     "/v1/operator/jobs",
 ];
 
@@ -264,6 +268,26 @@ async fn unknown_ids_are_404_and_bad_parameters_400() {
         ("/v1/operator/moves?state=some", StatusCode::BAD_REQUEST),
         ("/v1/operator/usage?top=0", StatusCode::BAD_REQUEST),
         ("/v1/operator/usage?top=101", StatusCode::BAD_REQUEST),
+        (
+            "/v1/operator/usage/snapshots?org=nobody",
+            StatusCode::NOT_FOUND,
+        ),
+        (
+            "/v1/operator/usage/snapshots?from=14-12-2026",
+            StatusCode::BAD_REQUEST,
+        ),
+        (
+            "/v1/operator/usage/snapshots?from=2026-12-14&to=2026-12-01",
+            StatusCode::BAD_REQUEST,
+        ),
+        (
+            "/v1/operator/usage/snapshots?from=2025-01-01&to=2026-12-01",
+            StatusCode::BAD_REQUEST,
+        ),
+        (
+            "/v1/operator/usage/snapshots?pageSize=101",
+            StatusCode::BAD_REQUEST,
+        ),
         (
             "/v1/operator/tenants?pageToken=forged",
             StatusCode::BAD_REQUEST,
@@ -620,4 +644,112 @@ async fn no_operator_body_carries_seeded_tenant_content() {
         let wire = answer.body.to_string();
         assert!(!wire.contains(MARKER), "{path}: {wire}");
     }
+}
+
+// Quotas and usage metering (task 4.9).
+
+fn snapshot(n: u128, day: u8) -> UsageSnapshotRow {
+    UsageSnapshotRow {
+        tenant: TenantId::from_uuid(Uuid::from_u128(n)),
+        org: OrgId::new(format!("org{n:04}")),
+        day: time::Date::from_calendar_date(2026, time::Month::December, day).unwrap(),
+        logical_bytes: 400,
+        peak_bytes: 450,
+        reserved_bytes: 10,
+        physical_bytes: 250,
+        versions: 7,
+        plan: Some(PlanName::parse("pro").unwrap()),
+        limit_bytes: Some(1000),
+        taken_at: OffsetDateTime::UNIX_EPOCH,
+    }
+}
+
+#[tokio::test]
+async fn tenants_show_logical_and_physical_bytes_plan_and_level() {
+    let w = Fixture::new();
+    w.place(1);
+    w.s0.put_usage(TenantUsage {
+        tenant: TenantId::from_uuid(Uuid::from_u128(1)),
+        org: OrgId::new("org0001"),
+        residency: rustdrive_domain::shard::Residency::Active,
+        blobs: 2,
+        bytes: 250,
+        quota_bytes: Some(1000),
+        quota: QuotaFigures {
+            logical_bytes: 400,
+            plan: Some(PlanName::parse("pro").unwrap()),
+            plan_status: Some(PlanStatus::Entitled),
+            level: Level::from_percent(80),
+        },
+    });
+    let detail = get(w.app(), "/v1/operator/tenants/org0001", OPERATOR).await;
+    assert_eq!(detail.status, StatusCode::OK, "{}", detail.body);
+    let b = &detail.body;
+    assert_eq!(
+        (b["bytes"].as_u64(), b["logicalBytes"].as_u64()),
+        (Some(250), Some(400))
+    );
+    assert_eq!(
+        (b["quotaBytes"].as_u64(), b["limitBytes"].as_u64()),
+        (Some(1000), Some(1000))
+    );
+    assert_eq!(
+        (b["plan"].as_str(), b["planStatus"].as_str()),
+        (Some("pro"), Some("entitled"))
+    );
+    assert_eq!(b["level"], 80);
+    let page = get(w.app(), "/v1/operator/tenants", OPERATOR).await;
+    assert_eq!(page.body["tenants"][0]["logicalBytes"], 400);
+    let usage = get(w.app(), "/v1/operator/usage", OPERATOR).await;
+    assert_eq!(usage.body["top"][0]["logicalBytes"], 400);
+    assert_eq!(usage.body["top"][0]["planStatus"], "entitled");
+}
+
+#[tokio::test]
+async fn snapshots_carry_physical_bytes_and_page_by_tenant() {
+    let w = Fixture::new();
+    for n in 1..=3 {
+        w.place(n);
+        w.s0.put_snapshot(snapshot(n, 13));
+        w.s0.put_snapshot(snapshot(n, 14));
+    }
+    let path = "/v1/operator/usage/snapshots?from=2026-12-13&to=2026-12-14&pageSize=2";
+    let app = w.app();
+    let first = get(app.clone(), path, OPERATOR).await;
+    assert_eq!(first.status, StatusCode::OK, "{}", first.body);
+    let rows = first.body["snapshots"].as_array().unwrap();
+    assert_eq!(rows.len(), 4, "two tenants, two days each");
+    assert_eq!(rows[0]["orgId"], "org0001");
+    assert_eq!(rows[0]["day"], "2026-12-13");
+    assert_eq!(rows[0]["physicalBytes"], 250);
+    assert_eq!(rows[0]["usedBytes"], 400);
+    assert_eq!(rows[0]["shard"], "s0");
+    let token = first.body["nextPageToken"].as_str().unwrap();
+    let next = get(app, &format!("{path}&pageToken={token}"), OPERATOR).await;
+    assert_eq!(next.status, StatusCode::OK, "{}", next.body);
+    assert_eq!(next.body["snapshots"].as_array().unwrap().len(), 2);
+    assert!(next.body.get("nextPageToken").is_none());
+
+    let one = "/v1/operator/usage/snapshots?org=org0002&from=2026-12-14&to=2026-12-14";
+    let only = get(w.app(), one, OPERATOR).await;
+    assert_eq!(only.body["snapshots"].as_array().unwrap().len(), 1);
+    assert_eq!(only.body["snapshots"][0]["orgId"], "org0002");
+}
+
+#[tokio::test]
+async fn snapshots_name_a_shard_that_fails_and_refuse_a_tenant_admin() {
+    let w = Fixture::new();
+    w.place(1);
+    w.s0.put_snapshot(snapshot(1, 14));
+    w.s0.set_mode(rustdrive_application::fakes::ShardMode::Fail);
+    let path = "/v1/operator/usage/snapshots?from=2026-12-14&to=2026-12-14";
+    let partial = get(w.app(), path, OPERATOR).await;
+    assert_eq!(partial.status, StatusCode::OK, "{}", partial.body);
+    assert_eq!(partial.body["snapshots"].as_array().unwrap().len(), 0);
+    assert_eq!(partial.body["shardsFailed"][0]["shard"], "s0");
+
+    let denied = get(w.app(), path, ACME_ADMIN).await;
+    assert_eq!(denied.status, StatusCode::FORBIDDEN);
+    assert_eq!(denied.body["code"], "forbidden");
+    assert!(denied.body.get("snapshots").is_none());
 }

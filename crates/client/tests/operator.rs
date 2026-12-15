@@ -17,7 +17,7 @@ use rustdrive_application::ports::Clock;
 use rustdrive_application::tenancy::TenantRouter;
 use rustdrive_client::types::ErrorCode;
 use rustdrive_client::types::operator::{
-    OperatorMovesQuery, OperatorTenantsQuery, OperatorUsageQuery,
+    OperatorMovesQuery, OperatorSnapshotsQuery, OperatorTenantsQuery, OperatorUsageQuery,
 };
 use rustdrive_client::{Client, Error};
 use rustdrive_domain::shard::{Placement, PlacementEpoch, PlacementState, Shard, ShardId};
@@ -108,6 +108,15 @@ async fn every_operator_answer_parses() {
         .await
         .unwrap();
     assert_eq!(usage.shards_failed.len(), 0);
+    let snapshots = c
+        .operator_usage_snapshots(&OperatorSnapshotsQuery {
+            org: Some("org1".into()),
+            ..OperatorSnapshotsQuery::default()
+        })
+        .await
+        .unwrap();
+    assert_eq!(snapshots.snapshots.len(), 0);
+    assert!(snapshots.next_page_token.is_none());
     assert_eq!(c.operator_jobs().await.unwrap().rows.len(), 0);
     let missing = c.operator_move(Uuid::from_u128(9)).await.unwrap_err();
     assert!(matches!(missing, Error::Api(e) if e.problem.code == ErrorCode::NotFound));

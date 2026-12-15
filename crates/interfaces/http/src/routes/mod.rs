@@ -101,6 +101,7 @@ pub(crate) fn operator() -> Api {
         .routes(routes!(operator::list_moves))
         .routes(routes!(operator::get_move))
         .routes(routes!(operator::get_usage))
+        .routes(routes!(operator::get_usage_snapshots))
         .routes(routes!(operator::get_jobs))
 }
 

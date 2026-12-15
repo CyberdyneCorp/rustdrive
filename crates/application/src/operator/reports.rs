@@ -85,6 +85,7 @@ fn largest(report: &PartialReport<TenantUsage>, n: usize) -> Vec<TopTenant> {
                 bytes: u.bytes,
                 blobs: u.blobs,
                 quota_bytes: u.quota_bytes,
+                quota: u.quota.clone(),
             })
         })
         .collect();

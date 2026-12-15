@@ -8,6 +8,7 @@ use std::sync::{Mutex, MutexGuard, PoisonError};
 use async_trait::async_trait;
 use rustdrive_domain::shard::{MoveStep, Placement, PlacementState, RouteKey, ShardId};
 use rustdrive_domain::{OrgId, TenantId};
+use time::Date;
 
 use crate::error::AppError;
 use crate::ports::operator_catalog::{
@@ -16,7 +17,7 @@ use crate::ports::operator_catalog::{
 use crate::ports::page::{Page, PageCursor, PageRequest};
 use crate::ports::shard_reports::ShardReports;
 use crate::ports::tenant_moves::{MoveId, TenantMove};
-use crate::tenancy::reports::{AuditState, JobBacklog, TenantUsage};
+use crate::tenancy::reports::{AuditState, JobBacklog, TenantUsage, UsageSnapshotRow};
 
 fn lock<T>(m: &Mutex<T>) -> MutexGuard<'_, T> {
     m.lock().unwrap_or_else(PoisonError::into_inner)
@@ -231,6 +232,7 @@ pub enum ShardMode {
 #[derive(Debug, Default)]
 struct Rows {
     usage: Vec<TenantUsage>,
+    snapshots: Vec<UsageSnapshotRow>,
     jobs: Vec<JobBacklog>,
     audit: Vec<AuditState>,
     mode: ShardMode,
@@ -246,6 +248,10 @@ pub struct FakeShardReports {
 impl FakeShardReports {
     pub fn put_usage(&self, row: TenantUsage) {
         lock(&self.rows).usage.push(row);
+    }
+
+    pub fn put_snapshot(&self, row: UsageSnapshotRow) {
+        lock(&self.rows).snapshots.push(row);
     }
 
     pub fn put_jobs(&self, row: JobBacklog) {
@@ -316,5 +322,24 @@ impl ShardReports for FakeShardReports {
                 .collect()
         })
         .await
+    }
+
+    async fn usage_snapshots_of(
+        &self,
+        tenants: &[TenantId],
+        from: Date,
+        to: Date,
+    ) -> Result<Vec<UsageSnapshotRow>, AppError> {
+        let mut rows = self
+            .answer(|r| {
+                r.snapshots
+                    .iter()
+                    .filter(|s| tenants.contains(&s.tenant) && (from..=to).contains(&s.day))
+                    .cloned()
+                    .collect()
+            })
+            .await?;
+        rows.sort_by(|a, b| (&a.org, a.day).cmp(&(&b.org, b.day)));
+        Ok(rows)
     }
 }
