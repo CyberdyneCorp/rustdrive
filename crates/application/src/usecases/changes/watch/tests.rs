@@ -491,3 +491,26 @@ async fn shutdown_drops_changes_read_but_not_yet_sent() {
     setup.hub.shutdown();
     assert!(stream.next().await.is_none(), "no change after shutdown");
 }
+
+#[tokio::test]
+async fn quota_admins_watch_quota_events_and_members_do_not() {
+    let s = setup();
+    s.world.personal_drive("root").await;
+    s.world.personal_drive("bob").await;
+    let services = Arc::new(s.world.services.clone());
+    let mut admin = s
+        .hub
+        .open(services, s.world.admin_ctx("root"), WatchRequest::default())
+        .await
+        .unwrap();
+    let mut member = s.watch("bob", None).await;
+    let exceeded = NewEvent::new(s.world.tenant(), EventKind::QuotaExceeded, None)
+        .field("scope", "tenant")
+        .field("level", 100)
+        .field("previousLevel", 95)
+        .field("usedBytes", 100)
+        .field("limitBytes", 100);
+    let seq = s.commit(exceeded).await;
+    assert_eq!(next_change(&mut admin).await, seq);
+    quiet(&mut member).await;
+}

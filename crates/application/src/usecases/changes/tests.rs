@@ -595,3 +595,71 @@ mod shared_access {
         assert_eq!(page(&world, "bob", EventSeq(0), 100).await.events, []);
     }
 }
+
+/// A quota level event of the tenant (`subject: None`) or of one user's cap.
+fn quota_event(world: &FakeWorld, kind: EventKind, subject: Option<&str>) -> NewEvent {
+    let event = NewEvent::new(world.tenant(), kind, None)
+        .field("level", 95)
+        .field("previousLevel", 80)
+        .field("usedBytes", 96)
+        .field("limitBytes", 100);
+    match subject {
+        Some(s) => event.field("scope", "user").field("subject", s),
+        None => event.field("scope", "tenant"),
+    }
+}
+
+async fn list_as(world: &FakeWorld, ctx: &RequestContext, drive: Option<DriveId>) -> ChangePage {
+    let cmd = ListChanges {
+        after: EventSeq(0),
+        drive,
+        limit: DEFAULT_PAGE_SIZE,
+        kinds: None,
+    };
+    list_changes(&world.services, ctx, &cmd).await.unwrap()
+}
+
+fn kinds(page: &ChangePage) -> Vec<(EventKind, Option<String>)> {
+    page.events
+        .iter()
+        .map(|e| {
+            let subject = e.payload.get("subject").and_then(|s| s.as_str());
+            (e.kind, subject.map(str::to_owned))
+        })
+        .collect()
+}
+
+#[tokio::test]
+async fn quota_events_reach_quota_admins_and_the_user_they_name() {
+    let world = FakeWorld::new();
+    let (drive, _) = world.personal_drive("root").await;
+    world.personal_drive("bob").await;
+    world.personal_drive("carol").await;
+    let tenant_warning = quota_event(&world, EventKind::QuotaWarning, None);
+    append(&world, tenant_warning).await;
+    let bobs = quota_event(&world, EventKind::QuotaExceeded, Some("bob"));
+    append(&world, bobs).await;
+
+    let admin = world.admin_ctx("root");
+    assert_eq!(
+        kinds(&list_as(&world, &admin, None).await),
+        [
+            (EventKind::QuotaWarning, None),
+            (EventKind::QuotaExceeded, Some("bob".to_owned()))
+        ]
+    );
+    let bob = list_as(&world, &world.ctx("bob"), None).await;
+    assert_eq!(
+        kinds(&bob),
+        [(EventKind::QuotaExceeded, Some("bob".to_owned()))]
+    );
+    let carol = list_as(&world, &world.ctx("carol"), None).await;
+    assert_eq!(kinds(&carol), []);
+    assert!(
+        carol.next.seq >= bob.next.seq,
+        "the position still advances"
+    );
+    // Narrowed to a drive, no quota event: they belong to none.
+    let narrowed = list_as(&world, &admin, Some(drive.id)).await;
+    assert_eq!(kinds(&narrowed), []);
+}

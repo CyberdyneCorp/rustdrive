@@ -154,14 +154,22 @@ impl EventReader for PgTx {
             .as_ref()
             .map(|ds| ds.iter().map(DriveId::as_uuid).collect());
         let caller = query.visible_to.as_ref().map(SubjectId::as_str);
+        // Quota events belong to no drive: they pass the drive filter only through `quota`.
+        let quota_kinds = match query.quota {
+            Some(_) => kinds_with(FeedVisibility::Quota),
+            None => Vec::new(),
+        };
+        let quota_admin = query.quota.is_some_and(|q| q.admin);
         let rows = sqlx::query_as!(
             EventRow,
             r#"SELECT seq, at, tenant_id, drive_id, node_id, actor_id, kind, payload, audited
                FROM events
                WHERE tenant_id = $1 AND seq > $2 AND seq <= $3
-                 AND ($4::uuid[] IS NULL OR drive_id = ANY($4))
-                 AND ($5::text IS NULL OR kind = ANY($6)
-                      OR (kind = ANY($7) AND actor_id = $5))
+                 AND ((($4::uuid[] IS NULL OR drive_id = ANY($4))
+                       AND ($5::text IS NULL OR kind = ANY($6)
+                            OR (kind = ANY($7) AND actor_id = $5)))
+                      OR (drive_id IS NULL AND kind = ANY($9)
+                          AND ($10 OR payload->>'subject' = $5)))
                ORDER BY seq
                LIMIT $8"#,
             query.tenant.as_uuid(),
@@ -172,6 +180,8 @@ impl EventReader for PgTx {
             &kinds_with(FeedVisibility::Readers),
             &kinds_with(FeedVisibility::Actor),
             i64::from(query.limit),
+            &quota_kinds,
+            quota_admin,
         )
         .fetch_all(self.conn())
         .await

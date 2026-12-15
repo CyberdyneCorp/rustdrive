@@ -180,6 +180,7 @@ impl ReplayJob {
             up_to: EventSeq(p.up_to),
             drives: (!webhook.filter.drives.is_empty()).then(|| webhook.filter.drives.clone()),
             visible_to: None,
+            quota: None,
             limit: BATCH,
         };
         let events = tx.event_reader().read(&query).await?;

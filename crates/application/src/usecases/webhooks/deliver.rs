@@ -9,7 +9,8 @@
 //!    and the tenant's egress allowlist. A disabled subscription or a purged event abandons the
 //!    delivery.
 //! 2. **Attempt**: the owner's roles from the `RoleDirectory`; an owner without
-//!    `drive.webhooks.manage` or who cannot read the event now (as the change feed decides) is
+//!    `drive.webhooks.manage` or who cannot read the event now (as the change feed decides: a
+//!    quota event needs `drive.admin.quotas` or to be the user it names) is
 //!    `skipped_unauthorized` and nothing is sent. Otherwise the secret is opened (its own
 //!    read-only transaction, so no row stays locked across a KMS call) and one signed POST goes
 //!    through the `EgressClient`. An unreachable directory or graph fails the job, so the job
@@ -39,8 +40,8 @@ use async_trait::async_trait;
 use rustdrive_domain::webhook::failure_window_elapsed;
 use rustdrive_domain::{
     AttemptStatus, DeliveryId, DeliveryState, DisabledReason, EgressAllowlist, Event, EventKind,
-    EventSeq, JobId, NewEvent, Permission, Scope, SubjectId, TenantId, Timestamp, Webhook,
-    WebhookAttempt, WebhookDelivery, WebhookId, WebhookStatus, retry_delay,
+    EventSeq, FeedVisibility, JobId, NewEvent, Permission, Scope, SubjectId, TenantId, Timestamp,
+    Webhook, WebhookAttempt, WebhookDelivery, WebhookId, WebhookStatus, retry_delay,
 };
 use serde_json::json;
 use uuid::Uuid;
@@ -53,7 +54,7 @@ use crate::error::AppError;
 use crate::jobs::{Backoff, JobError, JobHandler};
 use crate::metrics;
 use crate::ports::egress_client::{EgressError, EgressMethod, EgressRequest, EgressResponse};
-use crate::ports::event_reader::EventQuery;
+use crate::ports::event_reader::{EventQuery, quota_subject};
 use crate::ports::job_queue::{Job, NewJob};
 use crate::ports::{AuthzPort, Clock, EgressClient, IdGen, RoleDirectory};
 use crate::uow::{Tx, UnitOfWork};
@@ -367,7 +368,9 @@ impl DeliverJob {
         opened
     }
 
-    /// Whether the owner still holds `drive.webhooks.manage` and can read the event now.
+    /// Whether the owner still holds `drive.webhooks.manage` and can read the event now: a
+    /// quota event when they hold `drive.admin.quotas` or are the user it names (quotas Q14),
+    /// any other when they can read its node.
     async fn owner_may_receive(&self, ready: &Ready) -> Result<bool, AppError> {
         let grant = self
             .ports
@@ -376,6 +379,10 @@ impl DeliverJob {
             .await?;
         if !grant.permissions.contains(&Permission::ManageWebhooks) {
             return Ok(false);
+        }
+        if ready.event.kind.feed_visibility() == FeedVisibility::Quota {
+            let named = quota_subject(&ready.event) == Some(ready.owner.as_str());
+            return Ok(named || grant.permissions.contains(&Permission::AdminQuotas));
         }
         let ctx = RequestContext {
             install_permissions: std::collections::BTreeSet::new(),
@@ -467,6 +474,7 @@ async fn read_event(
         up_to: seq,
         drives: None,
         visible_to: None,
+        quota: None,
         limit: 1,
     };
     Ok(tx.event_reader().read(&query).await?.into_iter().next())
