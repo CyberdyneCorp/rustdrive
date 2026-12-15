@@ -351,6 +351,98 @@ export interface paths {
         patch?: never;
         trace?: never;
     };
+    "/v1/admin/usage": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        /** The usage view with the plan's state, the override and the last reconcile. */
+        get: operations["getAdminUsage"];
+        put?: never;
+        post?: never;
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
+    "/v1/admin/usage/refresh-plan": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        get?: never;
+        put?: never;
+        /**
+         * Sync the organization's plan from its entitlements now. Asynchronous; repeated requests
+         *     within a minute are accepted and change nothing.
+         */
+        post: operations["refreshPlan"];
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
+    "/v1/admin/usage/snapshots": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        /** The organization's daily usage snapshots, oldest first. */
+        get: operations["listUsageSnapshots"];
+        put?: never;
+        post?: never;
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
+    "/v1/admin/usage/users": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        /** The organization's users with their usage and caps, one page at a time. */
+        get: operations["listUserUsage"];
+        put?: never;
+        post?: never;
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
+    "/v1/admin/usage/users/{subject}/cap": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        get?: never;
+        /**
+         * Set a user's storage cap. It applies in addition to the organization's limit and may be
+         *     below the user's current usage; their further writes are then refused.
+         */
+        put: operations["putUserCap"];
+        post?: never;
+        /** Remove a user's storage cap. */
+        delete: operations["deleteUserCap"];
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
     "/v1/changes": {
         parameters: {
             query?: never;
@@ -1343,6 +1435,23 @@ export interface paths {
         patch?: never;
         trace?: never;
     };
+    "/v1/operator/usage/snapshots": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        /** Daily usage snapshots of one organization or of a page of tenants, with physical bytes. */
+        get: operations["getOperatorUsageSnapshots"];
+        put?: never;
+        post?: never;
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
     "/v1/r/{token}": {
         parameters: {
             query?: never;
@@ -1534,6 +1643,23 @@ export interface paths {
         patch: operations["appendChunk"];
         trace?: never;
     };
+    "/v1/usage": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        /** The organization's storage figures and the caller's own. */
+        get: operations["getUsage"];
+        put?: never;
+        post?: never;
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
     "/v1/webhooks": {
         parameters: {
             query?: never;
@@ -1647,6 +1773,37 @@ export interface components {
         AccessKeyList: {
             keys: components["schemas"]["AccessKey"][];
             nextPageToken?: string | null;
+        };
+        /** @description `GET /v1/admin/usage`: [`Usage`] with the plan's state. */
+        AdminUsage: {
+            caller: components["schemas"]["CallerUsage"];
+            enforced: boolean;
+            /**
+             * Format: date-time
+             * @description When the entitlement (or the operator-recorded plan) expires; `null`: never, or none.
+             */
+            entitlementExpiresAt?: string | null;
+            /**
+             * Format: int64
+             * @description The operator's override, which replaces the plan's limit while set.
+             */
+            overrideBytes?: number | null;
+            overrideReason?: string | null;
+            planStatus: components["schemas"]["PlanStatus"];
+            /**
+             * Format: date-time
+             * @description When the counters were last recomputed from the stored versions; `null`: never, and
+             *     until then nothing is refused.
+             */
+            reconciledAt?: string | null;
+            /** @description Why the last plan sync failed, when it did. */
+            syncError?: string | null;
+            /**
+             * Format: date-time
+             * @description The last successful plan sync; `null`: never.
+             */
+            syncedAt?: string | null;
+            tenant: components["schemas"]["TenantUsage"];
         };
         /**
          * @description Where an annotation or comment points. Requests send it as JSON and the server validates
@@ -1875,6 +2032,20 @@ export interface components {
         BucketAliasList: {
             aliases: components["schemas"]["BucketAlias"][];
             nextPageToken?: string | null;
+        };
+        /** @description The caller's own figures. */
+        CallerUsage: {
+            /**
+             * Format: int64
+             * @description `null`: no cap.
+             */
+            capBytes?: number | null;
+            /** Format: int32 */
+            level: number;
+            /** Format: int64 */
+            pendingBytes: number;
+            /** Format: int64 */
+            usedBytes: number;
         };
         /** @description One state change. Carries IDs and changed fields, never file content. */
         Change: {
@@ -2830,8 +3001,29 @@ export interface components {
             bytes?: number | null;
             /** Format: int64 */
             epoch: number;
+            /**
+             * Format: int32
+             * @description `0`, a warning level or `100`.
+             */
+            level?: number | null;
+            /**
+             * Format: int64
+             * @description The effective limit again, under its quotas name.
+             */
+            limitBytes?: number | null;
+            /**
+             * Format: int64
+             * @description Every stored version at its uploaded size, trash included (the tenant's figure);
+             *     `bytes` is the physical, deduplicated one. `null` when the shard did not answer.
+             */
+            logicalBytes?: number | null;
             orgId: string;
-            /** Format: int64 */
+            plan?: string | null;
+            planStatus?: components["schemas"]["PlanStatus"] | null;
+            /**
+             * Format: int64
+             * @description The effective storage limit (operator override, else the plan's); `null`: unlimited.
+             */
             quotaBytes?: number | null;
             routingKeys: components["schemas"]["RoutingKeyCounts"];
             shard: string;
@@ -2851,10 +3043,31 @@ export interface components {
             epoch: number;
             /** Format: date-time */
             generatedAt: string;
+            /**
+             * Format: int32
+             * @description `0`, a warning level or `100`.
+             */
+            level?: number | null;
+            /**
+             * Format: int64
+             * @description The effective limit again, under its quotas name.
+             */
+            limitBytes?: number | null;
+            /**
+             * Format: int64
+             * @description Every stored version at its uploaded size, trash included (the tenant's figure);
+             *     `bytes` is the physical, deduplicated one. `null` when the shard did not answer.
+             */
+            logicalBytes?: number | null;
             /** @description Newest first, at most 20. */
             moves: components["schemas"]["OperatorMove"][];
             orgId: string;
-            /** Format: int64 */
+            plan?: string | null;
+            planStatus?: components["schemas"]["PlanStatus"] | null;
+            /**
+             * Format: int64
+             * @description The effective storage limit (operator override, else the plan's); `null`: unlimited.
+             */
             quotaBytes?: number | null;
             shard: string;
             shardsFailed: components["schemas"]["ShardFailed"][];
@@ -2879,6 +3092,54 @@ export interface components {
             shards: components["schemas"]["ShardUsage"][];
             shardsFailed: components["schemas"]["ShardFailed"][];
             top: components["schemas"]["TopTenant"][];
+        };
+        /** @description One tenant's figures of one UTC day, with the physical bytes (quotas Q17). */
+        OperatorUsageSnapshot: {
+            /**
+             * @description `YYYY-MM-DD`.
+             * @example 2026-12-14
+             */
+            day: string;
+            /** Format: int64 */
+            limitBytes?: number | null;
+            orgId: string;
+            /**
+             * Format: int64
+             * @description The day's highest logical bytes.
+             */
+            peakBytes: number;
+            /** Format: int64 */
+            pendingBytes: number;
+            /**
+             * Format: int64
+             * @description Live blobs' bytes after deduplication: the operator's cost.
+             */
+            physicalBytes: number;
+            plan?: string | null;
+            /** @description The shard that answered. */
+            shard: string;
+            /** Format: date-time */
+            takenAt: string;
+            /** Format: uuid */
+            tenantId: string;
+            /**
+             * Format: int64
+             * @description Logical bytes at the end of the day.
+             */
+            usedBytes: number;
+            /** Format: int64 */
+            versions: number;
+        };
+        /**
+         * @description `GET /v1/operator/usage/snapshots`: the days of one page of tenants, by organization then
+         *     day.
+         */
+        OperatorUsageSnapshotPage: {
+            /** Format: date-time */
+            generatedAt: string;
+            nextPageToken?: string | null;
+            shardsFailed: components["schemas"]["ShardFailed"][];
+            snapshots: components["schemas"]["OperatorUsageSnapshot"][];
         };
         /** @enum {string} */
         OrderBy: "name" | "modifiedTime" | "size" | "createdTime";
@@ -2911,6 +3172,11 @@ export interface components {
          * @enum {string}
          */
         PinState: "pinning" | "pinned" | "failed" | "unpinning" | "unpinned";
+        /**
+         * @description How the organization's plan was resolved.
+         * @enum {string}
+         */
+        PlanStatus: "entitled" | "operator" | "fallback" | "unknown_plan" | "unauthorized";
         /** @description `application/problem+json` body. */
         Problem: {
             /** @description `insufficient_credits`: the tenant's balance, in winston. */
@@ -2920,6 +3186,11 @@ export interface components {
             detail?: string | null;
             /** @description The request ID, for support. */
             instance?: string | null;
+            /**
+             * Format: int64
+             * @description `quota_exceeded`: that scope's limit, in bytes.
+             */
+            limitBytes?: number | null;
             /** @description `invalid_component`: how the component differs from the supported world. */
             mismatch?: string | null;
             /**
@@ -2931,11 +3202,22 @@ export interface components {
             reason?: string | null;
             /** @description `insufficient_credits`: the estimate, in winston. */
             required?: string | null;
+            /**
+             * Format: int64
+             * @description `quota_exceeded`: the bytes the write needed.
+             */
+            requiredBytes?: number | null;
+            scope?: components["schemas"]["QuotaScope"] | null;
             /** Format: int32 */
             status: number;
             title: string;
             /** @description URI naming the problem type (`about:blank` or a documented Rustdrive URI). */
             type: string;
+            /**
+             * Format: int64
+             * @description `quota_exceeded`: the scope's stored plus reserved bytes.
+             */
+            usedBytes?: number | null;
             /** @description `invalid_mention`: the mentioned users who cannot read the file. */
             users?: string[] | null;
             /** @description `schema_violation`: every violation found. */
@@ -3033,6 +3315,14 @@ export interface components {
              */
             intervalMinutes: number;
         };
+        /** @description `PUT /v1/admin/usage/users/{subject}/cap`. */
+        PutCapRequest: {
+            /**
+             * Format: int64
+             * @description The cap in bytes; it may be below the user's current usage.
+             */
+            capBytes: number;
+        };
         /** @description `PUT /v1/drives/{driveId}/members/{subject}`: add a member or change their role. */
         PutDriveMemberRequest: {
             role: components["schemas"]["DriveRole"];
@@ -3049,6 +3339,11 @@ export interface components {
             /** @description The service's access token; absent keeps the stored one (required the first time). */
             token?: string | null;
         };
+        /**
+         * @description Whose limit a figure or a refusal is about.
+         * @enum {string}
+         */
+        QuotaScope: "tenant" | "user";
         /** @description `POST /v1/metadata-schemas`: register the namespace's next schema version. */
         RegisterMetadataSchemaRequest: {
             /** @example legal.contract */
@@ -3332,14 +3627,50 @@ export interface components {
             /** Format: int64 */
             provisioning: number;
         };
+        /** @description The organization's figures. */
+        TenantUsage: {
+            /**
+             * Format: int32
+             * @description `0`, a warning level or `100`.
+             */
+            level: number;
+            /**
+             * Format: int64
+             * @description `null`: unlimited.
+             */
+            limitBytes?: number | null;
+            /** Format: int64 */
+            pendingBytes: number;
+            /** @description `null` before the first plan sync, or when the installation configures no plan. */
+            plan?: string | null;
+            /** Format: int64 */
+            usedBytes: number;
+        };
         /** @description One of the largest tenants. */
         TopTenant: {
             /** Format: int64 */
             blobs: number;
             /** Format: int64 */
             bytes: number;
+            /** Format: int32 */
+            level?: number;
+            /**
+             * Format: int64
+             * @description The effective limit again, under its quotas name.
+             */
+            limitBytes?: number | null;
+            /**
+             * Format: int64
+             * @description Every stored version at its uploaded size; `bytes` is the physical figure.
+             */
+            logicalBytes?: number;
             orgId: string;
-            /** Format: int64 */
+            plan?: string | null;
+            planStatus?: components["schemas"]["PlanStatus"] | null;
+            /**
+             * Format: int64
+             * @description The effective storage limit; `null`: unlimited.
+             */
             quotaBytes?: number | null;
             shard: string;
             /** Format: uuid */
@@ -3469,6 +3800,50 @@ export interface components {
         };
         /** @enum {string} */
         UploadType: "media";
+        /** @description `GET /v1/usage`: the organization's figures and the caller's, nothing about other users. */
+        Usage: {
+            caller: components["schemas"]["CallerUsage"];
+            /**
+             * @description Whether writes past a limit are refused now: the organization has a limit or the caller
+             *     a cap, and its counters have been reconciled once.
+             */
+            enforced: boolean;
+            tenant: components["schemas"]["TenantUsage"];
+        };
+        /** @description One tenant's figures of one UTC day, taken after the day ended. */
+        UsageSnapshot: {
+            /**
+             * @description `YYYY-MM-DD`.
+             * @example 2026-12-14
+             */
+            day: string;
+            /** Format: int64 */
+            limitBytes?: number | null;
+            /**
+             * Format: int64
+             * @description The day's highest used bytes.
+             */
+            peakBytes: number;
+            /** Format: int64 */
+            pendingBytes: number;
+            plan?: string | null;
+            /**
+             * Format: date-time
+             * @description When the snapshot was taken: late when no worker ran right after midnight.
+             */
+            takenAt: string;
+            /**
+             * Format: int64
+             * @description At the end of the day.
+             */
+            usedBytes: number;
+            /** Format: int64 */
+            versions: number;
+        };
+        /** @description `GET /v1/admin/usage/snapshots`, oldest day first. */
+        UsageSnapshotList: {
+            snapshots: components["schemas"]["UsageSnapshot"][];
+        };
         UsageTotals: {
             /** Format: int64 */
             blobs: number;
@@ -3480,6 +3855,32 @@ export interface components {
              */
             quotaBytes: number;
         };
+        /** @description One user's figures (`GET /v1/admin/usage/users`, `PUT .../cap`). */
+        UserUsage: {
+            /**
+             * Format: int64
+             * @description `null`: no cap.
+             */
+            capBytes?: number | null;
+            /** Format: int32 */
+            level: number;
+            /** Format: int64 */
+            pendingBytes: number;
+            /** @description The user's subject ID. */
+            subject: string;
+            /** Format: int64 */
+            usedBytes: number;
+        };
+        /** @description `GET /v1/admin/usage/users`. */
+        UserUsagePage: {
+            nextPageToken?: string | null;
+            users: components["schemas"]["UserUsage"][];
+        };
+        /**
+         * @description The order of `GET /v1/admin/usage/users`.
+         * @enum {string}
+         */
+        UserUsageSort: "used" | "cap";
         /** @description What the verifying step found, as counts. */
         VerificationSummary: {
             /** Format: int64 */
@@ -4491,6 +4892,195 @@ export interface operations {
         };
         responses: {
             /** @description Shredded */
+            204: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content?: never;
+            };
+            /** @description Error */
+            default: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/problem+json": components["schemas"]["Problem"];
+                };
+            };
+        };
+    };
+    getAdminUsage: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            /** @description The organization's figures and plan */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["AdminUsage"];
+                };
+            };
+            /** @description Error */
+            default: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/problem+json": components["schemas"]["Problem"];
+                };
+            };
+        };
+    };
+    refreshPlan: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            /** @description The plan sync is queued */
+            202: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content?: never;
+            };
+            /** @description Error */
+            default: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/problem+json": components["schemas"]["Problem"];
+                };
+            };
+        };
+    };
+    listUsageSnapshots: {
+        parameters: {
+            query?: {
+                /** @description First day, `YYYY-MM-DD`; default 30 days before `to`. */
+                from?: string;
+                /** @description Last day, `YYYY-MM-DD`; default yesterday (UTC). At most 400 days after `from`. */
+                to?: string;
+            };
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            /** @description One row per day with a snapshot */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["UsageSnapshotList"];
+                };
+            };
+            /** @description Error */
+            default: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/problem+json": components["schemas"]["Problem"];
+                };
+            };
+        };
+    };
+    listUserUsage: {
+        parameters: {
+            query?: {
+                /** @description Default `used`. */
+                sort?: components["schemas"]["UserUsageSort"];
+                /** @description 1–1000, default 100. */
+                pageSize?: number;
+                pageToken?: string;
+            };
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            /** @description One page of users */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["UserUsagePage"];
+                };
+            };
+            /** @description Error */
+            default: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/problem+json": components["schemas"]["Problem"];
+                };
+            };
+        };
+    };
+    putUserCap: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path: {
+                subject: string;
+            };
+            cookie?: never;
+        };
+        requestBody: {
+            content: {
+                "application/json": components["schemas"]["PutCapRequest"];
+            };
+        };
+        responses: {
+            /** @description The user with the new cap */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["UserUsage"];
+                };
+            };
+            /** @description Error */
+            default: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/problem+json": components["schemas"]["Problem"];
+                };
+            };
+        };
+    };
+    deleteUserCap: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path: {
+                subject: string;
+            };
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            /** @description Removed */
             204: {
                 headers: {
                     [name: string]: unknown;
@@ -7364,6 +7954,45 @@ export interface operations {
             };
         };
     };
+    getOperatorUsageSnapshots: {
+        parameters: {
+            query?: {
+                /** @description One organization; absent: every tenant, a page of tenants at a time. */
+                org?: string;
+                /** @description First day, `YYYY-MM-DD`; default 30 days before `to`. */
+                from?: string;
+                /** @description Last day, `YYYY-MM-DD`; default yesterday (UTC). At most 400 days after `from`. */
+                to?: string;
+                /** @description Tenants per page: 1–100, default 20. Each page holds every day of its tenants. */
+                pageSize?: number;
+                pageToken?: string;
+            };
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            /** @description The days of one page of tenants */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["OperatorUsageSnapshotPage"];
+                };
+            };
+            /** @description Error */
+            default: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/problem+json": components["schemas"]["Problem"];
+                };
+            };
+        };
+    };
     openFileRequest: {
         parameters: {
             query?: never;
@@ -7861,6 +8490,35 @@ export interface operations {
                     [name: string]: unknown;
                 };
                 content?: never;
+            };
+            /** @description Error */
+            default: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/problem+json": components["schemas"]["Problem"];
+                };
+            };
+        };
+    };
+    getUsage: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            /** @description The organization's figures and the caller's */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["Usage"];
+                };
             };
             /** @description Error */
             default: {
