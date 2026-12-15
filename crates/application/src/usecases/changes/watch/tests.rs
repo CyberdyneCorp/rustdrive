@@ -504,13 +504,19 @@ async fn quota_admins_watch_quota_events_and_members_do_not() {
         .await
         .unwrap();
     let mut member = s.watch("bob", None).await;
-    let exceeded = NewEvent::new(s.world.tenant(), EventKind::QuotaExceeded, None)
-        .field("scope", "tenant")
-        .field("level", 100)
-        .field("previousLevel", 95)
-        .field("usedBytes", 100)
-        .field("limitBytes", 100);
-    let seq = s.commit(exceeded).await;
-    assert_eq!(next_change(&mut admin).await, seq);
+    for kind in [
+        EventKind::QuotaWarning,
+        EventKind::QuotaExceeded,
+        EventKind::QuotaCleared,
+    ] {
+        let event = NewEvent::new(s.world.tenant(), kind, None)
+            .field("scope", "tenant")
+            .field("level", 100)
+            .field("previousLevel", 95)
+            .field("usedBytes", 100)
+            .field("limitBytes", 100);
+        let seq = s.commit(event).await;
+        assert_eq!(next_change(&mut admin).await, seq, "{kind}");
+    }
     quiet(&mut member).await;
 }
