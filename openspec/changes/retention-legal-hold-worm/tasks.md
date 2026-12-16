@@ -48,14 +48,14 @@ Release 1 is groups 1 to 6, release 2 groups 7 to 9. **Wave A:** group 1, alone.
 - [x] 5.2 Web: the refusal message on permanent delete and version delete, and the number kept after emptying the trash; verify view-model tests
 - [x] 5.3 TUI Admin → Retention; verify replay snapshots, the typed confirmation and the hidden screen
 - [ ] 5.4 Playwright stack flow: place a hold, fail to delete for good, lift it, delete; verify in the web stack job
-- [ ] 5.5 Docs: `docs/tui.md`, README screenshots
+- [x] 5.5 Docs: `docs/tui.md`, README screenshots
 
 ## 6. Release 1 gate
 
-- [ ] 6.1 Fenced and online moves of a tenant with policies, active and lifted holds, and held trash; verify checksums, the gate on both sides, a hold placed mid-move, and the departed purge finishing
-- [ ] 6.2 Restore drill: hold, restore to before it, start paused, recheck, place again, resume; verify nothing held is lost
-- [ ] 6.3 Exit gate in CI: an upgraded installation without policies behaves as before; the path sweep and script pass; a held file survives every P-row through REST, S3 and WebDAV; phase 8 and 9 gates still pass
-- [ ] 6.4 `docs/architecture.md` (decision log, data model) and ROADMAP (backlog item, capability map); formatting, lints, complexity, all tests and `openspec validate --all --strict` pass
+- [x] 6.1 Fenced and online moves of a tenant with policies, active and lifted holds, and held trash; verify checksums, the gate on both sides, a hold placed mid-move, and the departed purge finishing
+- [x] 6.2 Restore drill: hold, restore to before it, start paused, recheck, place again, resume; verify nothing held is lost
+- [x] 6.3 Exit gate in CI: an upgraded installation without policies behaves as before; the path sweep and script pass; a held file survives every P-row through REST, S3 and WebDAV; phase 8 and 9 gates still pass
+- [x] 6.4 `docs/architecture.md` (decision log, data model) and ROADMAP (backlog item, capability map); formatting, lints, complexity, all tests and `openspec validate --all --strict` pass
 
 ## 7. WORM spike (decision point for release 2)
 
