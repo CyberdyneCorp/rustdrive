@@ -1,7 +1,7 @@
 //! Trash, restore and empty the trash (owned by W3-TREE). The rules live in
 //! `rustdrive_application::usecases::tree`; this file maps HTTP to them.
 
-use rustdrive_api_types::files::{File, FileList, TrashQuery};
+use rustdrive_api_types::files::{EmptiedTrash, File, FileList, TrashQuery};
 use rustdrive_application::usecases::tree as uc;
 use rustdrive_domain::{DriveId, NodeId};
 
@@ -86,6 +86,8 @@ pub(crate) async fn list_trash(
 }
 
 /// Permanently delete everything in a drive's trash (manage access only).
+///
+/// Items the organization's retention rules keep stay in the trash and are counted in `kept`.
 #[utoipa::path(
     delete,
     path = "/v1/trash",
@@ -93,7 +95,7 @@ pub(crate) async fn list_trash(
     operation_id = "emptyTrash",
     params(TrashQuery),
     responses(
-        (status = 204, description = "Emptied"),
+        (status = 200, description = "What was deleted and what was kept", body = EmptiedTrash),
         (status = "default", description = "Error", body = Problem, content_type = "application/problem+json"),
     ),
     security(("bearer" = ["rustdrive:write"])),
@@ -101,7 +103,11 @@ pub(crate) async fn list_trash(
 pub(crate) async fn empty_trash(
     RequireScope { ctx, services, .. }: RequireScope<Write>,
     ApiQuery(query): ApiQuery<TrashQuery>,
-) -> ApiResult<StatusCode> {
-    uc::empty_trash(&services, &ctx, DriveId::from_uuid(query.drive_id)).await?;
-    Ok(StatusCode::NO_CONTENT)
+) -> ApiResult<Json<EmptiedTrash>> {
+    let drive = DriveId::from_uuid(query.drive_id);
+    let emptied = uc::empty_trash(&services, &ctx, drive).await?;
+    Ok(Json(EmptiedTrash {
+        deleted: emptied.items as u64,
+        kept: emptied.kept as u64,
+    }))
 }

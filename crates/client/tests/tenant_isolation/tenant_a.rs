@@ -9,8 +9,12 @@ use rustdrive_client::types::drives::{
 use rustdrive_client::types::file_requests::CreateFileRequestRequest;
 use rustdrive_client::types::files::{CreateFileRequest, CreateKind, ListFilesQuery, TrashQuery};
 use rustdrive_client::types::labels::CreateLabelRequest;
+use rustdrive_client::types::legal_holds::{HoldFilter, HoldOn, ListHoldsQuery, PlaceHoldRequest};
 use rustdrive_client::types::links::{CreateLinkRequest, LinkRole};
 use rustdrive_client::types::metadata::RegisterMetadataSchemaRequest;
+use rustdrive_client::types::retention::{
+    Forever, PutRetentionPolicyRequest, RetentionRules, TrashDays,
+};
 use rustdrive_client::types::sharing::CreateGroupRequest;
 use rustdrive_client::types::usage::ListUserUsageQuery;
 use rustdrive_client::types::versions::ListVersionsQuery;
@@ -31,8 +35,13 @@ pub(crate) const FOLDER: &str = "alpha-secret-folder";
 /// The title of the file request on Alice's folder.
 const REQUEST: &str = "alpha-secret-request";
 
+/// The name of the legal hold on Alice's file.
+pub(crate) const HOLD: &str = "alpha-secret-hold";
+/// Its reason.
+const HOLD_REASON: &str = "alpha-secret-reason";
+
 /// A's names and content (every body starts with its file's name or with this phrase).
-const NAMES: [&str; 9] = [
+const NAMES: [&str; 11] = [
     FOLDER,
     REQUEST,
     "alpha-secret.txt",
@@ -42,6 +51,8 @@ const NAMES: [&str; 9] = [
     "alpha secret content",
     GROUP,
     SCHEMA_TITLE,
+    HOLD,
+    HOLD_REASON,
 ];
 
 /// A's group, administered by its admin.
@@ -88,6 +99,8 @@ pub(crate) struct TenantA {
     pub(crate) group: Uuid,
     /// A catalog label, attached to the file.
     pub(crate) label: Uuid,
+    /// A legal hold on the file.
+    pub(crate) hold: Uuid,
     pub(crate) markers: Markers,
 }
 
@@ -103,13 +116,13 @@ impl TenantA {
             .unwrap()
             .id;
         let (file, versions) = file_with_versions(alice, folder).await;
-        let trashed = upload(alice, folder, "alpha-trashed.txt").await;
-        alice.trash_file(trashed).await.unwrap();
+        let trashed = trashed_file(alice, folder).await;
         let (shared, shared_root) = shared_drive(alice).await;
         let upload = pending_upload(alice, folder).await;
         let page_token = second_page_token(alice, file).await;
         let (link, request, group) = sharing_objects(alice, admin, file, folder).await;
         let label = metadata_objects(alice, admin, file).await;
+        let hold = retention_objects(admin, file, folder).await;
         let rotation = admin.rotate_keys().await.unwrap().id;
         // Last: the audit chain takes in every event above.
         let job = stack.seed_admin_data().await;
@@ -131,6 +144,7 @@ impl TenantA {
             job,
             group,
             label,
+            hold,
             markers: Markers::default(),
         };
         a.markers = a.markers(rotation, audit_hashes(admin).await);
@@ -153,6 +167,7 @@ impl TenantA {
             self.request,
             self.job,
             self.group,
+            self.hold,
             rotation,
         ];
         let ids = ids.iter().chain(&self.versions).map(Uuid::to_string);
@@ -189,6 +204,7 @@ impl TenantA {
             format!("{:?}", admin.list_metadata_schemas(&page).await.unwrap()),
             self.label_snapshot(alice).await,
             caps(admin).await,
+            self.retention_snapshot(admin).await,
         ]);
         state
     }
@@ -239,6 +255,24 @@ impl TenantA {
         )
     }
 
+    /// A's retention policies, its holds (lifted ones too) and what its hold is on.
+    async fn retention_snapshot(&self, admin: &Client) -> String {
+        let all = ListHoldsQuery {
+            state: Some(HoldFilter::All),
+            ..ListHoldsQuery::default()
+        };
+        let page = PageQuery::default();
+        format!(
+            "{:?} {:?} {:?}",
+            admin.list_retention_policies().await.unwrap(),
+            admin.list_legal_holds(&all).await.unwrap(),
+            admin
+                .list_legal_hold_targets(self.hold, &page)
+                .await
+                .unwrap(),
+        )
+    }
+
     /// A's label as Alice lists it. Members of A may add labels to the catalog, so only this
     /// one is compared.
     async fn label_snapshot(&self, alice: &Client) -> String {
@@ -278,6 +312,25 @@ async fn sharing_objects(
 async fn metadata_objects(alice: &Client, admin: &Client, file: Uuid) -> Uuid {
     register_schema(admin).await;
     labeled(alice, file).await
+}
+
+/// A policy on `folder` that keeps more, and [`HOLD`] on `file`; returns the hold.
+async fn retention_objects(admin: &Client, file: Uuid, folder: Uuid) -> Uuid {
+    let keep = PutRetentionPolicyRequest {
+        rules: RetentionRules {
+            trash_days: Some(TrashDays::Forever(Forever::Forever)),
+            ..RetentionRules::default()
+        },
+        confirmation_token: None,
+    };
+    let scope = folder.to_string();
+    admin.put_retention_policy(&scope, &keep).await.unwrap();
+    let hold = PlaceHoldRequest {
+        name: HOLD.into(),
+        reason: HOLD_REASON.into(),
+        targets: vec![HoldOn::NodeId(file)],
+    };
+    admin.place_legal_hold(&hold).await.unwrap().hold.id
 }
 
 /// A's `legal.contract` schema, the namespace the sweep asks for.
@@ -352,6 +405,13 @@ async fn upload(alice: &Client, parent_id: Uuid, name: &str) -> Uuid {
         .await
         .unwrap()
         .id
+}
+
+/// `alpha-trashed.txt`, in the trash.
+async fn trashed_file(alice: &Client, parent_id: Uuid) -> Uuid {
+    let file = upload(alice, parent_id, "alpha-trashed.txt").await;
+    alice.trash_file(file).await.unwrap();
+    file
 }
 
 /// `alpha-secret.txt` at three versions, the last holding [`SECRET`]; returns the file and

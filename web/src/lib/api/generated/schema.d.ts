@@ -351,6 +351,166 @@ export interface paths {
         patch?: never;
         trace?: never;
     };
+    "/v1/admin/legal-holds": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        /** The organization's legal holds, newest first. */
+        get: operations["listLegalHolds"];
+        put?: never;
+        /** Place a legal hold on files, folders, drives and users. They are covered when this answers. */
+        post: operations["placeLegalHold"];
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
+    "/v1/admin/legal-holds/{holdId}": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        /** One legal hold, active or lifted. */
+        get: operations["getLegalHold"];
+        put?: never;
+        post?: never;
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
+    "/v1/admin/legal-holds/{holdId}/release": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        get?: never;
+        put?: never;
+        /**
+         * Lift a hold for good, with a reason and its name typed. Content another hold covers stays
+         *     kept, and automatic deletion waits 7 more days.
+         */
+        post: operations["releaseLegalHold"];
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
+    "/v1/admin/legal-holds/{holdId}/targets": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        /** What a hold is on, oldest first, with what moves out of a held folder added. */
+        get: operations["listLegalHoldTargets"];
+        put?: never;
+        /**
+         * Put an active hold on more files, folders, drives and users. Those it is on already change
+         *     nothing; a lifted hold is 409 `conflict`.
+         */
+        post: operations["addLegalHoldTargets"];
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
+    "/v1/admin/retention/policies": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        /**
+         * The organization's retention policies: the tenant's own scope first, then every folder with
+         *     a policy in force or waiting.
+         */
+        get: operations["listRetentionPolicies"];
+        put?: never;
+        post?: never;
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
+    "/v1/admin/retention/policies/preview": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        get?: never;
+        put?: never;
+        /**
+         * What a change would do: how much would be due for deletion, when it would apply, and the
+         *     token that confirms it. Changes nothing.
+         */
+        post: operations["previewRetentionPolicy"];
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
+    "/v1/admin/retention/policies/{scope}": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        /** What applies in one scope and why, also where it has no policy of its own. */
+        get: operations["getRetentionPolicy"];
+        /**
+         * Replace a scope's rules.
+         * @description A change that only keeps content longer applies at once. One that can delete something sooner
+         *     needs the token of its preview (409 `confirmation_invalid` without it) and applies after the
+         *     installation's delay (72 hours by default); until then it is `pending` and can be cancelled.
+         *     Rules that are all absent remove the policy.
+         */
+        put: operations["putRetentionPolicy"];
+        post?: never;
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
+    "/v1/admin/retention/policies/{scope}/pending": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        get?: never;
+        put?: never;
+        post?: never;
+        /**
+         * Cancel the change of a scope that waits for its time; the rules in force stay. 404 when none
+         *     waits.
+         */
+        delete: operations["cancelRetentionChange"];
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
     "/v1/admin/usage": {
         parameters: {
             query?: never;
@@ -1590,7 +1750,10 @@ export interface paths {
         get: operations["listTrash"];
         put?: never;
         post?: never;
-        /** Permanently delete everything in a drive's trash (manage access only). */
+        /**
+         * Permanently delete everything in a drive's trash (manage access only).
+         * @description Items the organization's retention rules keep stay in the trash and are counted in `kept`.
+         */
         delete: operations["emptyTrash"];
         options?: never;
         head?: never;
@@ -1773,6 +1936,11 @@ export interface components {
         AccessKeyList: {
             keys: components["schemas"]["AccessKey"][];
             nextPageToken?: string | null;
+        };
+        /** @description `POST /v1/admin/legal-holds/{holdId}/targets`. */
+        AddHoldTargetsRequest: {
+            /** @description At least one; with those on the hold already, at most 1000. */
+            targets: components["schemas"]["HoldOn"][];
         };
         /** @description `GET /v1/admin/usage`: [`Usage`] with the plan's state. */
         AdminUsage: {
@@ -2356,6 +2524,45 @@ export interface components {
         };
         /** @enum {string} */
         DriveRole: "member" | "organizer";
+        /** @description What would be due for deletion by the new rules at this moment. */
+        DueContent: {
+            /** Format: int64 */
+            trashedBytes: number;
+            /**
+             * Format: int64
+             * @description Trashed items; a folder trashed as a whole counts once.
+             */
+            trashedItems: number;
+            /** Format: int64 */
+            versionBytes: number;
+            /**
+             * Format: int64
+             * @description Old versions of files not in the trash.
+             */
+            versions: number;
+        };
+        /** @description A version rule that applies, and where it comes from. */
+        EffectiveNumber: {
+            /** @description `tenant` or a folder's ID. */
+            source: string;
+            /** Format: int32 */
+            value: number;
+        };
+        /**
+         * @description What applies in a scope now, rule by rule. Without any version rule no version is deleted
+         *     automatically; with both, a version goes only when both let it go.
+         */
+        EffectiveRetention: {
+            trashDays: components["schemas"]["EffectiveTrashDays"];
+            versionKeepDays?: components["schemas"]["EffectiveNumber"] | null;
+            versionKeepLast?: components["schemas"]["EffectiveNumber"] | null;
+        };
+        /** @description The trash period that applies, and where it comes from. */
+        EffectiveTrashDays: {
+            /** @description `tenant`, a folder's ID, or `installation` for the configured default. */
+            source: string;
+            value: components["schemas"]["TrashDays"];
+        };
         /** @description The allowlist, read and written whole. */
         EgressAllowlist: {
             /**
@@ -2367,6 +2574,19 @@ export interface components {
              *     ]
              */
             hosts: string[] | null;
+        };
+        /** @description `DELETE /v1/trash`: what happened to the items that were in the trash. */
+        EmptiedTrash: {
+            /**
+             * Format: int64
+             * @description Items deleted for good; a folder trashed as a whole counts once.
+             */
+            deleted: number;
+            /**
+             * Format: int64
+             * @description Items left in the trash because the organization's retention rules keep them.
+             */
+            kept: number;
         };
         /**
          * @description Stable error codes. Clients branch on these, never on `title` or `detail`.
@@ -2482,6 +2702,11 @@ export interface components {
              */
             versionId: string;
         };
+        /**
+         * @description `forever`.
+         * @enum {string}
+         */
+        Forever: "forever";
         /** @description A group of users of the tenant (decision B5). */
         Group: {
             /** Format: date-time */
@@ -2508,6 +2733,70 @@ export interface components {
             members: components["schemas"]["GroupMember"][];
             nextPageToken?: string | null;
         };
+        /** @description A target as the hold has it. */
+        HeldTarget: {
+            /** Format: date-time */
+            addedAt: string;
+            /** @description Who added it, or whose move did; `null` for a system action. */
+            addedBy?: string | null;
+            /** @description Added by a move out of a held folder, not by a person. */
+            derived: boolean;
+            target: components["schemas"]["HoldTarget"];
+        };
+        /** @description `GET /v1/admin/legal-holds/{holdId}/targets`, oldest first. */
+        HeldTargetList: {
+            nextPageToken?: string | null;
+            targets: components["schemas"]["HeldTarget"][];
+        };
+        /** @description A hold as the request left it; its targets are covered from now on. */
+        HoldChange: {
+            /** @description The targets the hold was not on before. */
+            added: components["schemas"]["HoldTarget"][];
+            hold: components["schemas"]["LegalHold"];
+            /**
+             * @description Those of `added` whose permanent deletion had already started: part of their content is
+             *     gone and the hold keeps the rest.
+             */
+            partlyDeleted: components["schemas"]["HoldTarget"][];
+        };
+        /** @description What to put a hold on: an object with exactly one of the members. */
+        HoldOn: {
+            /**
+             * Format: uuid
+             * @description A file with its versions, or a folder with everything below it, live or in the trash. A
+             *     drive's root folder stands for the drive.
+             */
+            nodeId: string;
+        } | {
+            /**
+             * Format: uuid
+             * @description A drive with everything in it.
+             */
+            driveId: string;
+        } | {
+            /** @description A user's subject ID: their personal drive and every version they created anywhere. */
+            user: string;
+        };
+        /** @description Who lifted a hold, when and why. */
+        HoldRelease: {
+            /** Format: date-time */
+            at: string;
+            by: string;
+            reason: string;
+        };
+        /** @description What a hold is on. IDs only: the permission gives no access to the content. */
+        HoldTarget: {
+            kind: components["schemas"]["HoldTargetKind"];
+            /**
+             * Format: uuid
+             * @description The file or folder; for a drive its root folder. Absent for a user.
+             */
+            nodeId?: string | null;
+            /** @description The user's subject ID; absent for the other kinds. */
+            user?: string | null;
+        };
+        /** @enum {string} */
+        HoldTargetKind: "file" | "folder" | "drive" | "user";
         /** @description An annotation a hook adds on the run's version. */
         HookAnnotation: {
             anchor: Record<string, never>;
@@ -2774,6 +3063,32 @@ export interface components {
          * @enum {string}
          */
         LedgerKind: "grant" | "reserve" | "settle" | "refund";
+        /** @description A hold. It is never deleted and, once lifted, never active again. */
+        LegalHold: {
+            /**
+             * Format: int64
+             * @description Targets added by moves out of a held folder.
+             */
+            derivedTargets: number;
+            /** Format: uuid */
+            id: string;
+            name: string;
+            /** Format: date-time */
+            placedAt: string;
+            placedBy: string;
+            reason: string;
+            release?: components["schemas"]["HoldRelease"] | null;
+            /**
+             * Format: int64
+             * @description Targets a person added.
+             */
+            targets: number;
+        };
+        /** @description `GET /v1/admin/legal-holds`, newest first. */
+        LegalHoldList: {
+            holds: components["schemas"]["LegalHold"][];
+            nextPageToken?: string | null;
+        };
         /**
          * @description What a link lets its holder do.
          * @enum {string}
@@ -3172,11 +3487,32 @@ export interface components {
          * @enum {string}
          */
         PinState: "pinning" | "pinned" | "failed" | "unpinning" | "unpinned";
+        /** @description `POST /v1/admin/legal-holds`. */
+        PlaceHoldRequest: {
+            /**
+             * @description 1 to 200 characters.
+             * @example Case 2026-114
+             */
+            name: string;
+            /** @description 1 to 2000 characters. */
+            reason: string;
+            /** @description 1 to 1000 different targets. */
+            targets: components["schemas"]["HoldOn"][];
+        };
         /**
          * @description How the organization's plan was resolved.
          * @enum {string}
          */
         PlanStatus: "entitled" | "operator" | "fallback" | "unknown_plan" | "unauthorized";
+        /** @description `POST /v1/admin/retention/policies/preview`. */
+        PreviewRetentionRequest: {
+            rules: components["schemas"]["RetentionRules"];
+            /**
+             * @description `tenant`, or a folder's ID.
+             * @example tenant
+             */
+            scope: string;
+        };
         /** @description `application/problem+json` body. */
         Problem: {
             /** @description `insufficient_credits`: the tenant's balance, in winston. */
@@ -3339,6 +3675,16 @@ export interface components {
             /** @description The service's access token; absent keeps the stored one (required the first time). */
             token?: string | null;
         };
+        /** @description `PUT /v1/admin/retention/policies/{scope}`. */
+        PutRetentionPolicyRequest: {
+            /**
+             * @description The token of a preview of the same change. A shortening without a valid one is 409
+             *     `confirmation_invalid`.
+             */
+            confirmationToken?: string | null;
+            /** @description Replaces all the scope's rules; rules that are all absent remove its policy. */
+            rules: components["schemas"]["RetentionRules"];
+        };
         /**
          * @description Whose limit a figure or a refusal is about.
          * @enum {string}
@@ -3350,6 +3696,13 @@ export interface components {
             namespace: string;
             /** @description A JSON Schema (draft 2020-12). */
             schema: Record<string, never>;
+        };
+        /** @description `POST /v1/admin/legal-holds/{holdId}/release`. */
+        ReleaseHoldRequest: {
+            /** @description The hold's name, typed by the person who lifts it. */
+            confirmName: string;
+            /** @description 1 to 2000 characters. */
+            reason: string;
         };
         /**
          * @description A remote Pinning Service API's status for a pin.
@@ -3375,6 +3728,76 @@ export interface components {
             /** Format: date-time */
             resolvedAt: string;
             resolvedBy: string;
+        };
+        /** @description A scope's own policy and what applies there. */
+        RetentionPolicy: {
+            effective: components["schemas"]["EffectiveRetention"];
+            inForce?: components["schemas"]["RetentionRevision"] | null;
+            pending?: components["schemas"]["RetentionRevision"] | null;
+            /** @description `tenant`, or the folder's ID. */
+            scope: string;
+        };
+        /**
+         * @description `GET /v1/admin/retention/policies`: the tenant's scope first, always, then every folder with
+         *     a policy in force or waiting, by ID.
+         */
+        RetentionPolicyList: {
+            policies: components["schemas"]["RetentionPolicy"][];
+        };
+        /** @description What a change would do; nothing is changed. */
+        RetentionPreview: {
+            /**
+             * @description Confirms this change, once, by the same person, until any policy changes or `expiresAt`.
+             *     Absent when the change needs no confirmation.
+             */
+            confirmationToken?: string | null;
+            /** @description The scope's policy today. */
+            current: components["schemas"]["RetentionPolicy"];
+            /** @description The change's size. An upper bound: content the organization must keep counts too. */
+            due: components["schemas"]["DueContent"];
+            /**
+             * Format: date-time
+             * @description When the change would apply if it were confirmed now.
+             */
+            effectiveAt: string;
+            /** Format: date-time */
+            expiresAt?: string | null;
+            /**
+             * @description Something could be deleted sooner: the change needs `confirmationToken` and waits until
+             *     `effectiveAt`.
+             */
+            shortens: boolean;
+        };
+        /** @description One stored change of a scope's rules. */
+        RetentionRevision: {
+            /** Format: date-time */
+            createdAt: string;
+            createdBy: string;
+            /** Format: date-time */
+            effectiveAt: string;
+            /**
+             * Format: int32
+             * @description 1, 2, ... per scope.
+             */
+            revision: number;
+            rules: components["schemas"]["RetentionRules"];
+        };
+        /**
+         * @description A policy's rules. A rule that is absent or `null` is inherited from the next scope up; a
+         *     policy without any rule is removed.
+         */
+        RetentionRules: {
+            trashDays?: components["schemas"]["TrashDays"] | null;
+            /**
+             * Format: int32
+             * @description Days a version is kept after it stopped being current: 1 to 36500.
+             */
+            versionKeepDays?: number | null;
+            /**
+             * Format: int32
+             * @description The newest versions kept, the current one included: at least 1.
+             */
+            versionKeepLast?: number | null;
         };
         /** @enum {string} */
         RotationState: "running" | "completed" | "failed";
@@ -3685,6 +4108,8 @@ export interface components {
             newOwner: string;
             previousOwnerRole?: components["schemas"]["ShareRole"] | null;
         };
+        /** @description How long an item stays in the trash: a number of days, or `forever`. */
+        TrashDays: number | components["schemas"]["Forever"];
         /** @description `DELETE /v1/folders/{folderId}/site`: the site and what unpublishing means for its target. */
         UnpublishedSite: {
             /**
@@ -4897,6 +5322,372 @@ export interface operations {
                     [name: string]: unknown;
                 };
                 content?: never;
+            };
+            /** @description Error */
+            default: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/problem+json": components["schemas"]["Problem"];
+                };
+            };
+        };
+    };
+    listLegalHolds: {
+        parameters: {
+            query?: {
+                /** @description `active` (default) or `all`. */
+                state?: "active" | "all";
+                /** @description 1 to 1000, default 100. */
+                pageSize?: number;
+                pageToken?: string;
+            };
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            /** @description One page of holds */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["LegalHoldList"];
+                };
+            };
+            /** @description Error */
+            default: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/problem+json": components["schemas"]["Problem"];
+                };
+            };
+        };
+    };
+    placeLegalHold: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        requestBody: {
+            content: {
+                "application/json": components["schemas"]["PlaceHoldRequest"];
+            };
+        };
+        responses: {
+            /** @description The hold, with what a delete had already taken from */
+            201: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["HoldChange"];
+                };
+            };
+            /** @description Error */
+            default: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/problem+json": components["schemas"]["Problem"];
+                };
+            };
+        };
+    };
+    getLegalHold: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path: {
+                holdId: string;
+            };
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            /** @description The hold */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["LegalHold"];
+                };
+            };
+            /** @description Error */
+            default: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/problem+json": components["schemas"]["Problem"];
+                };
+            };
+        };
+    };
+    releaseLegalHold: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path: {
+                holdId: string;
+            };
+            cookie?: never;
+        };
+        requestBody: {
+            content: {
+                "application/json": components["schemas"]["ReleaseHoldRequest"];
+            };
+        };
+        responses: {
+            /** @description The lifted hold */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["LegalHold"];
+                };
+            };
+            /** @description Error */
+            default: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/problem+json": components["schemas"]["Problem"];
+                };
+            };
+        };
+    };
+    listLegalHoldTargets: {
+        parameters: {
+            query?: {
+                /** @description 1 to 1000, default 100. */
+                pageSize?: number;
+                pageToken?: string;
+            };
+            header?: never;
+            path: {
+                holdId: string;
+            };
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            /** @description One page of targets */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["HeldTargetList"];
+                };
+            };
+            /** @description Error */
+            default: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/problem+json": components["schemas"]["Problem"];
+                };
+            };
+        };
+    };
+    addLegalHoldTargets: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path: {
+                holdId: string;
+            };
+            cookie?: never;
+        };
+        requestBody: {
+            content: {
+                "application/json": components["schemas"]["AddHoldTargetsRequest"];
+            };
+        };
+        responses: {
+            /** @description The hold with its new targets */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["HoldChange"];
+                };
+            };
+            /** @description Error */
+            default: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/problem+json": components["schemas"]["Problem"];
+                };
+            };
+        };
+    };
+    listRetentionPolicies: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            /** @description Every scope with a policy, and the tenant's */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["RetentionPolicyList"];
+                };
+            };
+            /** @description Error */
+            default: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/problem+json": components["schemas"]["Problem"];
+                };
+            };
+        };
+    };
+    previewRetentionPolicy: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        requestBody: {
+            content: {
+                "application/json": components["schemas"]["PreviewRetentionRequest"];
+            };
+        };
+        responses: {
+            /** @description The change's effect */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["RetentionPreview"];
+                };
+            };
+            /** @description Error */
+            default: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/problem+json": components["schemas"]["Problem"];
+                };
+            };
+        };
+    };
+    getRetentionPolicy: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path: {
+                /** @description `tenant`, or a folder's ID */
+                scope: string;
+            };
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            /** @description The scope's policy and what applies there */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["RetentionPolicy"];
+                };
+            };
+            /** @description Error */
+            default: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/problem+json": components["schemas"]["Problem"];
+                };
+            };
+        };
+    };
+    putRetentionPolicy: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path: {
+                /** @description `tenant`, or a folder's ID */
+                scope: string;
+            };
+            cookie?: never;
+        };
+        requestBody: {
+            content: {
+                "application/json": components["schemas"]["PutRetentionPolicyRequest"];
+            };
+        };
+        responses: {
+            /** @description The scope's policy with the change, in force or pending */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["RetentionPolicy"];
+                };
+            };
+            /** @description Error */
+            default: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/problem+json": components["schemas"]["Problem"];
+                };
+            };
+        };
+    };
+    cancelRetentionChange: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path: {
+                /** @description `tenant`, or a folder's ID */
+                scope: string;
+            };
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            /** @description The cancelled change */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["RetentionRevision"];
+                };
             };
             /** @description Error */
             default: {
@@ -8339,12 +9130,14 @@ export interface operations {
         };
         requestBody?: never;
         responses: {
-            /** @description Emptied */
-            204: {
+            /** @description What was deleted and what was kept */
+            200: {
                 headers: {
                     [name: string]: unknown;
                 };
-                content?: never;
+                content: {
+                    "application/json": components["schemas"]["EmptiedTrash"];
+                };
             };
             /** @description Error */
             default: {

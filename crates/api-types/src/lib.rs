@@ -35,6 +35,9 @@ pub mod sites;
 pub mod storage;
 // Quotas and usage metering.
 pub mod usage;
+// Retention and legal hold.
+pub mod legal_holds;
+pub mod retention;
 
 pub use problem::{ErrorCode, Problem, SchemaViolation};
 

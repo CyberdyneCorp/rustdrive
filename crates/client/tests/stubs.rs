@@ -131,7 +131,7 @@ async fn file_calls(c: &Client) -> Vec<(&'static str, Result<()>)> {
         ("trashFile", c.trash_file(id(1)).await.map(drop)),
         ("restoreFile", c.restore_file(id(1)).await.map(drop)),
         ("listTrash", c.list_trash(&trash).await.map(drop)),
-        ("emptyTrash", c.empty_trash(id(4)).await),
+        ("emptyTrash", c.empty_trash(id(4)).await.map(drop)),
     ]
 }
 
@@ -802,6 +802,83 @@ async fn phase_six_calls(admin: &Client) -> Vec<(&'static str, Result<()>)> {
     ]
 }
 
+/// Retention policies and legal holds.
+async fn retention_calls(admin: &Client) -> Vec<(&'static str, Result<()>)> {
+    use rustdrive_client::types::legal_holds::{
+        AddHoldTargetsRequest, HoldOn, ListHoldsQuery, PlaceHoldRequest, ReleaseHoldRequest,
+    };
+    use rustdrive_client::types::retention::{
+        PreviewRetentionRequest, PutRetentionPolicyRequest, RetentionRules, TENANT_SCOPE,
+    };
+    let rules = RetentionRules {
+        version_keep_last: Some(5),
+        ..RetentionRules::default()
+    };
+    let preview = PreviewRetentionRequest {
+        scope: TENANT_SCOPE.into(),
+        rules,
+    };
+    let change = PutRetentionPolicyRequest {
+        rules,
+        confirmation_token: Some("dG9rZW4".into()),
+    };
+    let targets = vec![HoldOn::NodeId(id(1)), HoldOn::User("carol".into())];
+    let place = PlaceHoldRequest {
+        name: "Case 7".into(),
+        reason: "litigation".into(),
+        targets: targets.clone(),
+    };
+    let release = ReleaseHoldRequest {
+        reason: "settled".into(),
+        confirm_name: "Case 7".into(),
+    };
+    let (c, folder, page) = (admin, id(9).to_string(), PageQuery::default());
+    vec![
+        (
+            "listRetentionPolicies",
+            c.list_retention_policies().await.map(drop),
+        ),
+        (
+            "getRetentionPolicy",
+            c.get_retention_policy(&folder).await.map(drop),
+        ),
+        (
+            "previewRetentionPolicy",
+            c.preview_retention_policy(&preview).await.map(drop),
+        ),
+        (
+            "putRetentionPolicy",
+            c.put_retention_policy(&folder, &change).await.map(drop),
+        ),
+        (
+            "cancelRetentionChange",
+            c.cancel_retention_change(TENANT_SCOPE).await.map(drop),
+        ),
+        (
+            "listLegalHolds",
+            c.list_legal_holds(&ListHoldsQuery::default())
+                .await
+                .map(drop),
+        ),
+        ("placeLegalHold", c.place_legal_hold(&place).await.map(drop)),
+        ("getLegalHold", c.get_legal_hold(id(11)).await.map(drop)),
+        (
+            "listLegalHoldTargets",
+            c.list_legal_hold_targets(id(11), &page).await.map(drop),
+        ),
+        (
+            "addLegalHoldTargets",
+            c.add_legal_hold_targets(id(11), &AddHoldTargetsRequest { targets })
+                .await
+                .map(drop),
+        ),
+        (
+            "releaseLegalHold",
+            c.release_legal_hold(id(11), &release).await.map(drop),
+        ),
+    ]
+}
+
 /// Storage usage (quotas): the member's view and the tenant admin's routes.
 async fn usage_calls(member: &Client, admin: &Client) -> Vec<(&'static str, Result<()>)> {
     use rustdrive_client::types::usage::{ListUserUsageQuery, PutCapRequest, SnapshotQuery};
@@ -887,6 +964,7 @@ async fn every_documented_operation_reaches_its_route() {
     calls.extend(operator_calls(&admin).await);
     calls.push(("getMe", member.get_me().await.map(drop)));
     calls.extend(usage_calls(&member, &admin).await);
+    calls.extend(retention_calls(&admin).await);
 
     for (operation, result) in &calls {
         assert_reaches_route(operation, result);

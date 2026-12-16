@@ -1381,6 +1381,602 @@
         ]
       }
     },
+    "/v1/admin/legal-holds": {
+      "get": {
+        "tags": [
+          "retention"
+        ],
+        "summary": "The organization's legal holds, newest first.",
+        "operationId": "listLegalHolds",
+        "parameters": [
+          {
+            "name": "state",
+            "in": "query",
+            "description": "`active` (default) or `all`.",
+            "required": false,
+            "schema": {
+              "type": "string",
+              "description": "Which holds `GET /v1/admin/legal-holds` lists.",
+              "enum": [
+                "active",
+                "all"
+              ]
+            }
+          },
+          {
+            "name": "pageSize",
+            "in": "query",
+            "description": "1 to 1000, default 100.",
+            "required": false,
+            "schema": {
+              "type": "integer",
+              "format": "int32",
+              "minimum": 0
+            }
+          },
+          {
+            "name": "pageToken",
+            "in": "query",
+            "required": false,
+            "schema": {
+              "type": "string"
+            }
+          }
+        ],
+        "responses": {
+          "200": {
+            "description": "One page of holds",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/LegalHoldList"
+                }
+              }
+            }
+          },
+          "default": {
+            "description": "Error",
+            "content": {
+              "application/problem+json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Problem"
+                }
+              }
+            }
+          }
+        },
+        "security": [
+          {
+            "bearer": [
+              "rustdrive:admin"
+            ]
+          }
+        ]
+      },
+      "post": {
+        "tags": [
+          "retention"
+        ],
+        "summary": "Place a legal hold on files, folders, drives and users. They are covered when this answers.",
+        "operationId": "placeLegalHold",
+        "requestBody": {
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/PlaceHoldRequest"
+              }
+            }
+          },
+          "required": true
+        },
+        "responses": {
+          "201": {
+            "description": "The hold, with what a delete had already taken from",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/HoldChange"
+                }
+              }
+            }
+          },
+          "default": {
+            "description": "Error",
+            "content": {
+              "application/problem+json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Problem"
+                }
+              }
+            }
+          }
+        },
+        "security": [
+          {
+            "bearer": [
+              "rustdrive:admin"
+            ]
+          }
+        ]
+      }
+    },
+    "/v1/admin/legal-holds/{holdId}": {
+      "get": {
+        "tags": [
+          "retention"
+        ],
+        "summary": "One legal hold, active or lifted.",
+        "operationId": "getLegalHold",
+        "parameters": [
+          {
+            "name": "holdId",
+            "in": "path",
+            "required": true,
+            "schema": {
+              "type": "string",
+              "format": "uuid"
+            }
+          }
+        ],
+        "responses": {
+          "200": {
+            "description": "The hold",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/LegalHold"
+                }
+              }
+            }
+          },
+          "default": {
+            "description": "Error",
+            "content": {
+              "application/problem+json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Problem"
+                }
+              }
+            }
+          }
+        },
+        "security": [
+          {
+            "bearer": [
+              "rustdrive:admin"
+            ]
+          }
+        ]
+      }
+    },
+    "/v1/admin/legal-holds/{holdId}/release": {
+      "post": {
+        "tags": [
+          "retention"
+        ],
+        "summary": "Lift a hold for good, with a reason and its name typed. Content another hold covers stays\nkept, and automatic deletion waits 7 more days.",
+        "operationId": "releaseLegalHold",
+        "parameters": [
+          {
+            "name": "holdId",
+            "in": "path",
+            "required": true,
+            "schema": {
+              "type": "string",
+              "format": "uuid"
+            }
+          }
+        ],
+        "requestBody": {
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/ReleaseHoldRequest"
+              }
+            }
+          },
+          "required": true
+        },
+        "responses": {
+          "200": {
+            "description": "The lifted hold",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/LegalHold"
+                }
+              }
+            }
+          },
+          "default": {
+            "description": "Error",
+            "content": {
+              "application/problem+json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Problem"
+                }
+              }
+            }
+          }
+        },
+        "security": [
+          {
+            "bearer": [
+              "rustdrive:admin"
+            ]
+          }
+        ]
+      }
+    },
+    "/v1/admin/legal-holds/{holdId}/targets": {
+      "get": {
+        "tags": [
+          "retention"
+        ],
+        "summary": "What a hold is on, oldest first, with what moves out of a held folder added.",
+        "operationId": "listLegalHoldTargets",
+        "parameters": [
+          {
+            "name": "holdId",
+            "in": "path",
+            "required": true,
+            "schema": {
+              "type": "string",
+              "format": "uuid"
+            }
+          },
+          {
+            "name": "pageSize",
+            "in": "query",
+            "description": "1 to 1000, default 100.",
+            "required": false,
+            "schema": {
+              "type": "integer",
+              "format": "int32",
+              "minimum": 0
+            }
+          },
+          {
+            "name": "pageToken",
+            "in": "query",
+            "required": false,
+            "schema": {
+              "type": "string"
+            }
+          }
+        ],
+        "responses": {
+          "200": {
+            "description": "One page of targets",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/HeldTargetList"
+                }
+              }
+            }
+          },
+          "default": {
+            "description": "Error",
+            "content": {
+              "application/problem+json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Problem"
+                }
+              }
+            }
+          }
+        },
+        "security": [
+          {
+            "bearer": [
+              "rustdrive:admin"
+            ]
+          }
+        ]
+      },
+      "post": {
+        "tags": [
+          "retention"
+        ],
+        "summary": "Put an active hold on more files, folders, drives and users. Those it is on already change\nnothing; a lifted hold is 409 `conflict`.",
+        "operationId": "addLegalHoldTargets",
+        "parameters": [
+          {
+            "name": "holdId",
+            "in": "path",
+            "required": true,
+            "schema": {
+              "type": "string",
+              "format": "uuid"
+            }
+          }
+        ],
+        "requestBody": {
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/AddHoldTargetsRequest"
+              }
+            }
+          },
+          "required": true
+        },
+        "responses": {
+          "200": {
+            "description": "The hold with its new targets",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/HoldChange"
+                }
+              }
+            }
+          },
+          "default": {
+            "description": "Error",
+            "content": {
+              "application/problem+json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Problem"
+                }
+              }
+            }
+          }
+        },
+        "security": [
+          {
+            "bearer": [
+              "rustdrive:admin"
+            ]
+          }
+        ]
+      }
+    },
+    "/v1/admin/retention/policies": {
+      "get": {
+        "tags": [
+          "retention"
+        ],
+        "summary": "The organization's retention policies: the tenant's own scope first, then every folder with\na policy in force or waiting.",
+        "operationId": "listRetentionPolicies",
+        "responses": {
+          "200": {
+            "description": "Every scope with a policy, and the tenant's",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/RetentionPolicyList"
+                }
+              }
+            }
+          },
+          "default": {
+            "description": "Error",
+            "content": {
+              "application/problem+json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Problem"
+                }
+              }
+            }
+          }
+        },
+        "security": [
+          {
+            "bearer": [
+              "rustdrive:admin"
+            ]
+          }
+        ]
+      }
+    },
+    "/v1/admin/retention/policies/preview": {
+      "post": {
+        "tags": [
+          "retention"
+        ],
+        "summary": "What a change would do: how much would be due for deletion, when it would apply, and the\ntoken that confirms it. Changes nothing.",
+        "operationId": "previewRetentionPolicy",
+        "requestBody": {
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/PreviewRetentionRequest"
+              }
+            }
+          },
+          "required": true
+        },
+        "responses": {
+          "200": {
+            "description": "The change's effect",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/RetentionPreview"
+                }
+              }
+            }
+          },
+          "default": {
+            "description": "Error",
+            "content": {
+              "application/problem+json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Problem"
+                }
+              }
+            }
+          }
+        },
+        "security": [
+          {
+            "bearer": [
+              "rustdrive:admin"
+            ]
+          }
+        ]
+      }
+    },
+    "/v1/admin/retention/policies/{scope}": {
+      "get": {
+        "tags": [
+          "retention"
+        ],
+        "summary": "What applies in one scope and why, also where it has no policy of its own.",
+        "operationId": "getRetentionPolicy",
+        "parameters": [
+          {
+            "name": "scope",
+            "in": "path",
+            "description": "`tenant`, or a folder's ID",
+            "required": true,
+            "schema": {
+              "type": "string"
+            }
+          }
+        ],
+        "responses": {
+          "200": {
+            "description": "The scope's policy and what applies there",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/RetentionPolicy"
+                }
+              }
+            }
+          },
+          "default": {
+            "description": "Error",
+            "content": {
+              "application/problem+json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Problem"
+                }
+              }
+            }
+          }
+        },
+        "security": [
+          {
+            "bearer": [
+              "rustdrive:admin"
+            ]
+          }
+        ]
+      },
+      "put": {
+        "tags": [
+          "retention"
+        ],
+        "summary": "Replace a scope's rules.",
+        "description": "A change that only keeps content longer applies at once. One that can delete something sooner\nneeds the token of its preview (409 `confirmation_invalid` without it) and applies after the\ninstallation's delay (72 hours by default); until then it is `pending` and can be cancelled.\nRules that are all absent remove the policy.",
+        "operationId": "putRetentionPolicy",
+        "parameters": [
+          {
+            "name": "scope",
+            "in": "path",
+            "description": "`tenant`, or a folder's ID",
+            "required": true,
+            "schema": {
+              "type": "string"
+            }
+          }
+        ],
+        "requestBody": {
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/PutRetentionPolicyRequest"
+              }
+            }
+          },
+          "required": true
+        },
+        "responses": {
+          "200": {
+            "description": "The scope's policy with the change, in force or pending",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/RetentionPolicy"
+                }
+              }
+            }
+          },
+          "default": {
+            "description": "Error",
+            "content": {
+              "application/problem+json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Problem"
+                }
+              }
+            }
+          }
+        },
+        "security": [
+          {
+            "bearer": [
+              "rustdrive:admin",
+              "rustdrive:write"
+            ]
+          }
+        ]
+      }
+    },
+    "/v1/admin/retention/policies/{scope}/pending": {
+      "delete": {
+        "tags": [
+          "retention"
+        ],
+        "summary": "Cancel the change of a scope that waits for its time; the rules in force stay. 404 when none\nwaits.",
+        "operationId": "cancelRetentionChange",
+        "parameters": [
+          {
+            "name": "scope",
+            "in": "path",
+            "description": "`tenant`, or a folder's ID",
+            "required": true,
+            "schema": {
+              "type": "string"
+            }
+          }
+        ],
+        "responses": {
+          "200": {
+            "description": "The cancelled change",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/RetentionRevision"
+                }
+              }
+            }
+          },
+          "default": {
+            "description": "Error",
+            "content": {
+              "application/problem+json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Problem"
+                }
+              }
+            }
+          }
+        },
+        "security": [
+          {
+            "bearer": [
+              "rustdrive:admin",
+              "rustdrive:write"
+            ]
+          }
+        ]
+      }
+    },
     "/v1/admin/usage": {
       "get": {
         "tags": [
@@ -7165,6 +7761,7 @@
           "trash"
         ],
         "summary": "Permanently delete everything in a drive's trash (manage access only).",
+        "description": "Items the organization's retention rules keep stay in the trash and are counted in `kept`.",
         "operationId": "emptyTrash",
         "parameters": [
           {
@@ -7196,8 +7793,15 @@
           }
         ],
         "responses": {
-          "204": {
-            "description": "Emptied"
+          "200": {
+            "description": "What was deleted and what was kept",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/EmptiedTrash"
+                }
+              }
+            }
           },
           "default": {
             "description": "Error",
@@ -7921,6 +8525,23 @@
             ]
           }
         }
+      },
+      "AddHoldTargetsRequest": {
+        "type": "object",
+        "description": "`POST /v1/admin/legal-holds/{holdId}/targets`.",
+        "required": [
+          "targets"
+        ],
+        "properties": {
+          "targets": {
+            "type": "array",
+            "items": {
+              "$ref": "#/components/schemas/HoldOn"
+            },
+            "description": "At least one; with those on the hold already, at most 1000."
+          }
+        },
+        "additionalProperties": false
       },
       "AdminUsage": {
         "type": "object",
@@ -9462,6 +10083,108 @@
           "organizer"
         ]
       },
+      "DueContent": {
+        "type": "object",
+        "description": "What would be due for deletion by the new rules at this moment.",
+        "required": [
+          "trashedItems",
+          "trashedBytes",
+          "versions",
+          "versionBytes"
+        ],
+        "properties": {
+          "trashedBytes": {
+            "type": "integer",
+            "format": "int64",
+            "minimum": 0
+          },
+          "trashedItems": {
+            "type": "integer",
+            "format": "int64",
+            "description": "Trashed items; a folder trashed as a whole counts once.",
+            "minimum": 0
+          },
+          "versionBytes": {
+            "type": "integer",
+            "format": "int64",
+            "minimum": 0
+          },
+          "versions": {
+            "type": "integer",
+            "format": "int64",
+            "description": "Old versions of files not in the trash.",
+            "minimum": 0
+          }
+        }
+      },
+      "EffectiveNumber": {
+        "type": "object",
+        "description": "A version rule that applies, and where it comes from.",
+        "required": [
+          "value",
+          "source"
+        ],
+        "properties": {
+          "source": {
+            "type": "string",
+            "description": "`tenant` or a folder's ID."
+          },
+          "value": {
+            "type": "integer",
+            "format": "int32",
+            "minimum": 0
+          }
+        }
+      },
+      "EffectiveRetention": {
+        "type": "object",
+        "description": "What applies in a scope now, rule by rule. Without any version rule no version is deleted\nautomatically; with both, a version goes only when both let it go.",
+        "required": [
+          "trashDays"
+        ],
+        "properties": {
+          "trashDays": {
+            "$ref": "#/components/schemas/EffectiveTrashDays"
+          },
+          "versionKeepDays": {
+            "oneOf": [
+              {
+                "$ref": "#/components/schemas/EffectiveNumber"
+              },
+              {
+                "type": "null"
+              }
+            ]
+          },
+          "versionKeepLast": {
+            "oneOf": [
+              {
+                "$ref": "#/components/schemas/EffectiveNumber"
+              },
+              {
+                "type": "null"
+              }
+            ]
+          }
+        }
+      },
+      "EffectiveTrashDays": {
+        "type": "object",
+        "description": "The trash period that applies, and where it comes from.",
+        "required": [
+          "value",
+          "source"
+        ],
+        "properties": {
+          "source": {
+            "type": "string",
+            "description": "`tenant`, a folder's ID, or `installation` for the configured default."
+          },
+          "value": {
+            "$ref": "#/components/schemas/TrashDays"
+          }
+        }
+      },
       "EgressAllowlist": {
         "type": "object",
         "description": "The allowlist, read and written whole.",
@@ -9485,6 +10208,28 @@
           }
         },
         "additionalProperties": false
+      },
+      "EmptiedTrash": {
+        "type": "object",
+        "description": "`DELETE /v1/trash`: what happened to the items that were in the trash.",
+        "required": [
+          "deleted",
+          "kept"
+        ],
+        "properties": {
+          "deleted": {
+            "type": "integer",
+            "format": "int64",
+            "description": "Items deleted for good; a folder trashed as a whole counts once.",
+            "minimum": 0
+          },
+          "kept": {
+            "type": "integer",
+            "format": "int64",
+            "description": "Items left in the trash because the organization's retention rules keep them.",
+            "minimum": 0
+          }
+        }
       },
       "ErrorCode": {
         "type": "string",
@@ -9852,6 +10597,13 @@
           }
         }
       },
+      "Forever": {
+        "type": "string",
+        "description": "`forever`.",
+        "enum": [
+          "forever"
+        ]
+      },
       "Group": {
         "type": "object",
         "description": "A group of users of the tenant (decision B5).",
@@ -9944,6 +10696,187 @@
             ]
           }
         }
+      },
+      "HeldTarget": {
+        "type": "object",
+        "description": "A target as the hold has it.",
+        "required": [
+          "target",
+          "derived",
+          "addedAt"
+        ],
+        "properties": {
+          "addedAt": {
+            "type": "string",
+            "format": "date-time"
+          },
+          "addedBy": {
+            "type": [
+              "string",
+              "null"
+            ],
+            "description": "Who added it, or whose move did; `null` for a system action."
+          },
+          "derived": {
+            "type": "boolean",
+            "description": "Added by a move out of a held folder, not by a person."
+          },
+          "target": {
+            "$ref": "#/components/schemas/HoldTarget"
+          }
+        }
+      },
+      "HeldTargetList": {
+        "type": "object",
+        "description": "`GET /v1/admin/legal-holds/{holdId}/targets`, oldest first.",
+        "required": [
+          "targets"
+        ],
+        "properties": {
+          "nextPageToken": {
+            "type": [
+              "string",
+              "null"
+            ]
+          },
+          "targets": {
+            "type": "array",
+            "items": {
+              "$ref": "#/components/schemas/HeldTarget"
+            }
+          }
+        }
+      },
+      "HoldChange": {
+        "type": "object",
+        "description": "A hold as the request left it; its targets are covered from now on.",
+        "required": [
+          "hold",
+          "added",
+          "partlyDeleted"
+        ],
+        "properties": {
+          "added": {
+            "type": "array",
+            "items": {
+              "$ref": "#/components/schemas/HoldTarget"
+            },
+            "description": "The targets the hold was not on before."
+          },
+          "hold": {
+            "$ref": "#/components/schemas/LegalHold"
+          },
+          "partlyDeleted": {
+            "type": "array",
+            "items": {
+              "$ref": "#/components/schemas/HoldTarget"
+            },
+            "description": "Those of `added` whose permanent deletion had already started: part of their content is\ngone and the hold keeps the rest."
+          }
+        }
+      },
+      "HoldOn": {
+        "oneOf": [
+          {
+            "type": "object",
+            "description": "A file with its versions, or a folder with everything below it, live or in the trash. A\ndrive's root folder stands for the drive.",
+            "required": [
+              "nodeId"
+            ],
+            "properties": {
+              "nodeId": {
+                "type": "string",
+                "format": "uuid",
+                "description": "A file with its versions, or a folder with everything below it, live or in the trash. A\ndrive's root folder stands for the drive."
+              }
+            }
+          },
+          {
+            "type": "object",
+            "description": "A drive with everything in it.",
+            "required": [
+              "driveId"
+            ],
+            "properties": {
+              "driveId": {
+                "type": "string",
+                "format": "uuid",
+                "description": "A drive with everything in it."
+              }
+            }
+          },
+          {
+            "type": "object",
+            "description": "A user's subject ID: their personal drive and every version they created anywhere.",
+            "required": [
+              "user"
+            ],
+            "properties": {
+              "user": {
+                "type": "string",
+                "description": "A user's subject ID: their personal drive and every version they created anywhere."
+              }
+            }
+          }
+        ],
+        "description": "What to put a hold on: an object with exactly one of the members."
+      },
+      "HoldRelease": {
+        "type": "object",
+        "description": "Who lifted a hold, when and why.",
+        "required": [
+          "by",
+          "at",
+          "reason"
+        ],
+        "properties": {
+          "at": {
+            "type": "string",
+            "format": "date-time"
+          },
+          "by": {
+            "type": "string"
+          },
+          "reason": {
+            "type": "string"
+          }
+        }
+      },
+      "HoldTarget": {
+        "type": "object",
+        "description": "What a hold is on. IDs only: the permission gives no access to the content.",
+        "required": [
+          "kind"
+        ],
+        "properties": {
+          "kind": {
+            "$ref": "#/components/schemas/HoldTargetKind"
+          },
+          "nodeId": {
+            "type": [
+              "string",
+              "null"
+            ],
+            "format": "uuid",
+            "description": "The file or folder; for a drive its root folder. Absent for a user."
+          },
+          "user": {
+            "type": [
+              "string",
+              "null"
+            ],
+            "description": "The user's subject ID; absent for the other kinds."
+          }
+        }
+      },
+      "HoldTargetKind": {
+        "type": "string",
+        "enum": [
+          "file",
+          "folder",
+          "drive",
+          "user"
+        ]
       },
       "HookAnnotation": {
         "type": "object",
@@ -10737,6 +11670,82 @@
           "settle",
           "refund"
         ]
+      },
+      "LegalHold": {
+        "type": "object",
+        "description": "A hold. It is never deleted and, once lifted, never active again.",
+        "required": [
+          "id",
+          "name",
+          "reason",
+          "placedBy",
+          "placedAt",
+          "targets",
+          "derivedTargets"
+        ],
+        "properties": {
+          "derivedTargets": {
+            "type": "integer",
+            "format": "int64",
+            "description": "Targets added by moves out of a held folder.",
+            "minimum": 0
+          },
+          "id": {
+            "type": "string",
+            "format": "uuid"
+          },
+          "name": {
+            "type": "string"
+          },
+          "placedAt": {
+            "type": "string",
+            "format": "date-time"
+          },
+          "placedBy": {
+            "type": "string"
+          },
+          "reason": {
+            "type": "string"
+          },
+          "release": {
+            "oneOf": [
+              {
+                "$ref": "#/components/schemas/HoldRelease",
+                "description": "`null` while the hold is active."
+              },
+              {
+                "type": "null"
+              }
+            ]
+          },
+          "targets": {
+            "type": "integer",
+            "format": "int64",
+            "description": "Targets a person added.",
+            "minimum": 0
+          }
+        }
+      },
+      "LegalHoldList": {
+        "type": "object",
+        "description": "`GET /v1/admin/legal-holds`, newest first.",
+        "required": [
+          "holds"
+        ],
+        "properties": {
+          "holds": {
+            "type": "array",
+            "items": {
+              "$ref": "#/components/schemas/LegalHold"
+            }
+          },
+          "nextPageToken": {
+            "type": [
+              "string",
+              "null"
+            ]
+          }
+        }
       },
       "LinkRole": {
         "type": "string",
@@ -11835,6 +12844,34 @@
           "unpinned"
         ]
       },
+      "PlaceHoldRequest": {
+        "type": "object",
+        "description": "`POST /v1/admin/legal-holds`.",
+        "required": [
+          "name",
+          "reason",
+          "targets"
+        ],
+        "properties": {
+          "name": {
+            "type": "string",
+            "description": "1 to 200 characters.",
+            "example": "Case 2026-114"
+          },
+          "reason": {
+            "type": "string",
+            "description": "1 to 2000 characters."
+          },
+          "targets": {
+            "type": "array",
+            "items": {
+              "$ref": "#/components/schemas/HoldOn"
+            },
+            "description": "1 to 1000 different targets."
+          }
+        },
+        "additionalProperties": false
+      },
       "PlanStatus": {
         "type": "string",
         "description": "How the organization's plan was resolved.",
@@ -11845,6 +12882,25 @@
           "unknown_plan",
           "unauthorized"
         ]
+      },
+      "PreviewRetentionRequest": {
+        "type": "object",
+        "description": "`POST /v1/admin/retention/policies/preview`.",
+        "required": [
+          "scope",
+          "rules"
+        ],
+        "properties": {
+          "rules": {
+            "$ref": "#/components/schemas/RetentionRules"
+          },
+          "scope": {
+            "type": "string",
+            "description": "`tenant`, or a folder's ID.",
+            "example": "tenant"
+          }
+        },
+        "additionalProperties": false
       },
       "Problem": {
         "type": "object",
@@ -12260,6 +13316,27 @@
         },
         "additionalProperties": false
       },
+      "PutRetentionPolicyRequest": {
+        "type": "object",
+        "description": "`PUT /v1/admin/retention/policies/{scope}`.",
+        "required": [
+          "rules"
+        ],
+        "properties": {
+          "confirmationToken": {
+            "type": [
+              "string",
+              "null"
+            ],
+            "description": "The token of a preview of the same change. A shortening without a valid one is 409\n`confirmation_invalid`."
+          },
+          "rules": {
+            "$ref": "#/components/schemas/RetentionRules",
+            "description": "Replaces all the scope's rules; rules that are all absent remove its policy."
+          }
+        },
+        "additionalProperties": false
+      },
       "QuotaScope": {
         "type": "string",
         "description": "Whose limit a figure or a refusal is about.",
@@ -12285,6 +13362,25 @@
             "description": "A JSON Schema (draft 2020-12)."
           }
         }
+      },
+      "ReleaseHoldRequest": {
+        "type": "object",
+        "description": "`POST /v1/admin/legal-holds/{holdId}/release`.",
+        "required": [
+          "reason",
+          "confirmName"
+        ],
+        "properties": {
+          "confirmName": {
+            "type": "string",
+            "description": "The hold's name, typed by the person who lifts it."
+          },
+          "reason": {
+            "type": "string",
+            "description": "1 to 2000 characters."
+          }
+        },
+        "additionalProperties": false
       },
       "RemotePinState": {
         "type": "string",
@@ -12349,6 +13445,172 @@
             "type": "string"
           }
         }
+      },
+      "RetentionPolicy": {
+        "type": "object",
+        "description": "A scope's own policy and what applies there.",
+        "required": [
+          "scope",
+          "effective"
+        ],
+        "properties": {
+          "effective": {
+            "$ref": "#/components/schemas/EffectiveRetention"
+          },
+          "inForce": {
+            "oneOf": [
+              {
+                "$ref": "#/components/schemas/RetentionRevision",
+                "description": "The revision in force; `null` when the scope never had a policy. Its rules are all `null`\nonce the policy was removed."
+              },
+              {
+                "type": "null"
+              }
+            ]
+          },
+          "pending": {
+            "oneOf": [
+              {
+                "$ref": "#/components/schemas/RetentionRevision",
+                "description": "The change that waits for its time (`effectiveAt`); it can still be cancelled."
+              },
+              {
+                "type": "null"
+              }
+            ]
+          },
+          "scope": {
+            "type": "string",
+            "description": "`tenant`, or the folder's ID."
+          }
+        }
+      },
+      "RetentionPolicyList": {
+        "type": "object",
+        "description": "`GET /v1/admin/retention/policies`: the tenant's scope first, always, then every folder with\na policy in force or waiting, by ID.",
+        "required": [
+          "policies"
+        ],
+        "properties": {
+          "policies": {
+            "type": "array",
+            "items": {
+              "$ref": "#/components/schemas/RetentionPolicy"
+            }
+          }
+        }
+      },
+      "RetentionPreview": {
+        "type": "object",
+        "description": "What a change would do; nothing is changed.",
+        "required": [
+          "current",
+          "shortens",
+          "effectiveAt",
+          "due"
+        ],
+        "properties": {
+          "confirmationToken": {
+            "type": [
+              "string",
+              "null"
+            ],
+            "description": "Confirms this change, once, by the same person, until any policy changes or `expiresAt`.\nAbsent when the change needs no confirmation."
+          },
+          "current": {
+            "$ref": "#/components/schemas/RetentionPolicy",
+            "description": "The scope's policy today."
+          },
+          "due": {
+            "$ref": "#/components/schemas/DueContent",
+            "description": "The change's size. An upper bound: content the organization must keep counts too."
+          },
+          "effectiveAt": {
+            "type": "string",
+            "format": "date-time",
+            "description": "When the change would apply if it were confirmed now."
+          },
+          "expiresAt": {
+            "type": [
+              "string",
+              "null"
+            ],
+            "format": "date-time"
+          },
+          "shortens": {
+            "type": "boolean",
+            "description": "Something could be deleted sooner: the change needs `confirmationToken` and waits until\n`effectiveAt`."
+          }
+        }
+      },
+      "RetentionRevision": {
+        "type": "object",
+        "description": "One stored change of a scope's rules.",
+        "required": [
+          "revision",
+          "rules",
+          "effectiveAt",
+          "createdBy",
+          "createdAt"
+        ],
+        "properties": {
+          "createdAt": {
+            "type": "string",
+            "format": "date-time"
+          },
+          "createdBy": {
+            "type": "string"
+          },
+          "effectiveAt": {
+            "type": "string",
+            "format": "date-time"
+          },
+          "revision": {
+            "type": "integer",
+            "format": "int32",
+            "description": "1, 2, ... per scope.",
+            "minimum": 0
+          },
+          "rules": {
+            "$ref": "#/components/schemas/RetentionRules"
+          }
+        }
+      },
+      "RetentionRules": {
+        "type": "object",
+        "description": "A policy's rules. A rule that is absent or `null` is inherited from the next scope up; a\npolicy without any rule is removed.",
+        "properties": {
+          "trashDays": {
+            "oneOf": [
+              {
+                "$ref": "#/components/schemas/TrashDays",
+                "description": "1 to 3650, or `forever`."
+              },
+              {
+                "type": "null"
+              }
+            ]
+          },
+          "versionKeepDays": {
+            "type": [
+              "integer",
+              "null"
+            ],
+            "format": "int32",
+            "description": "Days a version is kept after it stopped being current: 1 to 36500.",
+            "minimum": 0
+          },
+          "versionKeepLast": {
+            "type": [
+              "integer",
+              "null"
+            ],
+            "format": "int32",
+            "description": "The newest versions kept, the current one included: at least 1.",
+            "minimum": 0
+          }
+        },
+        "additionalProperties": false
       },
       "RotationState": {
         "type": "string",
@@ -13164,6 +14426,19 @@
             ]
           }
         }
+      },
+      "TrashDays": {
+        "oneOf": [
+          {
+            "type": "integer",
+            "format": "int32",
+            "minimum": 0
+          },
+          {
+            "$ref": "#/components/schemas/Forever"
+          }
+        ],
+        "description": "How long an item stays in the trash: a number of days, or `forever`."
       },
       "UnpublishedSite": {
         "type": "object",
@@ -14161,6 +15436,10 @@
     {
       "name": "usage",
       "description": "Storage usage, limits and per-user caps"
+    },
+    {
+      "name": "retention",
+      "description": "Retention policies and legal holds"
     },
     {
       "name": "webhooks",

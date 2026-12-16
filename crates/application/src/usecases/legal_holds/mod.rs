@@ -154,12 +154,12 @@ pub async fn lift_hold(
     s: &Services,
     ctx: &RequestContext,
     cmd: LiftHold,
-) -> Result<LegalHold, AppError> {
+) -> Result<HoldSummary, AppError> {
     authorize(s, ctx, "legal_hold.lift").await?;
     let reason = LegalHold::parse_reason(&cmd.reason)?;
     let mut tx = s.uow.begin().await?;
-    let hold = summary(tx.as_mut(), ctx, cmd.id).await?.hold;
-    if cmd.confirm_name.trim() != hold.name {
+    let found = summary(tx.as_mut(), ctx, cmd.id).await?;
+    if cmd.confirm_name.trim() != found.hold.name {
         return Err(AppError::invalid(
             "the confirmation does not repeat the legal hold's name",
         ));
@@ -179,7 +179,10 @@ pub async fn lift_hold(
     .field("reason", reason);
     tx.events().append(&event).await?;
     tx.commit().await?;
-    Ok(lifted)
+    Ok(HoldSummary {
+        hold: lifted,
+        ..found
+    })
 }
 
 /// The tenant's holds, newest first; only the active ones with `active_only`.

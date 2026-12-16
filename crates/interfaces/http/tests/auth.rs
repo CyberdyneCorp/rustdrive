@@ -491,7 +491,49 @@ fn endpoints() -> Vec<Endpoint> {
     .chain(phase_five_endpoints())
     .chain(phase_six_endpoints())
     .chain(usage_endpoints())
+    .chain(retention_endpoints())
     .collect()
+}
+
+/// Retention policies need `drive.admin.retention`, which the admin role carries. Legal holds
+/// need `drive.admin.legal_hold`, which no role does: only a token that names it passes
+/// (retention R9, `retention.rs`).
+fn retention_endpoints() -> Vec<Endpoint> {
+    use Method as M;
+    use Permission as P;
+    use Scope::Admin as SA;
+    const POLICY: &str = "/v1/admin/retention/policies/tenant";
+    const HOLD: &str = "/v1/admin/legal-holds/0190a5e0-0000-7000-8000-000000000011";
+    const HOLD_TARGETS: &str = "/v1/admin/legal-holds/0190a5e0-0000-7000-8000-000000000011/targets";
+    let (admin_only, nobody) = ([true, false, false], [false, false, false]);
+    vec![
+        ep(M::GET, "/v1/admin/retention/policies", SA).needs(P::AdminRetention, admin_only),
+        ep(M::GET, POLICY, SA).needs(P::AdminRetention, admin_only),
+        ep(M::POST, "/v1/admin/retention/policies/preview", SA)
+            .json(r#"{"scope":"tenant","rules":{"trashDays":7}}"#)
+            .needs(P::AdminRetention, admin_only),
+        ep(M::PUT, POLICY, SA)
+            .json(r#"{"rules":{"trashDays":"forever"}}"#)
+            .needs(P::AdminRetention, admin_only),
+        ep(M::DELETE, "/v1/admin/retention/policies/tenant/pending", SA)
+            .needs(P::AdminRetention, admin_only),
+        ep(M::GET, "/v1/admin/legal-holds", SA).needs(P::AdminLegalHold, nobody),
+        ep(M::POST, "/v1/admin/legal-holds", SA)
+            .json(r#"{"name":"Case","reason":"suit","targets":[{"user":"carol"}]}"#)
+            .needs(P::AdminLegalHold, nobody),
+        ep(M::GET, HOLD, SA).needs(P::AdminLegalHold, nobody),
+        ep(M::GET, HOLD_TARGETS, SA).needs(P::AdminLegalHold, nobody),
+        ep(M::POST, HOLD_TARGETS, SA)
+            .json(r#"{"targets":[{"user":"carol"}]}"#)
+            .needs(P::AdminLegalHold, nobody),
+        ep(
+            M::POST,
+            "/v1/admin/legal-holds/0190a5e0-0000-7000-8000-000000000011/release",
+            SA,
+        )
+        .json(r#"{"reason":"settled","confirmName":"Case"}"#)
+        .needs(P::AdminLegalHold, nobody),
+    ]
 }
 
 /// Storage usage (quotas): every role reads `/v1/usage`; the tenant admin's routes need

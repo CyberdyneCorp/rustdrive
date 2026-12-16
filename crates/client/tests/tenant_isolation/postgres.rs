@@ -16,7 +16,7 @@ use rustdrive_application::ports::id_gen::UuidV7Ids;
 use rustdrive_application::ports::kms::KmsKeyId;
 use rustdrive_application::usecases::tenancy::Provisioner;
 use rustdrive_application::{RequestContext, Services, Settings};
-use rustdrive_domain::{OrgId, Role, Scope, SubjectId, TenantId};
+use rustdrive_domain::{OrgId, Permission, Role, Scope, SubjectId, TenantId};
 use rustdrive_postgres::{Database, DbSettings, PgAuditLog, PgAuthz, PgRateLimiter, PgUnitOfWork};
 use sqlx::Connection;
 use uuid::Uuid;
@@ -113,7 +113,8 @@ pub(crate) fn pg_services(db: &Database, uow: PgUnitOfWork, blobs: Arc<FakeBlobS
 }
 
 /// Resolves `subject` of `org` as the authenticator does (provisioning the tenant and the
-/// personal drive on first use) and returns its context; admins get every scope.
+/// personal drive on first use) and returns its context; admins get every scope, and the
+/// legal-hold permission, which only a token grants (retention R9).
 pub(crate) async fn sign_in(
     provisioner: &Provisioner,
     org: &str,
@@ -131,11 +132,15 @@ pub(crate) async fn sign_in(
         Role::Admin => Scope::ALL.into_iter().collect(),
         _ => BTreeSet::from([Scope::Read, Scope::Write]),
     };
+    let mut permissions = permissions_for(&roles);
+    if role == Role::Admin {
+        permissions.insert(Permission::AdminLegalHold);
+    }
     RequestContext {
         install_permissions: std::collections::BTreeSet::new(),
         tenant,
         subject: SubjectId::new(subject),
-        permissions: permissions_for(&roles),
+        permissions,
         roles,
         scopes,
         request_id: None,

@@ -304,7 +304,8 @@ async fn lifting_needs_the_reason_and_the_name_and_happens_once() {
 
     let lifted = lift_hold(s, &admin, lift(id, "Case 7")).await.unwrap();
 
-    let release = lifted.release.unwrap();
+    assert_eq!((lifted.targets, lifted.derived), (1, 0));
+    let release = lifted.hold.release.unwrap();
     assert_eq!(release.reason, "settled");
     assert_eq!(release.by, SubjectId::new("counsel"));
     let events = world.uow.events_of(EventKind::LegalHoldReleased).await;

@@ -49,6 +49,7 @@ use crate::routes;
         (name = "access-keys", description = "S3 access keys and WebDAV app passwords"),
         (name = "account", description = "The caller"),
         (name = "usage", description = "Storage usage, limits and per-user caps"),
+        (name = "retention", description = "Retention policies and legal holds"),
         (name = "webhooks", description = "Signed webhook subscriptions and their delivery log"),
         (name = "hooks", description = "WebAssembly upload hook components and bindings"),
         (name = "storage", description = "IPFS pins, Arweave archives and per-file storage state"),
