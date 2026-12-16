@@ -32,6 +32,7 @@ DECLARE
     hb uuid := gen_random_uuid();
     site uuid := gen_random_uuid();
     snap uuid := gen_random_uuid();
+    hold uuid := gen_random_uuid();
 BEGIN
     INSERT INTO tenants (id, org_id, name, short_id, kms_key_id, convergence_secret_wrapped,
                          locator_secret_wrapped, object_secret_wrapped)
@@ -80,6 +81,18 @@ BEGIN
     VALUES (t, file, d, folder, 'file', 'a.txt', 'root.docs.a', 2, 'text/plain', 3, v, 'alice');
     INSERT INTO versions (tenant_id, id, node_id, number, blob_id, size, mime_type, created_by)
     VALUES (t, v, file, 1, b, 3, 'text/plain', 'alice');
+    -- Retention and legal hold (migration 1400): absent on a shard seeded before it. The
+    -- tenant's `tenant_retention` row comes from its trigger and counts the hold.
+    IF to_regclass('public.legal_holds') IS NOT NULL THEN
+        INSERT INTO retention_policies (tenant_id, id, node_id, revision, trash_days,
+                                        version_keep_last, effective_at, created_by)
+        VALUES (t, gen_random_uuid(), NULL, 1, 60, 10, now(), 'admin'),
+               (t, gen_random_uuid(), folder, 1, 365, NULL, now(), 'admin');
+        INSERT INTO legal_holds (tenant_id, id, name, reason, placed_by)
+        VALUES (t, hold, 'Case 7', 'litigation', 'admin');
+        INSERT INTO legal_hold_targets (tenant_id, hold_id, kind, node_id, subject_id, added_by)
+        VALUES (t, hold, 'file', file, NULL, 'admin'), (t, hold, 'user', NULL, 'zoe', 'admin');
+    END IF;
     INSERT INTO drive_members (tenant_id, drive_id, subject_id, role, added_by)
     VALUES (t, d, 'alice', 'organizer', 'alice');
     INSERT INTO node_stars (tenant_id, subject_id, node_id) VALUES (t, 'alice', file);

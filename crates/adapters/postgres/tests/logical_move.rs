@@ -504,7 +504,7 @@ async fn replication_role(admin: &str, db: &Shard) {
     )
     .await;
     let granted: i32 = scalar(&db.url, "SELECT rustdrive_grant_replication()").await;
-    assert_eq!(granted, 61, "every published table");
+    assert_eq!(granted, 65, "every published table");
 }
 
 /// Runs `ctl` with `action` (`start` or `stop`); `true` when it succeeded.
@@ -1297,7 +1297,7 @@ async fn probe_role_and_grants(r: &PgTenantReplicator, publisher: &str, source: 
     exec(publisher, &format!("ALTER ROLE {ROLE} REPLICATION")).await;
     exec(&source.url, &format!("REVOKE SELECT ON nodes FROM {ROLE}")).await;
     let (found, _) = finding(r, "s0", Prerequisite::ReplicationGrants, false).await;
-    assert_eq!(found, "1 of 61 tables not readable");
+    assert_eq!(found, "1 of 65 tables not readable");
     replication_role(publisher, source).await;
     finding(r, "s0", Prerequisite::ReplicationGrants, true).await;
 }

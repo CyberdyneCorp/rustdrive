@@ -1,0 +1,139 @@
+{
+  "db_name": "PostgreSQL",
+  "query": "SELECT h.tenant_id, h.id, h.name, h.reason, h.placed_by, h.placed_at, h.released_by,\n                      h.released_at, h.release_reason, c.targets AS \"targets!\",\n                      c.derived AS \"derived!\"\n               FROM legal_holds h\n               CROSS JOIN LATERAL (\n                   SELECT count(*) FILTER (WHERE NOT t.derived) AS targets,\n                          count(*) FILTER (WHERE t.derived) AS derived\n                   FROM legal_hold_targets t\n                   WHERE t.tenant_id = h.tenant_id AND t.hold_id = h.id\n               ) c\n               WHERE h.tenant_id = $1 AND h.id = $2",
+  "describe": {
+    "columns": [
+      {
+        "ordinal": 0,
+        "name": "tenant_id",
+        "type_info": "Uuid",
+        "origin": {
+          "Table": {
+            "table": "legal_holds",
+            "name": "tenant_id"
+          }
+        }
+      },
+      {
+        "ordinal": 1,
+        "name": "id",
+        "type_info": "Uuid",
+        "origin": {
+          "Table": {
+            "table": "legal_holds",
+            "name": "id"
+          }
+        }
+      },
+      {
+        "ordinal": 2,
+        "name": "name",
+        "type_info": "Text",
+        "origin": {
+          "Table": {
+            "table": "legal_holds",
+            "name": "name"
+          }
+        }
+      },
+      {
+        "ordinal": 3,
+        "name": "reason",
+        "type_info": "Text",
+        "origin": {
+          "Table": {
+            "table": "legal_holds",
+            "name": "reason"
+          }
+        }
+      },
+      {
+        "ordinal": 4,
+        "name": "placed_by",
+        "type_info": "Text",
+        "origin": {
+          "Table": {
+            "table": "legal_holds",
+            "name": "placed_by"
+          }
+        }
+      },
+      {
+        "ordinal": 5,
+        "name": "placed_at",
+        "type_info": "Timestamptz",
+        "origin": {
+          "Table": {
+            "table": "legal_holds",
+            "name": "placed_at"
+          }
+        }
+      },
+      {
+        "ordinal": 6,
+        "name": "released_by",
+        "type_info": "Text",
+        "origin": {
+          "Table": {
+            "table": "legal_holds",
+            "name": "released_by"
+          }
+        }
+      },
+      {
+        "ordinal": 7,
+        "name": "released_at",
+        "type_info": "Timestamptz",
+        "origin": {
+          "Table": {
+            "table": "legal_holds",
+            "name": "released_at"
+          }
+        }
+      },
+      {
+        "ordinal": 8,
+        "name": "release_reason",
+        "type_info": "Text",
+        "origin": {
+          "Table": {
+            "table": "legal_holds",
+            "name": "release_reason"
+          }
+        }
+      },
+      {
+        "ordinal": 9,
+        "name": "targets!",
+        "type_info": "Int8",
+        "origin": "Expression"
+      },
+      {
+        "ordinal": 10,
+        "name": "derived!",
+        "type_info": "Int8",
+        "origin": "Expression"
+      }
+    ],
+    "parameters": {
+      "Left": [
+        "Uuid",
+        "Uuid"
+      ]
+    },
+    "nullable": [
+      false,
+      false,
+      false,
+      false,
+      false,
+      false,
+      true,
+      true,
+      true,
+      null,
+      null
+    ]
+  },
+  "hash": "7b3861d0ecf91043456ff6e1449781a72c6892be3b5ccbabb7b1518391d5a277"
+}

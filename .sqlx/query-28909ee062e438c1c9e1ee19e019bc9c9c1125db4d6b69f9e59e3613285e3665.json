@@ -1,0 +1,151 @@
+{
+  "db_name": "PostgreSQL",
+  "query": "UPDATE retention_policies SET cancelled_by = $3, cancelled_at = $4\n             WHERE tenant_id = $1 AND node_id IS NOT DISTINCT FROM $2\n               AND cancelled_at IS NULL AND effective_at > $4\n             RETURNING tenant_id, id, node_id, revision, trash_days, trash_forever,\n                       version_keep_last, version_keep_days, effective_at, created_by, created_at",
+  "describe": {
+    "columns": [
+      {
+        "ordinal": 0,
+        "name": "tenant_id",
+        "type_info": "Uuid",
+        "origin": {
+          "Table": {
+            "table": "retention_policies",
+            "name": "tenant_id"
+          }
+        }
+      },
+      {
+        "ordinal": 1,
+        "name": "id",
+        "type_info": "Uuid",
+        "origin": {
+          "Table": {
+            "table": "retention_policies",
+            "name": "id"
+          }
+        }
+      },
+      {
+        "ordinal": 2,
+        "name": "node_id",
+        "type_info": "Uuid",
+        "origin": {
+          "Table": {
+            "table": "retention_policies",
+            "name": "node_id"
+          }
+        }
+      },
+      {
+        "ordinal": 3,
+        "name": "revision",
+        "type_info": "Int4",
+        "origin": {
+          "Table": {
+            "table": "retention_policies",
+            "name": "revision"
+          }
+        }
+      },
+      {
+        "ordinal": 4,
+        "name": "trash_days",
+        "type_info": "Int4",
+        "origin": {
+          "Table": {
+            "table": "retention_policies",
+            "name": "trash_days"
+          }
+        }
+      },
+      {
+        "ordinal": 5,
+        "name": "trash_forever",
+        "type_info": "Bool",
+        "origin": {
+          "Table": {
+            "table": "retention_policies",
+            "name": "trash_forever"
+          }
+        }
+      },
+      {
+        "ordinal": 6,
+        "name": "version_keep_last",
+        "type_info": "Int4",
+        "origin": {
+          "Table": {
+            "table": "retention_policies",
+            "name": "version_keep_last"
+          }
+        }
+      },
+      {
+        "ordinal": 7,
+        "name": "version_keep_days",
+        "type_info": "Int4",
+        "origin": {
+          "Table": {
+            "table": "retention_policies",
+            "name": "version_keep_days"
+          }
+        }
+      },
+      {
+        "ordinal": 8,
+        "name": "effective_at",
+        "type_info": "Timestamptz",
+        "origin": {
+          "Table": {
+            "table": "retention_policies",
+            "name": "effective_at"
+          }
+        }
+      },
+      {
+        "ordinal": 9,
+        "name": "created_by",
+        "type_info": "Text",
+        "origin": {
+          "Table": {
+            "table": "retention_policies",
+            "name": "created_by"
+          }
+        }
+      },
+      {
+        "ordinal": 10,
+        "name": "created_at",
+        "type_info": "Timestamptz",
+        "origin": {
+          "Table": {
+            "table": "retention_policies",
+            "name": "created_at"
+          }
+        }
+      }
+    ],
+    "parameters": {
+      "Left": [
+        "Uuid",
+        "Uuid",
+        "Text",
+        "Timestamptz"
+      ]
+    },
+    "nullable": [
+      false,
+      false,
+      true,
+      false,
+      true,
+      false,
+      true,
+      true,
+      false,
+      false,
+      false
+    ]
+  },
+  "hash": "28909ee062e438c1c9e1ee19e019bc9c9c1125db4d6b69f9e59e3613285e3665"
+}

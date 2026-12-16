@@ -10,11 +10,15 @@ const TENANT_NOT_HERE: &str = "RD001";
 /// because the tenant is fenced for a move.
 const READ_ONLY_TRANSACTION: &str = "25006";
 
+/// SQLSTATE raised by the retention triggers (migration 1401): the statement would delete, or
+/// make unreadable, content under a legal hold or a minimum retention.
+const RETAINED: &str = "RD002";
+
 /// A failed query as an [`AppError`]: connection trouble is `unavailable` (retryable), the
 /// tenant gate's refusals are `tenant_not_here` (the router retries once) and `tenant_moving`
-/// (a write while the tenant is fenced), anything else `internal`. Repositories map expected
-/// constraint violations (such as a unique index meaning `name_conflict`) themselves before
-/// falling back to this.
+/// (a write while the tenant is fenced), the retention triggers' is `retained`, anything else
+/// `internal`. Repositories map expected constraint violations (such as a unique index meaning
+/// `name_conflict`) themselves before falling back to this.
 #[allow(
     clippy::needless_pass_by_value,
     reason = "shaped for `map_err(db_err)`"
@@ -28,6 +32,7 @@ pub(crate) fn db_err(err: sqlx::Error) -> AppError {
         sqlx::Error::Database(db) => match db.code().as_deref() {
             Some(TENANT_NOT_HERE) => AppError::tenant_not_here().with_source(message),
             Some(READ_ONLY_TRANSACTION) => AppError::tenant_moving().with_source(message),
+            Some(RETAINED) => AppError::retained().with_source(message),
             _ => AppError::internal(message),
         },
         _ => AppError::internal(message),

@@ -166,6 +166,12 @@ pub const MANIFEST: &[Entry] = &[
     },
     entry("nodes", Rule::Copy, Purge::Tree),
     entry("versions", Rule::Copy, Purge::Cascade),
+    // Retention and legal hold (R19): the policies (their folders are nodes), the holds with
+    // their targets, and the row that counts them.
+    copy("retention_policies"),
+    copy("legal_holds"),
+    copy("legal_hold_targets"),
+    copy("tenant_retention"),
     copy("drive_members"),
     copy("node_stars"),
     copy("permissions"),

@@ -45,6 +45,8 @@ mod ipfs_heartbeats;
 mod ipfs_pins;
 mod jobs;
 mod labels;
+// Retention and legal hold.
+mod legal_holds;
 mod members;
 mod metadata;
 mod metadata_schemas;
@@ -61,6 +63,7 @@ mod remote_pinning;
 mod replica;
 // Phase 8.
 mod residency;
+mod retention;
 mod s3_multipart;
 mod search;
 mod share_index;

@@ -1,0 +1,127 @@
+{
+  "db_name": "PostgreSQL",
+  "query": "UPDATE legal_holds SET released_by = $3, released_at = now(), release_reason = $4\n             WHERE tenant_id = $1 AND id = $2 AND released_at IS NULL\n             RETURNING tenant_id, id, name, reason, placed_by, placed_at, released_by, released_at,\n                       release_reason",
+  "describe": {
+    "columns": [
+      {
+        "ordinal": 0,
+        "name": "tenant_id",
+        "type_info": "Uuid",
+        "origin": {
+          "Table": {
+            "table": "legal_holds",
+            "name": "tenant_id"
+          }
+        }
+      },
+      {
+        "ordinal": 1,
+        "name": "id",
+        "type_info": "Uuid",
+        "origin": {
+          "Table": {
+            "table": "legal_holds",
+            "name": "id"
+          }
+        }
+      },
+      {
+        "ordinal": 2,
+        "name": "name",
+        "type_info": "Text",
+        "origin": {
+          "Table": {
+            "table": "legal_holds",
+            "name": "name"
+          }
+        }
+      },
+      {
+        "ordinal": 3,
+        "name": "reason",
+        "type_info": "Text",
+        "origin": {
+          "Table": {
+            "table": "legal_holds",
+            "name": "reason"
+          }
+        }
+      },
+      {
+        "ordinal": 4,
+        "name": "placed_by",
+        "type_info": "Text",
+        "origin": {
+          "Table": {
+            "table": "legal_holds",
+            "name": "placed_by"
+          }
+        }
+      },
+      {
+        "ordinal": 5,
+        "name": "placed_at",
+        "type_info": "Timestamptz",
+        "origin": {
+          "Table": {
+            "table": "legal_holds",
+            "name": "placed_at"
+          }
+        }
+      },
+      {
+        "ordinal": 6,
+        "name": "released_by",
+        "type_info": "Text",
+        "origin": {
+          "Table": {
+            "table": "legal_holds",
+            "name": "released_by"
+          }
+        }
+      },
+      {
+        "ordinal": 7,
+        "name": "released_at",
+        "type_info": "Timestamptz",
+        "origin": {
+          "Table": {
+            "table": "legal_holds",
+            "name": "released_at"
+          }
+        }
+      },
+      {
+        "ordinal": 8,
+        "name": "release_reason",
+        "type_info": "Text",
+        "origin": {
+          "Table": {
+            "table": "legal_holds",
+            "name": "release_reason"
+          }
+        }
+      }
+    ],
+    "parameters": {
+      "Left": [
+        "Uuid",
+        "Uuid",
+        "Text",
+        "Text"
+      ]
+    },
+    "nullable": [
+      false,
+      false,
+      false,
+      false,
+      false,
+      false,
+      true,
+      true,
+      true
+    ]
+  },
+  "hash": "e0e66b08344b5fb8d4ab073fc13ffe5fbbc4c7eaa62abf51fb9952031b41f50e"
+}

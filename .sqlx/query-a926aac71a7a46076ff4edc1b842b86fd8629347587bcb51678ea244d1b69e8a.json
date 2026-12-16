@@ -1,0 +1,40 @@
+{
+  "db_name": "PostgreSQL",
+  "query": "SELECT active_holds, has_retention FROM tenant_retention\n             WHERE tenant_id = $1 FOR SHARE",
+  "describe": {
+    "columns": [
+      {
+        "ordinal": 0,
+        "name": "active_holds",
+        "type_info": "Int8",
+        "origin": {
+          "Table": {
+            "table": "tenant_retention",
+            "name": "active_holds"
+          }
+        }
+      },
+      {
+        "ordinal": 1,
+        "name": "has_retention",
+        "type_info": "Bool",
+        "origin": {
+          "Table": {
+            "table": "tenant_retention",
+            "name": "has_retention"
+          }
+        }
+      }
+    ],
+    "parameters": {
+      "Left": [
+        "Uuid"
+      ]
+    },
+    "nullable": [
+      false,
+      false
+    ]
+  },
+  "hash": "a926aac71a7a46076ff4edc1b842b86fd8629347587bcb51678ea244d1b69e8a"
+}

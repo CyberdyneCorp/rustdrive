@@ -1,0 +1,25 @@
+{
+  "db_name": "PostgreSQL",
+  "query": "SELECT rustdrive_blob_preserved($1, $2,\n                          CASE WHEN $3 THEN rustdrive_release_grace() ELSE interval '0' END)\n                      AS \"preserved!\"",
+  "describe": {
+    "columns": [
+      {
+        "ordinal": 0,
+        "name": "preserved!",
+        "type_info": "Bool",
+        "origin": "Expression"
+      }
+    ],
+    "parameters": {
+      "Left": [
+        "Uuid",
+        "Uuid",
+        "Bool"
+      ]
+    },
+    "nullable": [
+      null
+    ]
+  },
+  "hash": "76099ec922e25b7e14efca71e0e945c17809e5f52d7a4746aa4bfa600042e05d"
+}
