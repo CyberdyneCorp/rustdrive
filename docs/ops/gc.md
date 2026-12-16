@@ -33,6 +33,14 @@ The keys are listed in [../operations.md](../operations.md#settings)
 - **`enforce`**: blobs and orphan objects are deleted once their grace period is over. A node
   refuses to start in `enforce` with `gc.grace_hours` below 24, naming the key.
 
+`enforce` runs dry, as `dry_run` does, while automatic deletion is stopped: `retention.paused` is
+set, or the database's clock and the worker's disagree
+([retention.md](../retention.md#when-automatic-deletion-stops)). Both singletons check at the start
+of each pass; the `blob.gc pass` log line then says `dry_run: true`. Claimed blobs stay
+`collecting` and are finished once deletion resumes. Pausing matters after a database restore: a
+blob written after the backup has no row in the restored database, so reconciliation would take its
+object for an orphan.
+
 A new installation, or one upgraded to phase 7, should run in `dry_run` first: watch
 `rustdrive_gc_dry_run_bytes` and the `blob.gc pass` log lines for a few days, check that what
 would be reclaimed matches what was deleted, then set `gc.mode = "enforce"` on the workers and
