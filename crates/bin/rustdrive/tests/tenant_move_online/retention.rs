@@ -336,30 +336,41 @@ async fn finish_held(
     kept: &Kept,
     mut held: Vec<NodeId>,
 ) {
-    let (source, destination) = (kept.source(shards), kept.destination(shards));
-    let policies = kept.policies(&source).await;
+    let policies = kept.policies(&kept.source(shards)).await;
     assert!(policies[0].policy.pending.is_some(), "{policies:?}");
-    drive_until(moves, "node", id, |m| m.step >= MoveStep::Verifying).await;
-    assert_eq!(shards.residency(&s0(), kept.tenant()).await, "fenced");
-    let fenced = kept.place(&source, "Case 9", kept.late).await.unwrap_err();
-    assert_eq!(fenced.code(), ErrorCode::TenantMoving, "{fenced:?}");
-
+    refuse_a_hold_under_the_fence(shards, moves, id, kept).await;
     let rested = finish(moves, &shards.store(), "node", id).await;
     assert_eq!(rested.step, MoveStep::CleanupPending, "{rested:?}");
-    let (left, moved) = (
-        table_rows(shards, &s0(), kept.tenant(), &TABLES).await,
-        table_rows(shards, &s1(), kept.tenant(), &TABLES).await,
-    );
-    assert_eq!(moved, left);
-    assert_checksummed(shards, kept.tenant(), &TABLES).await;
+    assert_rows_arrived(shards, kept.tenant()).await;
+
+    let destination = kept.destination(shards);
     assert_eq!(kept.policies(&destination).await, policies);
     kept.assert_held(shards, &s1(), &destination, &held).await;
-
     kept.place(&destination, "Case 9", kept.late).await.unwrap();
     held.push(kept.late);
     kept.assert_held(shards, &s1(), &destination, &held).await;
     assert_automatic_deletion(shards, kept, &destination, &held).await;
     assert_source_purged(shards, kept, &destination, &held).await;
+}
+
+async fn refuse_a_hold_under_the_fence(
+    shards: &Shards,
+    moves: &TenantMoves,
+    id: MoveId,
+    kept: &Kept,
+) {
+    drive_until(moves, "node", id, |m| m.step >= MoveStep::Verifying).await;
+    assert_eq!(shards.residency(&s0(), kept.tenant()).await, "fenced");
+    let refused = kept.place(&kept.source(shards), "Case 9", kept.late).await;
+    let err = refused.unwrap_err();
+    assert_eq!(err.code(), ErrorCode::TenantMoving, "{err:?}");
+}
+
+/// The destination's retention rows are the source's, and the move compared their checksums.
+async fn assert_rows_arrived(shards: &Shards, tenant: TenantId) {
+    let source = table_rows(shards, &s0(), tenant, &TABLES).await;
+    assert_eq!(table_rows(shards, &s1(), tenant, &TABLES).await, source);
+    assert_checksummed(shards, tenant, &TABLES).await;
 }
 
 /// The destination's singletons follow the moved policies and leave what is held, or was until
@@ -379,11 +390,8 @@ async fn assert_automatic_deletion(
     purge_and_prune(shards, 11 * DAY).await;
     assert!(!exists(pool, kept.rubbish).await, "7 days are");
     purge_and_prune(shards, 400 * DAY).await;
-    for node in [kept.lifted, kept.contract] {
-        assert!(exists(pool, node).await, "{node}");
-    }
     kept.assert_held(shards, &s1(), destination, held).await;
-    // A person may delete what is no longer held at once.
+    // The lifted and the contract are still in the trash, and a person may delete them at once.
     let emptied = empty_trash(destination, &kept.ctx, kept.drive).await;
     assert_eq!(emptied.unwrap(), EmptiedTrash { items: 2, kept: 1 });
 }

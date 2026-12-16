@@ -140,10 +140,10 @@ impl Gate {
         let s3 = Protocol::new(&member, AccessKeyKind::S3, s3_url).await;
         let dav = Protocol::new(&member, AccessKeyKind::Webdav, dav_url).await;
         let (drive, root) = personal_drive(&member).await;
-        let held = folder(&member, root, "held").await;
-        let file = upload(&member, held, "held.txt", VERSIONS[0]).await;
+        let evidence = folder(&member, root, "held").await;
+        let file = upload(&member, evidence, "held.txt", VERSIONS[0]).await;
         new_version(&member, file, VERSIONS[1]).await;
-        let hold = place_hold(&counsel, "Case 7", &[held]).await;
+        let hold = place_hold(&counsel, "Case 7", &[evidence]).await;
         let gate = Self {
             node,
             office,
@@ -153,7 +153,7 @@ impl Gate {
             dav,
             drive,
             root,
-            folder: held,
+            folder: evidence,
             file,
             hold,
         };
@@ -204,10 +204,6 @@ impl Gate {
 
     async fn held_rows(&self) -> i64 {
         self.sql(&format!("{HELD_ROWS}'{}'", self.file)).await
-    }
-
-    async fn has_one_version(&self, file: Uuid) -> Option<()> {
-        (versions(&self.member, file).await.len() == 1).then_some(())
     }
 
     async fn is_gone(&self, file: Uuid) -> Option<()> {
@@ -298,12 +294,7 @@ impl Gate {
         // The same content again shares the held blob: only its staged copy goes.
         let twin = upload(member, self.root, "twin.txt", VERSIONS[0]).await;
         member.delete_file(twin).await.unwrap();
-        let session = NewUpload {
-            target: UploadTarget::NewVersion { file_id: self.file },
-            length: 10,
-            mime_type: None,
-        };
-        let session = member.create_upload(&session).await.unwrap();
+        let session = self.open_an_upload().await;
         member.terminate_upload(session).await.unwrap();
         self.an_infected_upload_is_deleted().await;
         self.assert_intact("deletions around it").await;
@@ -335,10 +326,7 @@ impl Gate {
         assert_eq!(large.status(), Some(413), "{large}");
         send(EICAR.into()).await.unwrap();
         let received = "SELECT count(*) FROM nodes WHERE name = 'receipt.txt'";
-        until("the infected upload to go", || async {
-            (self.sql(received).await == 0).then_some(())
-        })
-        .await;
+        self.until_none(received).await;
         let request = created.request.id;
         self.member.delete_file_request(request).await.unwrap();
     }
@@ -443,49 +431,72 @@ impl Gate {
     /// P7, P10, P18 and P22, all due at the next start: the trash purge and version pruning by a
     /// policy of a day and one version, blob GC and the upload expiry take what nothing keeps.
     async fn automatic_deletion(&mut self) {
-        let member = &self.member;
-        let free = upload(member, self.root, "old.txt", "free one").await;
-        new_version(member, free, "free two").await;
-        let rubbish = upload(member, self.root, "rubbish.txt", "rubbish").await;
-        let session = NewUpload {
-            target: UploadTarget::NewVersion { file_id: self.file },
-            length: 10,
-            mime_type: None,
-        };
-        member.create_upload(&session).await.unwrap();
         self.keep_a_day_and_one_version().await;
+        let versioned = self.file_with_two_versions("old.txt").await;
+        let rubbish = upload(&self.member, self.root, "rubbish.txt", "rubbish").await;
+        self.open_an_upload().await;
         for file in [self.file, rubbish] {
-            member.trash_file(file).await.unwrap();
+            self.member.trash_file(file).await.unwrap();
         }
         let unreferenced = "SELECT count(*) FROM blobs WHERE refcount = 0";
         assert!(self.sql(unreferenced).await > 0, "blob GC has work");
         self.age_everything().await;
         self.restart().await;
-
-        until("the rubbish to be purged", || self.is_gone(rubbish)).await;
-        until("the free version to be pruned", || {
-            self.has_one_version(free)
-        })
-        .await;
-        assert_eq!(contents(&self.member, free).await, ["free two"]);
-        until("the aged blobs to be collected", || async {
-            let aged = "SELECT count(*) FROM blobs
-                        WHERE refcount = 0 AND gc_candidate_at < now() - interval '2 days'";
-            (self.sql(aged).await == 0).then_some(())
-        })
-        .await;
-        until("the upload to expire", || async {
-            (self.sql("SELECT count(*) FROM uploads").await == 0).then_some(())
-        })
-        .await;
+        self.assert_first_passes(versioned, rubbish).await;
         self.assert_trashed_whole("automatic deletion").await;
-        // Out of the trash, its old versions are due as well: one more pass over them.
-        let next = upload(&self.member, self.root, "next.txt", "next one").await;
-        new_version(&self.member, next, "next two").await;
+        self.prune_again().await;
+    }
+
+    async fn assert_first_passes(&self, versioned: Uuid, rubbish: Uuid) {
+        until("the rubbish to be purged", || self.is_gone(rubbish)).await;
+        self.assert_pruned(versioned).await;
+        // The purge released newer ones, whose day of grace has only begun.
+        self.until_none(
+            "SELECT count(*) FROM blobs
+             WHERE refcount = 0 AND gc_candidate_at < now() - interval '2 days'",
+        )
+        .await;
+        self.until_none("SELECT count(*) FROM uploads").await;
+    }
+
+    /// Out of the trash, the held file's old versions are due as well: one more pass over them.
+    async fn prune_again(&mut self) {
+        let versioned = self.file_with_two_versions("next.txt").await;
         self.age_everything().await;
         self.restart().await;
-        until("another pruning", || self.has_one_version(next)).await;
+        self.assert_pruned(versioned).await;
         self.assert_intact("pruning").await;
+    }
+
+    async fn file_with_two_versions(&self, name: &str) -> Uuid {
+        let file = upload(&self.member, self.root, name, "old").await;
+        new_version(&self.member, file, "new").await;
+        file
+    }
+
+    async fn assert_pruned(&self, file: Uuid) {
+        until("the old version to be pruned", || async {
+            (versions(&self.member, file).await.len() == 1).then_some(())
+        })
+        .await;
+        assert_eq!(contents(&self.member, file).await, ["new"]);
+    }
+
+    /// A resumable upload to the held file that nobody finishes.
+    async fn open_an_upload(&self) -> Uuid {
+        let session = NewUpload {
+            target: UploadTarget::NewVersion { file_id: self.file },
+            length: 10,
+            mime_type: None,
+        };
+        self.member.create_upload(&session).await.unwrap()
+    }
+
+    async fn until_none(&self, count: &str) {
+        until(count, || async {
+            (self.sql(count).await == 0).then_some(())
+        })
+        .await;
     }
 
     async fn keep_a_day_and_one_version(&self) {
@@ -496,7 +507,7 @@ impl Gate {
         };
         let preview = PreviewRetentionRequest {
             scope: TENANT_SCOPE.into(),
-            rules: rules.clone(),
+            rules,
         };
         let preview = self
             .counsel

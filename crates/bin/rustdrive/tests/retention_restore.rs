@@ -25,7 +25,7 @@ use std::time::Duration;
 use rustdrive_client::Client;
 use rustdrive_client::types::admin::AuditQuery;
 use rustdrive_client::types::legal_holds::{
-    AddHoldTargetsRequest, HoldOn, LegalHold, ReleaseHoldRequest,
+    AddHoldTargetsRequest, HoldOn, LegalHold, ListHoldsQuery, ReleaseHoldRequest,
 };
 use rustdrive_client::types::retention::{
     Forever, PutRetentionPolicyRequest, RetentionRules, TrashDays,
@@ -366,7 +366,10 @@ async fn a_restore_to_before_a_hold_loses_nothing_that_was_held() {
     first_passes(&node, &["trash.purge", "versions.prune", "blob.gc"]).await;
     assert_all_here(&member, &files.trashed()[..4]).await;
     assert_held(&member, &files).await;
-    let holds = counsel.list_legal_holds(&Default::default()).await.unwrap();
+    let holds = counsel
+        .list_legal_holds(&ListHoldsQuery::default())
+        .await
+        .unwrap();
     assert_eq!(holds.holds.len(), 2, "{holds:?}");
     let page = PageQuery::default();
     let targets = counsel.list_legal_hold_targets(holds.holds[0].id, &page);
