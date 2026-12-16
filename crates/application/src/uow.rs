@@ -38,7 +38,7 @@ use crate::ports::{
     EgressSettingsRepo, HookBindingRepo, HookComponentRepo, HookRunRepo, WebhookDeliveryRepo,
     WebhookRepo,
 };
-use crate::ports::{LegalHoldRepo, RetentionRepo};
+use crate::ports::{LegalHoldRepo, RetentionDue, RetentionRepo};
 use crate::ports::{QuotaRepo, UsageRepo, UsageReports, UsageSnapshotRepo};
 
 #[async_trait]
@@ -155,6 +155,8 @@ pub trait Tx: Send {
     // Retention and legal hold.
     /// Retention policies, the deletion lock and what is preserved.
     fn retention(&mut self) -> &mut dyn RetentionRepo;
+    /// What the retention policies let the background jobs delete.
+    fn retention_due(&mut self) -> &mut dyn RetentionDue;
     /// Legal holds and their targets.
     fn legal_holds(&mut self) -> &mut dyn LegalHoldRepo;
 

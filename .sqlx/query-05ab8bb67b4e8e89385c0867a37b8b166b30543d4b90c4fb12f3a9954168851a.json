@@ -1,0 +1,21 @@
+{
+  "db_name": "PostgreSQL",
+  "query": "SELECT count(*) AS \"holds!\" FROM legal_holds\n               WHERE released_at IS NULL\n                 AND tenant_id IN (SELECT tenant_id FROM tenant_residency WHERE state = 'active')",
+  "describe": {
+    "columns": [
+      {
+        "ordinal": 0,
+        "name": "holds!",
+        "type_info": "Int8",
+        "origin": "Expression"
+      }
+    ],
+    "parameters": {
+      "Left": []
+    },
+    "nullable": [
+      null
+    ]
+  },
+  "hash": "05ab8bb67b4e8e89385c0867a37b8b166b30543d4b90c4fb12f3a9954168851a"
+}

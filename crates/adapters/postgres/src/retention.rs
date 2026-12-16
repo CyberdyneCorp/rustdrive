@@ -467,4 +467,26 @@ impl RetentionRepo for PgTx {
             .filter(|s| !s.rules.is_empty())
             .collect())
     }
+
+    async fn ways_up(
+        &mut self,
+        tenant: TenantId,
+        folders: &[NodeId],
+    ) -> Result<Vec<Vec<NodeId>>, AppError> {
+        let folders: Vec<Uuid> = folders.iter().map(NodeId::as_uuid).collect();
+        let ways = sqlx::query_scalar!(
+            r#"SELECT array(SELECT l.label::uuid
+                            FROM unnest(string_to_array(path::text, '.'))
+                                 WITH ORDINALITY AS l (label, depth)
+                            ORDER BY l.depth DESC) AS "way!"
+               FROM nodes WHERE tenant_id = $1 AND id = ANY($2)"#,
+            tenant.as_uuid(),
+            &folders,
+        )
+        .fetch_all(self.conn())
+        .await
+        .map_err(db_err)?;
+        let node = |way: Vec<Uuid>| way.into_iter().map(NodeId::from_uuid).collect();
+        Ok(ways.into_iter().map(node).collect())
+    }
 }

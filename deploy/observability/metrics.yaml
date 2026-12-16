@@ -40,6 +40,7 @@ owners:
   W2-VERIFY: phase 9, the online move's verification after cut-over (tenancy/moves/online/post_verify.rs)
   tui-console: the read-only operator API (interfaces/http/src/auth/operator.rs)
   quotas: change quotas-usage-metering, plan sync, reconcile and refusals (application/src/quota/metrics.rs)
+  retention: change retention-legal-hold-worm, pause, clock guard, pruning, holds and refusals (application/src/retention/metrics.rs)
 
 metrics:
   # HTTP requests (the layer in interfaces/http/src/metrics_layer.rs), recorded on every role that
@@ -362,6 +363,49 @@ metrics:
     owner: quotas
     condition: the reconcile visited a tenant on this node
     help: Duration of one tenant's usage reconcile
+
+  # Retention and legal hold (application/src/retention/metrics.rs). The gauges are each worker's
+  # view of a shard it serves, set when a job asks whether it may delete and at a scrape (at most
+  # every 15 s): every worker compares the database's clock with its own, so read them with max().
+  # No label names a tenant or a hold.
+  - name: rustdrive_retention_refusals_total
+    type: counter
+    unit: none
+    labels: [path]
+    label_values:
+      path: [node_delete, version_delete, node_undo, blob_shred, tenant_shred, trash_purge, version_prune]
+    roles: [api, s3, dav, mcp, worker]
+    owner: retention
+    condition: a deletion was refused on this node (a worker lists every path at 0 from its start)
+    help: Deletions refused because the content is preserved, by path
+  - name: rustdrive_versions_pruned_total
+    type: counter
+    unit: none
+    labels: []
+    roles: [worker]
+    owner: retention
+    help: Versions deleted by version pruning
+  - name: rustdrive_legal_holds_active
+    type: gauge
+    unit: none
+    labels: [shard]
+    roles: [worker]
+    owner: retention
+    help: Legal holds not lifted, by shard
+  - name: rustdrive_retention_paused
+    type: gauge
+    unit: none
+    labels: [shard]
+    roles: [worker]
+    owner: retention
+    help: 1 while retention.paused stops automatic deletion on this worker, 0 otherwise
+  - name: rustdrive_retention_clock_skew_seconds
+    type: gauge
+    unit: seconds
+    labels: [shard]
+    roles: [worker]
+    owner: retention
+    help: How far the database's clock is from this worker's, or behind where it was
 
   # Database pools (postgres/src/db.rs).
   - name: rustdrive_db_pool_connections

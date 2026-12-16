@@ -6,6 +6,8 @@
 //! (`crates/adapters/postgres/tests/retention.rs`). Each case gets a fresh database with the
 //! tenant of [`World`], seeded through the ports.
 
+pub mod due;
+
 use std::sync::Arc;
 
 use rustdrive_domain::retention::{

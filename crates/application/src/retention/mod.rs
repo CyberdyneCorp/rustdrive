@@ -1,10 +1,20 @@
-//! Retention and legal hold (change `retention-legal-hold-worm`): the settings, and the contract
-//! suite of the two repositories.
+//! Retention and legal hold (change `retention-legal-hold-worm`): the settings, the switch of
+//! automatic deletion, the metrics, and the contract suites of the repositories.
 //!
-//! [`RetentionSettings`] is `retention.*`. `contract` (feature `fakes`) is the suite every adapter
-//! of [`RetentionRepo`](crate::ports::RetentionRepo) and
-//! [`LegalHoldRepo`](crate::ports::LegalHoldRepo) passes. The rules are in
+//! [`RetentionSettings`] is `retention.*`. [`AutomaticDeletion`] says whether the background jobs
+//! may delete. `contract` (feature `fakes`) is the suite every adapter of
+//! [`RetentionRepo`](crate::ports::RetentionRepo) and
+//! [`LegalHoldRepo`](crate::ports::LegalHoldRepo) passes, `contract::due` that
+//! of [`RetentionDue`](crate::ports::RetentionDue). The rules are in
 //! [`rustdrive_domain::retention`] and [`rustdrive_domain::legal_hold`].
+
+mod automatic;
+pub mod metrics;
+#[cfg(test)]
+pub(crate) mod testing;
+
+pub(crate) use automatic::allows;
+pub use automatic::{AutomaticDeletion, Stopped};
 
 #[cfg(any(test, feature = "fakes"))]
 pub mod contract;

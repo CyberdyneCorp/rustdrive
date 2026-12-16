@@ -140,4 +140,12 @@ pub trait RetentionRepo: Send {
         node: NodeId,
         at: Timestamp,
     ) -> Result<Vec<ScopedRules>, AppError>;
+
+    /// The way up of each folder in `folders`: the folder, then its ancestors up to its drive's
+    /// root. One that does not exist is left out; the order is not `folders`'.
+    async fn ways_up(
+        &mut self,
+        tenant: TenantId,
+        folders: &[NodeId],
+    ) -> Result<Vec<Vec<NodeId>>, AppError>;
 }

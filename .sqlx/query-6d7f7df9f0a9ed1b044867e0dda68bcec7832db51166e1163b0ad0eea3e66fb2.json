@@ -1,0 +1,33 @@
+{
+  "db_name": "PostgreSQL",
+  "query": "WITH place AS (SELECT path FROM nodes WHERE tenant_id = $1 AND id = $2),\n                    due AS MATERIALIZED (\n                        SELECT n.id FROM nodes n\n                        WHERE n.tenant_id = $1 AND n.trash_root_id = n.id AND NOT n.purging\n                          AND ($2::uuid IS NULL OR EXISTS (\n                              SELECT 1 FROM place\n                              WHERE n.path <@ place.path OR place.path <@ n.path))\n                          AND rustdrive_trash_expired($1, n.id, n.path, n.trashed_at, $3, $4)\n                    )\n               SELECT (SELECT count(*) FROM due) AS \"items!\",\n                      (SELECT coalesce(sum(v.size), 0)::bigint\n                       FROM due\n                       JOIN nodes n ON n.tenant_id = $1 AND n.trash_root_id = due.id\n                       JOIN versions v ON v.tenant_id = $1 AND v.node_id = n.id) AS \"bytes!\"",
+  "describe": {
+    "columns": [
+      {
+        "ordinal": 0,
+        "name": "items!",
+        "type_info": "Int8",
+        "origin": "Expression"
+      },
+      {
+        "ordinal": 1,
+        "name": "bytes!",
+        "type_info": "Int8",
+        "origin": "Expression"
+      }
+    ],
+    "parameters": {
+      "Left": [
+        "Uuid",
+        "Uuid",
+        "Timestamptz",
+        "Float8"
+      ]
+    },
+    "nullable": [
+      null,
+      null
+    ]
+  },
+  "hash": "6d7f7df9f0a9ed1b044867e0dda68bcec7832db51166e1163b0ad0eea3e66fb2"
+}

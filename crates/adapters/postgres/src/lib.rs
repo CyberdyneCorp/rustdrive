@@ -64,6 +64,7 @@ mod replica;
 // Phase 8.
 mod residency;
 mod retention;
+mod retention_due;
 mod s3_multipart;
 mod search;
 mod share_index;

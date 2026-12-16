@@ -249,16 +249,6 @@ pub trait TreeRepo: Send {
         root: NodeId,
     ) -> Result<bool, AppError>;
 
-    /// Every node being deleted in parts ([`Self::mark_purging`]) whatever its age, then trash
-    /// roots trashed before `cutoff`, oldest first, at most `limit` in all, in any tenant: the
-    /// retention purge singleton's work list. One of the two cross-tenant reads of this port,
-    /// with [`Self::quarantined_before`].
-    async fn trash_roots_before(
-        &mut self,
-        cutoff: Timestamp,
-        limit: u16,
-    ) -> Result<Vec<(TenantId, NodeId)>, AppError>;
-
     /// Hides `id` until its virus scan passes. A file-request upload calls it in the
     /// transaction that inserts the node, next to enqueueing the `virus_scan` job. Only there:
     /// listings may read a replica (phase 7, S7), which replays whole transactions, so a node

@@ -1,0 +1,24 @@
+{
+  "db_name": "PostgreSQL",
+  "query": "SELECT array(SELECT l.label::uuid\n                            FROM unnest(string_to_array(path::text, '.'))\n                                 WITH ORDINALITY AS l (label, depth)\n                            ORDER BY l.depth DESC) AS \"way!\"\n               FROM nodes WHERE tenant_id = $1 AND id = ANY($2)",
+  "describe": {
+    "columns": [
+      {
+        "ordinal": 0,
+        "name": "way!",
+        "type_info": "UuidArray",
+        "origin": "Expression"
+      }
+    ],
+    "parameters": {
+      "Left": [
+        "Uuid",
+        "UuidArray"
+      ]
+    },
+    "nullable": [
+      null
+    ]
+  },
+  "hash": "46a58a02013514a148902af7c924b0629c9ae3735e812796f554790ae0dd99b0"
+}

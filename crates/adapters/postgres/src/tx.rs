@@ -408,6 +408,10 @@ impl Tx for PgTx {
         self
     }
 
+    fn retention_due(&mut self) -> &mut dyn rustdrive_application::ports::RetentionDue {
+        self
+    }
+
     fn legal_holds(&mut self) -> &mut dyn rustdrive_application::ports::LegalHoldRepo {
         self
     }

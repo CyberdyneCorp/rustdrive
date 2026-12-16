@@ -35,6 +35,8 @@ pub struct RetentionTable {
     pub targets: Vec<(TenantId, HoldId, HeldTarget)>,
     /// Tenants with `has_retention`.
     pub retained: std::collections::BTreeSet<TenantId>,
+    /// How far the fake database's clock is ahead of the world's, for the clock guard.
+    pub database_ahead: time::Duration,
 }
 
 impl RetentionTable {
@@ -75,7 +77,12 @@ impl RetentionTable {
             .filter(move |r| r.tenant == tenant && r.scope == scope)
     }
 
-    fn policy(&self, tenant: TenantId, scope: PolicyScope, at: Timestamp) -> ScopePolicy {
+    pub(super) fn policy(
+        &self,
+        tenant: TenantId,
+        scope: PolicyScope,
+        at: Timestamp,
+    ) -> ScopePolicy {
         let latest = |pending: bool| {
             self.revisions(tenant, scope)
                 .rfind(|r| (r.effective_at > at) == pending)
@@ -105,7 +112,7 @@ impl RetentionTable {
 }
 
 /// One coverage question over the fake state.
-struct Coverage<'a> {
+pub(super) struct Coverage<'a> {
     state: &'a FakeState,
     tenant: TenantId,
     deletion: Deletion,
@@ -164,7 +171,7 @@ impl Coverage<'_> {
                 .any(|v| v.node == node.id && self.creator_held(&v.created_by))
     }
 
-    fn subtree_preserved(&self, top: NodeId) -> bool {
+    pub(super) fn subtree_preserved(&self, top: NodeId) -> bool {
         self.state
             .tree
             .nodes
@@ -174,7 +181,7 @@ impl Coverage<'_> {
             .any(|n| self.node_preserved(n))
     }
 
-    fn version_preserved(&self, version: &Version) -> bool {
+    pub(super) fn version_preserved(&self, version: &Version) -> bool {
         self.node(version.node).is_some_and(|node| {
             !self.state.tree.quarantined.contains(&node.id)
                 && (self.creator_held(&version.created_by) || self.place_held(node))
@@ -195,7 +202,7 @@ impl Coverage<'_> {
 }
 
 /// `id` and the folders above it, nearest first; empty when it does not exist.
-fn lineage(state: &FakeState, tenant: TenantId, id: NodeId) -> Vec<NodeId> {
+pub(super) fn lineage(state: &FakeState, tenant: TenantId, id: NodeId) -> Vec<NodeId> {
     let mut place = Vec::new();
     let mut next = Some(id);
     while let Some(node) = next.and_then(|id| state.tree.find(tenant, id)) {
@@ -206,7 +213,7 @@ fn lineage(state: &FakeState, tenant: TenantId, id: NodeId) -> Vec<NodeId> {
 }
 
 impl FakeTx {
-    fn coverage(&mut self, tenant: TenantId, deletion: Deletion) -> Coverage<'_> {
+    pub(super) fn coverage(&mut self, tenant: TenantId, deletion: Deletion) -> Coverage<'_> {
         let now = self.now();
         Coverage {
             state: self.state(),
@@ -347,6 +354,16 @@ impl RetentionRepo for FakeTx {
                 (!rules.is_empty()).then_some(ScopedRules { scope, rules })
             })
             .collect())
+    }
+
+    async fn ways_up(
+        &mut self,
+        tenant: TenantId,
+        folders: &[NodeId],
+    ) -> Result<Vec<Vec<NodeId>>, AppError> {
+        let state = self.state();
+        let ways = folders.iter().map(|f| lineage(state, tenant, *f));
+        Ok(ways.filter(|way| !way.is_empty()).collect())
     }
 }
 
