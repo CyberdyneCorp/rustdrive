@@ -32,6 +32,8 @@ Every query of the `AuthzPort` and of every repository is scoped to the caller's
 | `drive.storage.arweave_upload` | Archive a file's encrypted blob, or an anchor-only proof, to Arweave, charged to tenant credits (`/v1/files/{fileId}/arweave`, phase 6); also needs `write` access to the file | yes | no | no |
 | `drive.site.publish` | Publish, republish and unpublish a folder as a public website, the one way plaintext leaves Rustdrive (`/v1/folders/{folderId}/site`, phase 6); also needs `manage` access to the folder | yes | no | no |
 | `drive.admin.quotas` | Set and clear per-user storage caps, refresh the tenant's plan and read every user's usage (the tenant's limit itself is set only by operators) ([quotas.md](quotas.md)); also needs the `rustdrive:admin` scope | yes | no | no |
+| `drive.admin.retention` | Read and change retention policies: how long trash and old versions are kept, for the tenant, a drive or a folder. A drive's organizers do not get it, because a policy deletes other people's content; also needs the `rustdrive:admin` scope | yes | no | no |
+| `drive.admin.legal_hold` | Place, list and lift legal holds. It gives no access to the held content. A role of its own in Pyloros can grant it to people who are not administrators; the `admin` role always holds it, as it holds every product permission; also needs the `rustdrive:admin` scope | yes | no | no |
 
 A token's `org_permissions` can grant any of them on top of the table. A caller without the permission gets **403** `forbidden` and an `authz.denied` event (below).
 

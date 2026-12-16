@@ -61,3 +61,28 @@ abort them with `rustdrive migrate --abort-online-moves`
   lock that blocks writes to `versions`.
 - The four tables are tenant rows: a tenant move copies them (rule `Copy`) and an online move
   replicates them.
+
+## Retention and legal hold (shard migrations 1400–1401)
+
+| | What changes |
+| --- | --- |
+| 1400 | Creates `tenant_retention`, `retention_policies`, `legal_holds` and `legal_hold_targets`, and gives every tenant its `tenant_retention` row. A trigger on `tenants` adds the row of every later tenant, also of one a pod of the previous release creates during the rollout. |
+| 1401 | The functions that say what a hold covers, and the triggers that refuse to delete it: `BEFORE DELETE` on `nodes` and `versions`, `BEFORE UPDATE` on `blobs` (the wrapped key erased) and `tenant_keks` (a key destroyed), and on the hold tables anything but adding rows and lifting a hold once. |
+
+- An upgrade creates no policy and no hold, so nothing is deleted, kept or refused that was not
+  before.
+- 1400 waits at most 10 s for its locks on `tenants` and `nodes`, 1401 at most 2 s for each of
+  `nodes`, `versions`, `blobs` and `tenant_keks`; both hold them, which blocks writes to those
+  tables, until they commit, milliseconds later. A run that times out changes nothing: run
+  `rustdrive migrate` again.
+- Place holds only once every pod runs the new release. The triggers protect held content from
+  older pods too, but those answer a refused deletion with `500` instead of `409 retained`.
+- Going back to the previous release keeps the tables and the triggers: existing holds stay in
+  force.
+- The triggers bind the API role `rustdrive_api`, which cannot disable them. They do not bind
+  someone who connects as the owner of the tables and disables them.
+- The four tables are tenant rows: a tenant move copies them (rule `Copy`) and an online move
+  replicates them. On a shard where the tenant is `importing` or `departed` the triggers let the
+  move's clean-up and the departed purge delete.
+- Tests: `crates/adapters/postgres/tests/migrations_retention.rs` (a populated shard, plain SQL
+  as the API role) and `retention.rs`.
