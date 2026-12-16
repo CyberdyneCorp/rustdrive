@@ -305,6 +305,10 @@ fn write_retry(f: &mut fmt::Formatter<'_>, retry_after: Option<Duration>) -> fmt
     }
 }
 
+/// What a refused deletion says (409 `retained`). It is fixed here, so whatever the server's
+/// detail, the text never tells why the content is kept.
+const RETAINED: &str = "this content is kept by your organization's retention rules";
+
 impl From<rustdrive_client::Error> for RemoteError {
     fn from(error: rustdrive_client::Error) -> Self {
         if let Some(problem) = error.problem() {
@@ -366,6 +370,10 @@ fn from_problem(
         ErrorCode::Unavailable | ErrorCode::RoleClaimsMissing => {
             RemoteError::Unavailable { retry_after }
         }
+        ErrorCode::Retained => RemoteError::Rejected {
+            status,
+            message: RETAINED.to_owned(),
+        },
         _ if status == 503 => RemoteError::Unavailable { retry_after },
         _ => RemoteError::Rejected { status, message },
     }
@@ -700,6 +708,16 @@ mod tests {
         );
         let anonymous = RemoteError::from(problem(ErrorCode::QuotaExceeded, 507, None));
         assert_eq!(anonymous.to_string(), "quota exceeded");
+    }
+
+    #[test]
+    fn a_retained_refusal_never_tells_why() {
+        let detail = Some("held by the legal hold Case 7");
+        let mapped = RemoteError::from(problem(ErrorCode::Retained, 409, detail));
+        assert_eq!(
+            mapped.to_string(),
+            "this content is kept by your organization's retention rules (HTTP 409)"
+        );
     }
 
     #[test]

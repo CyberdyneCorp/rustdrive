@@ -471,3 +471,144 @@ async fn usage_shows_the_plan_and_sets_and_clears_a_users_cap() {
     forbidden(&member.list_user_usage(None).await);
     forbidden(&member.set_cap("alice".into(), 1).await);
 }
+
+/// Alice's personal drive with a file in two versions, for the retention tests.
+async fn kept_drive(world: &FakeWorld) -> (Uuid, Uuid, Uuid) {
+    use rustdrive_application::usecases::upload::target_from;
+    use rustdrive_application::usecases::upload::testing::{upload_bytes, upload_to};
+    provision_keys(world).await;
+    world.join("alice").await;
+    let (_, root) = world.personal_drive("alice").await;
+    let alice = world.ctx("alice");
+    let file = upload_bytes(world, &alice, root.id, "a.txt", b"0123456789").await;
+    let target = target_from(None, None, Some(file.node.id)).unwrap();
+    upload_to(world, &alice, target, b"abcdefghij").await;
+    (
+        root.id.as_uuid(),
+        file.node.id.as_uuid(),
+        file.version.id.as_uuid(),
+    )
+}
+
+#[tokio::test]
+async fn a_shorter_policy_is_previewed_confirmed_and_cancelled() {
+    use crate::remote::admin::types::{
+        PolicyChange, PolicyOutcome, PolicyScope, Rules, Source, TrashPeriod,
+    };
+    let Served {
+        world,
+        admin,
+        member,
+        ..
+    } = admin_and_member().await;
+    let (root, file, _) = kept_drive(&world).await;
+    let organization = PolicyScope::Organization;
+
+    let listed = admin.list_policies().await.unwrap();
+    assert_eq!(listed.len(), 1);
+    assert_eq!(listed[0].rules, Rules::default());
+    assert_eq!(listed[0].effective.trash.source, Source::Installation);
+
+    let rules = Rules {
+        trash: Some(TrashPeriod::Forever),
+        keep_last: Some(1),
+        keep_days: None,
+    };
+    let unconfirmed = PolicyChange {
+        scope: organization,
+        rules,
+        token: None,
+    };
+    let refused = admin.put_policy(unconfirmed.clone()).await.unwrap();
+    assert_eq!(refused, PolicyOutcome::PreviewAgain);
+
+    let preview = admin.preview_policy(organization, rules).await.unwrap();
+    assert!(preview.shortens);
+    assert_eq!((preview.due.versions, preview.due.version_bytes), (1, 10));
+    assert!(preview.expires_at.is_some());
+    let confirmed = PolicyChange {
+        token: preview.token,
+        ..unconfirmed
+    };
+    let PolicyOutcome::Stored(stored) = admin.put_policy(confirmed).await.unwrap() else {
+        panic!("the preview was just made");
+    };
+    let waiting = stored.waiting.expect("it waits");
+    assert_eq!((waiting.rules, waiting.by.as_str()), (rules, "root"));
+    assert_eq!(waiting.effective_at, preview.effective_at);
+    assert_eq!(stored.rules, Rules::default(), "the old rules still apply");
+    admin.cancel_policy_change(organization).await.unwrap();
+    let again = admin.cancel_policy_change(organization).await;
+    assert!(matches!(again, Err(RemoteError::NotFound)), "{again:?}");
+
+    // A longer period applies at once, and a folder names where its values come from.
+    let longer = PolicyChange {
+        scope: PolicyScope::Folder(root),
+        rules: Rules {
+            trash: Some(TrashPeriod::Days(90)),
+            ..Rules::default()
+        },
+        token: None,
+    };
+    let stored = admin.put_policy(longer.clone()).await.unwrap();
+    assert!(matches!(stored, PolicyOutcome::Stored(p) if p.rules == longer.rules));
+    let folder = admin.policy(longer.scope).await.unwrap();
+    assert_eq!(folder.effective.trash.source, Source::Policy(longer.scope));
+    assert!(admin.policy(PolicyScope::Folder(file)).await.is_err());
+
+    forbidden(&member.list_policies().await);
+    forbidden(&member.preview_policy(organization, rules).await);
+}
+
+#[tokio::test]
+async fn a_hold_is_placed_extended_and_lifted_and_its_refusals_do_not_name_it() {
+    use crate::remote::admin::types::{HoldOn, NewHold};
+    let Served {
+        world,
+        admin,
+        member,
+        ..
+    } = admin_and_member().await;
+    let (root, file, version) = kept_drive(&world).await;
+
+    let new = NewHold {
+        name: "Case 7".into(),
+        reason: "dispute".into(),
+        targets: vec![HoldOn::Node(file)],
+    };
+    let placed = admin.place_hold(new.clone()).await.unwrap();
+    assert_eq!((placed.added, placed.hold.targets), (1, 1));
+    assert_eq!(placed.partly_deleted, []);
+    let hold = placed.hold.id;
+
+    // The one deletion the console offers, a blob's shred, is refused without naming the hold.
+    let refused = admin.shred(Shred::Blob { version }).await.unwrap_err();
+    assert_eq!(
+        refused.to_string(),
+        "this content is kept by your organization's retention rules (HTTP 409)"
+    );
+
+    let more = vec![HoldOn::Node(root), HoldOn::User("alice".into())];
+    let extended = admin.add_hold_targets(hold, more).await.unwrap();
+    assert_eq!((extended.added, extended.hold.targets), (2, 3));
+    let targets = admin.hold_targets(hold, None).await.unwrap().rows;
+    let kinds: Vec<_> = targets.iter().map(|held| held.target.kind).collect();
+    assert_eq!(targets.len(), 3);
+    for kind in ["file", "drive", "user"] {
+        assert!(kinds.contains(&kind), "{kinds:?}");
+    }
+    assert!(targets.iter().any(|held| held.target.id == "alice"));
+
+    let lift = |name: &str| admin.lift_hold(hold, name.into(), "settled".into());
+    assert!(matches!(
+        lift("case 7").await,
+        Err(RemoteError::Rejected { status: 400, .. })
+    ));
+    let lifted = lift("Case 7").await.unwrap();
+    assert_eq!(lifted.lifted.unwrap().reason, "settled");
+    assert_eq!(admin.list_holds(false, None).await.unwrap().rows, []);
+    assert_eq!(admin.list_holds(true, None).await.unwrap().rows.len(), 1);
+
+    forbidden(&member.list_holds(false, None).await);
+    forbidden(&member.place_hold(new).await);
+}

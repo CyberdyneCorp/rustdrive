@@ -22,10 +22,11 @@ use uuid::Uuid;
 
 use self::types::{
     AccessKey, Anchoring, AuditEntry, BindingChange, BucketAlias, CreatedKey, CreatedWebhook,
-    Credits, Delivery, Egress, Exported, Group, HookBinding, HookComponent, HookRun, HookSample,
-    HookTest, Job, JobQuery, JobsHealth, KeyStatus, KeysHealth, Member, NewAccessKey, Page,
-    Pinning, PinningForm, Rotation, Shred, Site, UsageOverview, UserUsage, Verdict, Webhook,
-    WebhookForm,
+    Credits, Delivery, Egress, Exported, Group, HeldTarget, Hold, HoldChange, HoldOn, HookBinding,
+    HookComponent, HookRun, HookSample, HookTest, Job, JobQuery, JobsHealth, KeyStatus, KeysHealth,
+    Member, NewAccessKey, NewHold, Page, Pinning, PinningForm, Policy, PolicyChange, PolicyOutcome,
+    PolicyPreview, PolicyScope, Rotation, Rules, Shred, Site, UsageOverview, UserUsage, Verdict,
+    Webhook, WebhookForm,
 };
 use super::{RemoteResult, unsupported};
 
@@ -225,6 +226,57 @@ pub trait AdminRemote: Send + Sync {
     /// `POST /v1/admin/usage/refresh-plan`: queues a plan sync of the organization.
     async fn refresh_plan(&self) -> RemoteResult<()> {
         unsupported("refresh_plan")
+    }
+
+    // Retention policies (`drive.admin.retention`; a change also `rustdrive:write`).
+    /// Every scope with a policy, the organization's first.
+    async fn list_policies(&self) -> RemoteResult<Vec<Policy>> {
+        unsupported("list_policies")
+    }
+    async fn policy(&self, _scope: PolicyScope) -> RemoteResult<Policy> {
+        unsupported("policy")
+    }
+    /// What giving `scope` these rules would do; changes nothing.
+    async fn preview_policy(
+        &self,
+        _scope: PolicyScope,
+        _rules: Rules,
+    ) -> RemoteResult<PolicyPreview> {
+        unsupported("preview_policy")
+    }
+    async fn put_policy(&self, _change: PolicyChange) -> RemoteResult<PolicyOutcome> {
+        unsupported("put_policy")
+    }
+    /// Cancels the change of `scope` that waits for its time.
+    async fn cancel_policy_change(&self, _scope: PolicyScope) -> RemoteResult<()> {
+        unsupported("cancel_policy_change")
+    }
+
+    // Legal holds (`drive.admin.legal_hold`).
+    /// Newest first; the lifted ones too with `lifted`.
+    async fn list_holds(&self, _lifted: bool, _page: Option<String>) -> RemoteResult<Page<Hold>> {
+        unsupported("list_holds")
+    }
+    async fn place_hold(&self, _hold: NewHold) -> RemoteResult<HoldChange> {
+        unsupported("place_hold")
+    }
+    async fn hold_targets(
+        &self,
+        _hold: Uuid,
+        _page: Option<String>,
+    ) -> RemoteResult<Page<HeldTarget>> {
+        unsupported("hold_targets")
+    }
+    async fn add_hold_targets(
+        &self,
+        _hold: Uuid,
+        _targets: Vec<HoldOn>,
+    ) -> RemoteResult<HoldChange> {
+        unsupported("add_hold_targets")
+    }
+    /// Lifts a hold for good; `name` is its name as the person typed it.
+    async fn lift_hold(&self, _hold: Uuid, _name: String, _reason: String) -> RemoteResult<Hold> {
+        unsupported("lift_hold")
     }
 }
 

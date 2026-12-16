@@ -17,6 +17,7 @@ use uuid::Uuid;
 use super::style::{self, Lines, Tone, span};
 use crate::keys::Action;
 use crate::remote::Secret;
+use crate::remote::admin::types::{Policy, PolicyChange, PolicyScope};
 use crate::screens::admin::Screen;
 
 /// A typed confirmation's timer ticks this often; one sleeping command at a time, however
@@ -66,6 +67,16 @@ pub enum Intent {
     /// Set or clear a user's storage cap.
     SetCap(String),
     ClearCap(String),
+    /// The folder whose policy to change.
+    FindPolicy,
+    /// The form with this policy's rules.
+    EditPolicy(Box<Policy>),
+    /// The confirmation of a previewed change: exactly what is sent.
+    SetPolicy(Box<PolicyChange>),
+    CancelPolicyChange(PolicyScope),
+    PlaceHold,
+    AddHoldTargets(Uuid),
+    LiftHold(Uuid),
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -305,6 +316,15 @@ impl Dialog {
         }
     }
 
+    /// Adds a field to a form, such as the reason beside a typed confirmation.
+    #[must_use]
+    pub fn with_field(mut self, field: Field) -> Self {
+        if let Some(form) = self.form_mut() {
+            form.fields.push(field);
+        }
+        self
+    }
+
     #[must_use]
     pub fn with_body(mut self, body: Vec<Line>) -> Self {
         self.body = body;
@@ -404,6 +424,10 @@ impl Dialog {
         }
         match &self.kind {
             Kind::Confirm => "y confirm · n or Esc cancel".to_owned(),
+            Kind::Form(form) if form.expect.is_some() && form.fields.len() > 1 => {
+                "Type it exactly · Tab next · Enter confirm · Esc cancel · 60 s idle cancels"
+                    .to_owned()
+            }
             Kind::Form(form) if form.expect.is_some() => {
                 "Type it exactly, no pasting · Enter confirm · Esc cancel · 60 s idle cancels"
                     .to_owned()
@@ -557,6 +581,20 @@ mod tests {
         assert_eq!(
             dialog.on_action(Action::Admin(Admin::Close)),
             Outcome::Close
+        );
+    }
+
+    #[test]
+    fn a_typed_confirmation_with_a_second_field_still_needs_the_first_typed() {
+        let mut dialog = typed().with_field(Field::text("Reason", ""));
+        dialog.on_action(Action::NextField);
+        type_text(&mut dialog, "settled");
+        assert_eq!(dialog.on_action(Action::Submit), Outcome::Nothing);
+        dialog.on_action(Action::NextField);
+        type_text(&mut dialog, "abc");
+        assert_eq!(
+            dialog.on_action(Action::Submit),
+            Outcome::Submit(vec!["abc".into(), "settled".into()])
         );
     }
 

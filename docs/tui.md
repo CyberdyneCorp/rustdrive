@@ -40,7 +40,7 @@ Elm-style (decision D-4c.1), so screens are plain Rust that tests can drive with
 | --- | --- | --- |
 | State | `src/state.rs` | The sign-in page or the route (a section and sub-tab, and an optional modal: preview, share, search, palette, audit), the route a sign-in lands on, an unfinished key chord, the notice line, the caller's capabilities, and one sub-state per screen |
 | Navigation | `src/nav.rs` | The sections (Home, Files, Activity, Admin, Operator), their sub-tabs with what each needs, and the route |
-| Capabilities | `src/caps.rs` | The `Need` of a binding or sub-tab (a permission, role, scope or installation permission) and the caller's `Capabilities` from `GET /v1/me` |
+| Capabilities | `src/caps.rs` | The `Need` of a binding or sub-tab (a permission, role, scope or installation permission, all of several or any of them) and the caller's `Capabilities` from `GET /v1/me` |
 | Messages | `src/msg.rs` | Key presses, root actions, command failures, and one variant per screen wrapping its own messages |
 | Update | `src/update.rs` | Resolves keys against the binding table, routes between sections, sub-tabs and modals, shows failures, and hands everything else to the active screen. No I/O, no clock |
 | View | `src/view.rs` | A pure function of the state: header, the active screen, the notice line and key hints |
@@ -85,7 +85,7 @@ Keys resolve against the active screen's bindings first, then the global ones. T
 
 The console is a top bar (the product, an `admin` badge when the session holds the `rustdrive:admin` scope, the theme and `? help`), the section tabs with an animated track, and from 100 columns a sidebar listing the sections and the open section's sub-tabs (`Ctrl+b` hides or shows it). Below the page are the notice line and up to seven key hints; `?` opens an overlay with every key of the page and, apart, the actions the caller cannot use and what each needs. Any key closes it.
 
-- **Capabilities.** `GET /v1/me` gives the roles, permissions, issued scopes and, when the server reports them, the install-level permissions. An action whose permission, role or install permission is missing is hidden; one that misses only the `rustdrive:admin` scope is shown disabled with the hint to sign in with `Shift+L`. Every Admin sub-tab that the server serves behind the admin scope (Jobs, Keys, Groups, Audit, Hooks, Usage and the tenant-admin ones) declares it, so an admin signed in without it sees them disabled rather than failing with a 403. A member sees Admin only for what needs no admin grant: Access keys (the read scope), and Webhooks or Sites with their permissions. An undetermined answer (a 503) hides nothing and is retried; it never counts as a denial.
+- **Capabilities.** `GET /v1/me` gives the roles, permissions, issued scopes and, when the server reports them, the install-level permissions. An action whose permission, role or install permission is missing is hidden; one that misses only the `rustdrive:admin` scope is shown disabled with the hint to sign in with `Shift+L`. Every Admin sub-tab that the server serves behind the admin scope (Jobs, Keys, Groups, Audit, Hooks, Usage, Retention and the tenant-admin ones) declares it, so an admin signed in without it sees them disabled rather than failing with a 403. A member sees Admin only for what needs no admin grant: Access keys (the read scope), and Webhooks or Sites with their permissions. An undetermined answer (a 503) hides nothing and is retried; it never counts as a denial.
 - **Mouse.** Clicks on the section tabs, sidebar entries, sub-tabs and Home's alerts act like their keys; the wheel moves the cursor. `--no-mouse` leaves the mouse to the terminal (selection, scrollback).
 - **Toasts.** Confirmations and warnings show in the bottom-right corner, at most three at a time; an information toast stays 4 s. Errors stay on the notice line until the next key.
 - **Themes.** Dark and light use the web app's color tokens; high contrast uses pure black, white and saturated accents with no dimmed text. Every theme's text pairs pass WCAG AA (4.5:1, checked by a unit test). `--theme auto` (the default) picks the saved theme, else light or dark from `COLORFGBG`, else dark. `Ctrl+t` cycles the themes and saves the choice as `theme = "<name>"` in `$XDG_CONFIG_HOME/rustdrive/tui.toml` (else `~/.config/rustdrive/tui.toml`), keeping the file's other lines. `NO_COLOR` (any value) drops the colors.
@@ -117,9 +117,29 @@ The share modal lists the node's grants (inherited ones marked), share links and
 
 ## Admin (`4`)
 
-Thirteen sub-tabs, each offered only to callers holding what it needs (K9): Jobs, Keys, Groups, Audit, Egress, Webhooks, Hooks, Credits, IPFS, Buckets, Access keys, Sites and Usage. Egress, Credits, IPFS and Buckets need the tenant admin role; a member who manages webhooks sees Webhooks but not those. Access keys needs only the read scope (creating and revoking need the write scope). Tables sort with `s` and filter with `f`; the end of a table loads the next page. Jobs refresh every 5 s, Keys every 10 s during a rotation (60 s otherwise) and webhook deliveries every 15 s, only while visible, with one timer per screen and at most one request per table in flight (a filter or selection changed meanwhile is sent once the request in flight answers). Failures back off up to 5 minutes and a 403 stops the refresh until `r`. While pages past the first are loaded the refresh pauses, since it would replace them; `r` loads the first page and resumes it. `r` runs at most once per second. An audit verification shows its elapsed time while it runs.
+Fourteen sub-tabs, each offered only to callers holding what it needs (K9): Jobs, Keys, Groups, Audit, Egress, Webhooks, Hooks, Credits, IPFS, Buckets, Access keys, Sites, Usage and Retention. Egress, Credits, IPFS and Buckets need the tenant admin role; a member who manages webhooks sees Webhooks but not those. Access keys needs only the read scope (creating and revoking need the write scope). Tables sort with `s` and filter with `f`; the end of a table loads the next page. Jobs refresh every 5 s, Keys every 10 s during a rotation (60 s otherwise) and webhook deliveries every 15 s, only while visible, with one timer per screen and at most one request per table in flight (a filter or selection changed meanwhile is sent once the request in flight answers). Failures back off up to 5 minutes and a 403 stops the refresh until `r`. While pages past the first are loaded the refresh pauses, since it would replace them; `r` loads the first page and resumes it. `r` runs at most once per second. An audit verification shows its elapsed time while it runs.
 
 Usage (needs `drive.admin.quotas` and the admin scope) shows the organization's stored bytes against its limit, the plan and how it was resolved, the last plan sync with its error if it failed, and the operator's override, which is read-only here. Below are the users with their used and pending bytes and caps, most used first. `e` sets the selected user's cap from a size with its unit (`20 GB` is 20 × 10^9 bytes, `20 GiB` 20 × 2^30), `x` clears it after a confirmation, and `p` queues a plan sync, whose outcome `r` shows. A cap below what the user stores deletes nothing: it refuses their next uploads.
+
+### Retention
+
+Retention has two halves, each with its own permission besides the admin scope: **Policies** (`drive.admin.retention`) and **Legal holds** (`drive.admin.legal_hold`, which being an admin does not give). With both, `Tab` switches between them and each loads when it is first shown. With one, only that half shows, its keys are the only ones offered, and nothing is requested for the other. With neither, the sub-tab is not there. A permission withdrawn while the console runs also removes what its half had loaded. What policies and holds do is in [retention.md](retention.md). The server names folders, files and users by ID only, and so does the screen.
+
+**Policies** lists the organization's policy and every folder's, with the values that apply; those that come from elsewhere are muted. Below are the selected policy's three rules: what is set here, what applies, where that comes from, and what a waiting change would set.
+
+- `e` changes the selected policy, and `a` a folder's by its ID (for a drive, the ID of its root folder). The form has all three rules and sends all three; one left empty is not set, so the next policy above applies.
+- `Enter` in the form shows a preview and saves nothing. If the change can delete content sooner, the preview says so, with how many trashed items and old versions are due by the new rules and when it takes effect. That count is an upper bound. `y` confirms it.
+- If the preview is no longer valid when it is confirmed (it expired, or another policy changed), nothing is saved and a new preview shows, to be confirmed again.
+- `x` cancels the change that waits. The rules in force stay. Changing policies and cancelling also need the `rustdrive:write` scope.
+
+**Legal holds** lists the active holds, newest first; `v` adds the lifted ones. Below are who placed the selected hold and why.
+
+- `p` places a hold: a name, a reason, and the IDs of files and folders, of drives, and the subjects of users, each separated by spaces. `t` adds targets to the selected hold. Pasting does not work in the console's forms, so IDs are typed.
+- When the deletion of a target had already started, a dialog names it: part of its content is gone, and the hold keeps the rest. The targets' table marks it until you quit or sign out.
+- `Enter` shows the hold's targets, also those added by a move out of a held folder, and `h` goes back.
+- `u` lifts the hold. It needs the hold's name typed exactly and a reason. Like the other typed confirmations it refuses pasting and closes after 60 s without input.
+
+The console has no delete for good, no version delete and no way to empty the trash. The one deletion it offers, shredding in Keys, is refused for kept content with "this content is kept by your organization's retention rules". The text is fixed in the client, so it never says whether a legal hold is the reason.
 
 Changes go through a dialog (K10): a confirmation naming the target, or a form whose inline errors keep the input. Shredding the tenant's key or a blob needs the ID typed exactly; pasting is refused, 60 s without input cancel (also after the server refused a submit), and the typed tenant ID is what is sent as `confirmTenantId`. Webhook signing secrets and access-key secrets are shown once with `c` to copy; closing the dialog drops them, and the pinning token is never shown. The audit export writes a new local file (never replacing one), the only admin data the console writes to disk; it is written as `<name>.partial` and takes its name only when complete, so a failed export leaves nothing behind. On unix the file is readable by its owner only (0600), since an audit log names subjects, nodes and event details.
 
@@ -148,10 +168,10 @@ Every action, its keys and where it applies, in the order of `src/keys.rs`. This
 | `/` | Search | everywhere |  |
 | `:` | Command palette | everywhere |  |
 | `(palette)` | Verify the audit log | everywhere | `drive.admin.audit` |
-| `j, Down` | Move down | Browser, Transfers, Activity, Search, Commands, Home, Jobs, Groups, Audit, Egress, Webhooks, Hooks, Credits, Buckets, Access keys, Sites, Usage, Tenants, Moves, Jobs |  |
-| `k, Up` | Move up | Browser, Transfers, Activity, Search, Commands, Home, Jobs, Groups, Audit, Egress, Webhooks, Hooks, Credits, Buckets, Access keys, Sites, Usage, Tenants, Moves, Jobs |  |
-| `g g, Home` | Go to the first row | Browser, Transfers, Activity, Search, Commands, Home, Jobs, Groups, Audit, Egress, Webhooks, Hooks, Credits, Buckets, Access keys, Sites, Usage, Tenants, Moves, Jobs |  |
-| `G, End` | Go to the last row | Browser, Transfers, Activity, Search, Commands, Home, Jobs, Groups, Audit, Egress, Webhooks, Hooks, Credits, Buckets, Access keys, Sites, Usage, Tenants, Moves, Jobs |  |
+| `j, Down` | Move down | Browser, Transfers, Activity, Search, Commands, Home, Jobs, Groups, Audit, Egress, Webhooks, Hooks, Credits, Buckets, Access keys, Sites, Usage, Retention, Tenants, Moves, Jobs |  |
+| `k, Up` | Move up | Browser, Transfers, Activity, Search, Commands, Home, Jobs, Groups, Audit, Egress, Webhooks, Hooks, Credits, Buckets, Access keys, Sites, Usage, Retention, Tenants, Moves, Jobs |  |
+| `g g, Home` | Go to the first row | Browser, Transfers, Activity, Search, Commands, Home, Jobs, Groups, Audit, Egress, Webhooks, Hooks, Credits, Buckets, Access keys, Sites, Usage, Retention, Tenants, Moves, Jobs |  |
+| `G, End` | Go to the last row | Browser, Transfers, Activity, Search, Commands, Home, Jobs, Groups, Audit, Egress, Webhooks, Hooks, Credits, Buckets, Access keys, Sites, Usage, Retention, Tenants, Moves, Jobs |  |
 | `l, Enter, Right` | Open the selected row | Browser, Home |  |
 | `h, Left, Backspace` | Go to the parent folder | Browser |  |
 | `Tab` | Switch pane | Browser |  |
@@ -166,9 +186,9 @@ Every action, its keys and where it applies, in the order of `src/keys.rs`. This
 | `Tab` | Next field | Sign in, Search, Commands, Share, Edit |  |
 | `Shift+Tab` | Previous field | Sign in, Search, Commands, Share, Edit |  |
 | `Backspace` | Delete a character | Sign in, Search, Commands, Share, Edit |  |
-| `r` | Reload | Jobs, Keys, Groups, Audit, Egress, Webhooks, Hooks, Credits, IPFS, Buckets, Access keys, Sites, Usage |  |
-| `s` | Sort by the next column | Groups, Audit, Egress, Webhooks, Hooks, Credits, Buckets, Access keys, Sites, Usage |  |
-| `f` | Filter the rows | Groups, Audit, Egress, Webhooks, Hooks, Credits, Buckets, Access keys, Sites, Usage |  |
+| `r` | Reload | Jobs, Keys, Groups, Audit, Egress, Webhooks, Hooks, Credits, IPFS, Buckets, Access keys, Sites, Usage, Retention |  |
+| `s` | Sort by the next column | Groups, Audit, Egress, Webhooks, Hooks, Credits, Buckets, Access keys, Sites, Usage, Retention |  |
+| `f` | Filter the rows | Groups, Audit, Egress, Webhooks, Hooks, Credits, Buckets, Access keys, Sites, Usage, Retention |  |
 | `y` | Confirm | Confirm |  |
 | `Esc, n` | Cancel or close | Confirm |  |
 | `Esc` | Cancel or close | Edit, Details |  |
@@ -213,6 +233,16 @@ Every action, its keys and where it applies, in the order of `src/keys.rs`. This
 | `e` | Set the user's storage cap | Usage | `drive.admin.quotas and scope rustdrive:admin and scope rustdrive:write` |
 | `x` | Clear the user's storage cap | Usage | `drive.admin.quotas and scope rustdrive:admin and scope rustdrive:write` |
 | `p` | Refresh the plan | Usage | `drive.admin.quotas and scope rustdrive:admin` |
+| `Tab` | Policies or legal holds | Retention | `drive.admin.retention and drive.admin.legal_hold and scope rustdrive:admin` |
+| `e` | Change the policy | Retention | `drive.admin.retention and scope rustdrive:admin and scope rustdrive:write` |
+| `a` | Set a folder's policy | Retention | `drive.admin.retention and scope rustdrive:admin and scope rustdrive:write` |
+| `x` | Cancel the waiting change | Retention | `drive.admin.retention and scope rustdrive:admin and scope rustdrive:write` |
+| `p` | Place a legal hold | Retention | `drive.admin.legal_hold and scope rustdrive:admin` |
+| `t` | Add targets to the hold | Retention | `drive.admin.legal_hold and scope rustdrive:admin` |
+| `u` | Lift the hold (typed confirmation) | Retention | `drive.admin.legal_hold and scope rustdrive:admin` |
+| `Enter, l` | Show the hold's targets | Retention | `drive.admin.legal_hold and scope rustdrive:admin` |
+| `h, Backspace` | Back to the holds | Retention | `drive.admin.legal_hold and scope rustdrive:admin` |
+| `v` | Show or hide lifted holds | Retention | `drive.admin.legal_hold and scope rustdrive:admin` |
 | `Enter, l` | Open the tenant's detail | Tenants | `install drive.operator.read and scope rustdrive:admin` |
 | `f` | Filter tenants by shard | Tenants | `install drive.operator.read and scope rustdrive:admin` |
 | `t` | Filter tenants by state | Tenants | `install drive.operator.read and scope rustdrive:admin` |
@@ -265,8 +295,9 @@ A screen polls only while it is shown, one request at a time; `Ctrl+r` refreshes
 - Replay tests per screen (`tests/replay_<screen>.rs`) compare styled-frame snapshots in `tests/snapshots/<screen>/`. Accept reviewed changes with `TERMITE_UPDATE_SNAPSHOTS=1`; with `CI` set a missing snapshot fails instead of being recorded.
 - `tests/e2e_smoke.rs` runs the TUI against a served node: a stored session, an upload stopped after its first chunk, a restart, the resume from the server's offset and the uploaded bytes. It needs `RUSTDRIVE_TEST_SERVER` and `RUSTDRIVE_TEST_TOKEN` and skips without them. Its console test also needs `RUSTDRIVE_TEST_OPERATOR_TOKEN` (an admin of the server's `operator.org_id` holding `drive.operator.read`, with the admin scope, whose tenant has a dead job of kind `tui.smoke`): it opens Home, requeues that job from Admin → Jobs and reads Operator → Overview, Shards and Tenants. `tui.yml`'s smoke job serves an `api,worker` node with the operator API on and the test issuer, seeds the job and runs both.
 - The HTTP side of the remote (`src/remote/http/<area>.rs`) is tested against mock endpoints (sign-in, transfers, content) and, for search, the activity feed, audit verify, every admin screen (`src/remote/admin/http/tests.rs`) and the operator screens (`src/remote/operator/http/tests.rs`), against the real `/v1` router over the application's fakes, served in process. `GET /v1/me` goes through `rustdrive_client`.
-- `tests/replay_admin_<screen>.rs` (with `replay_usage.rs` for Usage, `replay_admin_more.rs` for Egress, Credits, IPFS, Buckets, Access keys and Sites, and `replay_admin_sizes.rs` for every sub-tab at 80×24 and 200×60) and `tests/replay_operator_screens.rs` replay the Admin and Operator screens on the demo data.
+- `tests/replay_admin_<screen>.rs` (with `replay_usage.rs` for Usage, `replay_admin_more.rs` for Egress, Credits, IPFS, Buckets, Access keys and Sites, and `replay_admin_sizes.rs` for every sub-tab but Retention, which its own test covers, at 80×24 and 160×48) and `tests/replay_operator_screens.rs` replay the Admin and Operator screens on the demo data.
 - `tests/replay_usage.rs` replays the storage status line and Home tile without a limit, at 85 % and at 100 %, an upload the quota refuses, and Admin → Usage with and without its permission.
+- `tests/replay_admin_retention.rs` replays Admin → Retention: both halves at 80×24 and 160×48, a previewed, confirmed and cancelled shortening, an expired preview, a hold on partly deleted content, the typed confirmation to lift one, and each half hidden and never requested without its permission.
 - `tests/replay_shell.rs` covers the shell at 80×24 and 160×48, clicks, the help overlay, `Ctrl+b`, `Ctrl+t` and its saved theme, reduced motion and an idle console; `tests/replay_home.rs` covers Home as a member, an admin and an operator, in every theme. Set `RUSTDRIVE_TUI_SHOTS=<dir>` to also write the console's frames there as SVG (the README's screenshots come from them, converted with `rsvg-convert`).
 - `tests/frame_budget.rs` checks the frame budget and the 2,000-row cap.
 - `tests/keys_doc.rs` checks that the key-bindings table above equals the command palette's listing.

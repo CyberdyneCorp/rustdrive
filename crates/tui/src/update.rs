@@ -270,6 +270,11 @@ fn signed_in(state: &mut State, caller: &Caller) -> Vec<Cmd> {
             sign_out(state);
             return login::update(&mut state.login, login::Msg::Start);
         }
+        // Admin → Retention loads a half the caller was just given.
+        let retention = ScreenId::Admin(admin::Screen::Retention);
+        if admin::permit(&mut state.admin, &state.caps) && state.page() == retention {
+            return shown(state, retention);
+        }
         return Vec::new();
     }
     state.signing_in = false;
@@ -427,7 +432,10 @@ fn shown(state: &mut State, screen: ScreenId) -> Vec<Cmd> {
         ScreenId::Home | ScreenId::Activity => {
             activity::update(&mut state.activity, activity::Msg::Start)
         }
-        ScreenId::Admin(screen) => admin::shown(&mut state.admin, screen),
+        ScreenId::Admin(screen) => {
+            admin::permit(&mut state.admin, &state.caps);
+            admin::shown(&mut state.admin, screen)
+        }
         ScreenId::Operator(screen) => operator::shown(&mut state.operator, screen),
         _ => Vec::new(),
     }
