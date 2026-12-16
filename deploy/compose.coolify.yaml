@@ -1,0 +1,200 @@
+# Rustdrive on Coolify: one server running one node (api, worker, s3 and dav roles), the web app,
+# PostgreSQL, RustFS and ClamAV. Pyloros is its own Coolify application.
+# The steps are in docs/ops/coolify.md.
+#
+# - `expose`, not `ports`: Coolify's proxy routes the domains and terminates TLS.
+# - No bind mounts: Coolify runs this file without the repository next to it.
+# - Coolify stores a variable for every interpolation here; the `:?` ones must be set.
+
+services:
+  db:
+    image: postgres:17-alpine@sha256:f9cf3e1f0066f0eb0c48707d864f0ac5941e9ff454a072077d97a4d278d07d73
+    restart: unless-stopped
+    environment:
+      POSTGRES_USER: rustdrive
+      # The schema owner's password: only `migrate` and `db-roles` use it.
+      POSTGRES_PASSWORD: ${DB_OWNER_PASSWORD:?required}
+      POSTGRES_DB: rustdrive
+    volumes:
+      - db:/var/lib/postgresql/data
+    healthcheck:
+      # Over TCP: during its first start the image runs a temporary server on the socket only.
+      test: ["CMD", "pg_isready", "-h", "127.0.0.1", "-U", "rustdrive", "-d", "rustdrive"]
+      interval: 5s
+      timeout: 5s
+      retries: 20
+
+  migrate:
+    image: ${RUSTDRIVE_IMAGE:?required}
+    command: ["migrate"]
+    restart: "no"
+    environment:
+      RUSTDRIVE_DATABASE__URL: postgres://rustdrive:${DB_OWNER_PASSWORD:?required}@db:5432/rustdrive
+    depends_on:
+      db: { condition: service_healthy }
+
+  # The node's two database logins, so the running server never holds the owner's password
+  # (docs/audit.md, "Database roles"). Runs on every deployment and applies a changed password.
+  db-roles:
+    image: postgres:17-alpine@sha256:f9cf3e1f0066f0eb0c48707d864f0ac5941e9ff454a072077d97a4d278d07d73
+    restart: "no"
+    environment:
+      PGPASSWORD: ${DB_OWNER_PASSWORD:?required}
+      APP_PASSWORD: ${DB_APP_PASSWORD:?required}
+      AUDIT_PASSWORD: ${DB_AUDIT_PASSWORD:?required}
+    entrypoint: ["sh", "-euc"]
+    command:
+      - |
+        psql -h db -U rustdrive -d rustdrive -q -v ON_ERROR_STOP=1 -v app="$$APP_PASSWORD" -v audit="$$AUDIT_PASSWORD" <<'SQL'
+        SELECT format('CREATE ROLE %I LOGIN', r) FROM unnest(ARRAY['rustdrive_app', 'rustdrive_audit']) AS r
+          WHERE NOT EXISTS (SELECT FROM pg_roles WHERE rolname = r) \gexec
+        ALTER ROLE rustdrive_app PASSWORD :'app';
+        ALTER ROLE rustdrive_audit PASSWORD :'audit';
+        GRANT rustdrive_api TO rustdrive_app;
+        GRANT rustdrive_audit_writer TO rustdrive_audit;
+        SQL
+        echo "database logins ready"
+    depends_on:
+      migrate: { condition: service_completed_successfully }
+
+  rustfs:
+    image: rustfs/rustfs:1.0.7@sha256:69bd3c4d8d79b74723bfd68c9fbd9085155d4d4b44a5a136d87502f3075cc68c
+    restart: unless-stopped
+    environment:
+      RUSTFS_ACCESS_KEY: rustdrive
+      RUSTFS_SECRET_KEY: ${BLOB_SECRET_KEY:?required}
+      RUSTFS_ADDRESS: 0.0.0.0:9000
+      RUSTFS_CONSOLE_ENABLE: "false"
+      RUSTFS_VOLUMES: /data
+      RUSTFS_OBS_LOGGER_LEVEL: warn
+      RUSTFS_OBS_LOG_DIRECTORY: ""
+    volumes:
+      - blobs:/data
+    healthcheck:
+      test: ["CMD", "curl", "-fsS", "-o", "/dev/null", "http://127.0.0.1:9000/health/ready"]
+      interval: 5s
+      timeout: 3s
+      retries: 30
+      start_period: 10s
+
+  # Creates the bucket on the first deployment.
+  bucket:
+    image: rustfs/rustfs:1.0.7@sha256:69bd3c4d8d79b74723bfd68c9fbd9085155d4d4b44a5a136d87502f3075cc68c
+    restart: "no"
+    environment:
+      BLOB_SECRET_KEY: ${BLOB_SECRET_KEY:?required}
+    entrypoint: ["sh", "-euc"]
+    command:
+      - |
+        s3() { curl -fsS -o /dev/null --aws-sigv4 aws:amz:us-east-1:s3 -u "rustdrive:$$BLOB_SECRET_KEY" "$$@" http://rustfs:9000/rustdrive; }
+        s3 -I 2>/dev/null || s3 -X PUT
+        echo "bucket ready"
+    depends_on:
+      rustfs: { condition: service_healthy }
+
+  # Writes the master key to the file the server reads (its user, mode 0600). It never replaces a
+  # different key: that would make every stored file unreadable.
+  master-key:
+    image: postgres:17-alpine@sha256:f9cf3e1f0066f0eb0c48707d864f0ac5941e9ff454a072077d97a4d278d07d73
+    restart: "no"
+    user: root
+    environment:
+      MASTER_KEY: ${RUSTDRIVE_MASTER_KEY:?required}
+    entrypoint: ["sh", "-euc"]
+    command:
+      - |
+        if ! printf '%s\n' "$$MASTER_KEY" | grep -Eqx '[0-9a-f]{64}'; then
+          echo "RUSTDRIVE_MASTER_KEY must be 64 hex characters: openssl rand -hex 32" >&2
+          exit 1
+        fi
+        if [ -s /keys/master.key ] && [ "$$(cat /keys/master.key)" != "$$MASTER_KEY" ]; then
+          echo "RUSTDRIVE_MASTER_KEY is not the key this install encrypts with: restore the old value" >&2
+          exit 1
+        fi
+        umask 077
+        printf '%s\n' "$$MASTER_KEY" > /keys/master.key
+        chown -R 65532:65532 /keys
+        echo "master key ready"
+    volumes:
+      - keys:/keys
+
+  server:
+    image: ${RUSTDRIVE_IMAGE:?required}
+    command: ["serve", "--role", "api,worker,s3,dav"]
+    restart: unless-stopped
+    environment:
+      RUSTDRIVE_DATABASE__URL: postgres://rustdrive_app:${DB_APP_PASSWORD:?required}@db:5432/rustdrive
+      RUSTDRIVE_DATABASE__AUDIT_URL: postgres://rustdrive_audit:${DB_AUDIT_PASSWORD:?required}@db:5432/rustdrive
+      # Plain HTTP stays on this application's own network, and Rustdrive encrypts blobs first.
+      RUSTDRIVE_BLOB__ENDPOINT: http://rustfs:9000
+      RUSTDRIVE_BLOB__ALLOW_HTTP: "true"
+      RUSTDRIVE_BLOB__ACCESS_KEY_ID: rustdrive
+      RUSTDRIVE_BLOB__SECRET_ACCESS_KEY: ${BLOB_SECRET_KEY:?required}
+      RUSTDRIVE_KMS__BACKEND: local-file
+      RUSTDRIVE_KMS__LOCAL_KEY_FILE: /keys/master.key
+      RUSTDRIVE_API__SIGNING_KEY: ${API_SIGNING_KEY:?required}
+      # Coolify's proxy, on a private container network.
+      RUSTDRIVE_API__TRUSTED_PROXIES: '["10.0.0.0/8","172.16.0.0/12","192.168.0.0/16"]'
+      RUSTDRIVE_API__CORS_ALLOWED_ORIGINS: '["${WEB_ORIGIN:?required}"]'
+      RUSTDRIVE_IDENTITY__ISSUER: ${PYLOROS_ORIGIN:?required}
+      RUSTDRIVE_IDENTITY__AUDIENCE: rustdrive-api
+      RUSTDRIVE_IDENTITY__ROLES_CLIENT_ID: ${PYLOROS_SERVICE_CLIENT_ID:?required}
+      RUSTDRIVE_IDENTITY__CLI_CLIENT_ID: ${PYLOROS_CLI_CLIENT_ID:?required}
+      RUSTDRIVE_IDENTITY__RESOURCE_URL: ${API_ORIGIN:?required}
+      RUSTDRIVE_AUTHZ__BACKEND: pyloros
+      RUSTDRIVE_AUTHZ__PYLOROS__URL: ${PYLOROS_ORIGIN:?required}
+      RUSTDRIVE_AUTHZ__PYLOROS__CLIENT_ID: ${PYLOROS_SERVICE_CLIENT_ID:?required}
+      RUSTDRIVE_AUTHZ__PYLOROS__CLIENT_SECRET: ${PYLOROS_SERVICE_CLIENT_SECRET:?required}
+      RUSTDRIVE_VIRUS_SCAN__CLAMD_ADDR: clamav:3310
+      # `enforce` frees the disk space of deleted files; `dry_run` only reports it (docs/ops/gc.md).
+      RUSTDRIVE_GC__MODE: ${GC_MODE:-dry_run}
+      RUSTDRIVE_LOG__LEVEL: ${LOG_LEVEL:-info}
+    # 8080 api, 8081 s3, 8082 dav
+    expose: ["8080", "8081", "8082"]
+    read_only: true
+    cap_drop: ["ALL"]
+    security_opt: ["no-new-privileges:true"]
+    stop_grace_period: 60s
+    volumes:
+      - keys:/keys:ro
+    depends_on:
+      db-roles: { condition: service_completed_successfully }
+      bucket: { condition: service_completed_successfully }
+      master-key: { condition: service_completed_successfully }
+
+  web:
+    image: ${RUSTDRIVE_WEB_IMAGE:?required}
+    restart: unless-stopped
+    environment:
+      RUSTDRIVE_IDENTITY__ISSUER: ${PYLOROS_ORIGIN:?required}
+      RUSTDRIVE_PYLOROS_WEB_CLIENT_ID: ${PYLOROS_WEB_CLIENT_ID:?required}
+      RUSTDRIVE_API_URL: ${API_ORIGIN:?required}
+      RUSTDRIVE_S3_PUBLIC_URL: ${S3_ORIGIN:-}
+      RUSTDRIVE_DAV_PUBLIC_URL: ${DAV_URL:-}
+      RUSTDRIVE_WEB_PORT: "8080"
+    expose: ["8080"]
+    healthcheck:
+      test: ["CMD-SHELL", "wget -qO- http://127.0.0.1:8080/config.json | grep -q '\"clientId\":\"[^\"]'"]
+      interval: 10s
+      timeout: 3s
+      retries: 10
+
+  # Scans file-request uploads, which stay quarantined until it answers. Needs about 2 GB of memory.
+  clamav:
+    image: clamav/clamav:1.5.5-debian@sha256:5d5e5c417136d53eb326985c8cb7b39427e8cd70f1d8d1ab039622d80322e7cf
+    restart: unless-stopped
+    environment:
+      CLAMD_CONF_StreamMaxLength: 1024M
+      CLAMD_CONF_MaxFileSize: 1024M
+      CLAMD_CONF_MaxScanSize: 1024M
+      CLAMD_CONF_MaxScanTime: "300000"
+      CLAMD_CONF_AlertExceedsMax: "yes"
+      CLAMD_CONF_AlertEncrypted: "yes"
+    volumes:
+      - clamav:/var/lib/clamav
+
+volumes:
+  db:
+  blobs:
+  keys:
+  clamav:

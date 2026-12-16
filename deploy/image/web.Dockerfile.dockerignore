@@ -1,0 +1,10 @@
+# Build context of deploy/image/web.Dockerfile: the web app's sources and its Caddyfile.
+*
+!web
+!deploy/web/Caddyfile
+web/node_modules
+web/build
+web/.svelte-kit
+web/.env*
+web/test-results
+web/playwright-report
