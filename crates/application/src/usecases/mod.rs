@@ -17,6 +17,7 @@ pub mod labels;
 pub mod links;
 pub mod metadata;
 pub mod metadata_schemas;
+pub mod retention_policies;
 pub mod search;
 pub mod sharing;
 pub mod subjects;
