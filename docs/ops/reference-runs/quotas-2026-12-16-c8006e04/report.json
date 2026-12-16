@@ -1,0 +1,72 @@
+{
+  "off_p95_ms": 2249.158,
+  "on_p95_ms": 2154.3,
+  "overhead_percent": -4.22,
+  "limit_percent": 10.0,
+  "failed_runs": [],
+  "passed": true,
+  "off": [
+    {
+      "run": "off-1.json",
+      "upload_p95_ms": 2179.947,
+      "uploads": 6467,
+      "passed": true
+    },
+    {
+      "run": "off-2.json",
+      "upload_p95_ms": 2249.158,
+      "uploads": 6039,
+      "passed": true
+    },
+    {
+      "run": "off-3.json",
+      "upload_p95_ms": 2229.748,
+      "uploads": 6701,
+      "passed": true
+    },
+    {
+      "run": "off-4.json",
+      "upload_p95_ms": 2701.006,
+      "uploads": 5975,
+      "passed": true
+    },
+    {
+      "run": "off-5.json",
+      "upload_p95_ms": 2587.012,
+      "uploads": 5333,
+      "passed": true
+    }
+  ],
+  "on": [
+    {
+      "run": "on-1.json",
+      "upload_p95_ms": 2030.977,
+      "uploads": 6966,
+      "passed": true
+    },
+    {
+      "run": "on-2.json",
+      "upload_p95_ms": 2109.876,
+      "uploads": 6454,
+      "passed": true
+    },
+    {
+      "run": "on-3.json",
+      "upload_p95_ms": 2316.743,
+      "uploads": 6792,
+      "passed": true
+    },
+    {
+      "run": "on-4.json",
+      "upload_p95_ms": 2154.3,
+      "uploads": 6932,
+      "passed": true
+    },
+    {
+      "run": "on-5.json",
+      "upload_p95_ms": 2287.401,
+      "uploads": 6158,
+      "passed": true
+    }
+  ]
+}

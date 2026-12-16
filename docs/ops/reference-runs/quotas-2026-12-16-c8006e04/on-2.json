@@ -1,0 +1,28 @@
+{
+  "scenario": "quota_uploads",
+  "profile": "quotas",
+  "parts": 1,
+  "duration_s": 61.928,
+  "requests": 6655,
+  "http_5xx": 0,
+  "checks_failed": 0,
+  "listing_pages": 0,
+  "listing_p99_ms": null,
+  "download_bytes": 0,
+  "download_mb_per_s": 0,
+  "uploads": 6454,
+  "upload_p95_ms": 2109.876,
+  "thresholds": {
+    "max_5xx": {
+      "limit": 0,
+      "value": 0,
+      "ok": true
+    },
+    "max_failed_checks": {
+      "limit": 0,
+      "value": 0,
+      "ok": true
+    }
+  },
+  "passed": true
+}

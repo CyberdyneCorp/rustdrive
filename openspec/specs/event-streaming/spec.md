@@ -32,7 +32,7 @@ The system SHALL resume a stream from the cursor in the `Last-Event-ID` header o
 - **THEN** the system SHALL respond `410 Gone` so the client performs a full resync
 
 ### Requirement: Authorization filtering at delivery time
-The stream SHALL deliver an event only if the connected principal can read the event's node at the moment of delivery. Events SHALL carry IDs and changed fields, never file content.
+The stream SHALL deliver an event only if the connected principal can read the event's node at the moment of delivery. Quota events, which name no node, SHALL be delivered only to principals holding `drive.admin.quotas` at the moment of delivery or, for a user-scope event, to the user it names, and only on streams not narrowed to a drive. Events SHALL carry IDs and changed fields, never file content.
 
 #### Scenario: Access revoked mid-stream
 - **WHEN** a client is watching a shared folder
@@ -42,6 +42,14 @@ The stream SHALL deliver an event only if the connected principal can read the e
 #### Scenario: Event for an unreadable node is withheld
 - **WHEN** a file the client cannot read is updated in a drive the client watches
 - **THEN** the client SHALL NOT receive that event
+
+#### Scenario: Admin watches quota warnings
+- **WHEN** an admin with `drive.admin.quotas` watches the stream without a drive filter and the tenant reaches its limit
+- **THEN** the admin SHALL receive the `quota.exceeded` event
+
+#### Scenario: Member does not receive quota events
+- **WHEN** a member without `drive.admin.quotas` watches the stream and the tenant reaches its limit
+- **THEN** the member SHALL NOT receive the `quota.exceeded` event
 
 ### Requirement: Stream filters
 The stream SHALL accept the same `drive` filter as the change feed and an optional `kinds` filter. Only matching events SHALL be sent.

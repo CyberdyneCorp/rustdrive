@@ -118,4 +118,8 @@ holds both medians, the overhead and the verdict.
 
 ## Runs
 
-None yet.
+| Run | Commit | Where | Result |
+| --- | --- | --- | --- |
+| [Quota overhead, 16 December 2026](quotas-2026-12-16-c8006e04/report.json) | `c8006e04` | Nightly run 49709025039, GitHub-hosted runner | Passed. Median p95 2,154 ms with quotas and 2,249 ms without (-4.2 %, within the spread of the runs), no 5xx answer, no failed check |
+
+No phase-7 reference-cluster run yet.
