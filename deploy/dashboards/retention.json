@@ -404,7 +404,7 @@
         "type": "prometheus",
         "uid": "${datasource}"
       },
-      "description": "Deletions of preserved content refused per hour, by what was asked; trash_purge and version_prune are holds that landed during a pass.",
+      "description": "Deletions of preserved content refused per hour, by what was asked; trash.purge and versions.prune are holds that landed during a pass.",
       "fieldConfig": {
         "defaults": {
           "unit": "short"

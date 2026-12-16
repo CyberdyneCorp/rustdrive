@@ -373,7 +373,7 @@ metrics:
     unit: none
     labels: [path]
     label_values:
-      path: [node_delete, version_delete, node_undo, blob_shred, tenant_shred, trash_purge, version_prune]
+      path: [node.delete, trash.empty, version.delete, creation.undo, keys.shred_blob, keys.shred_tenant, trash.purge, versions.prune]
     roles: [api, s3, dav, mcp, worker]
     owner: retention
     condition: a deletion was refused on this node (a worker lists every path at 0 from its start)

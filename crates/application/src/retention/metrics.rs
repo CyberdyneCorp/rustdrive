@@ -18,6 +18,8 @@ pub const CLOCK_SKEW: &str = "rustdrive_retention_clock_skew_seconds";
 pub enum RefusedPath {
     /// A permanent delete of a node.
     NodeDelete,
+    /// Emptying the trash, which kept some items.
+    TrashEmpty,
     /// The delete of a version.
     VersionDelete,
     /// The undo of a node whose relationship failed.
@@ -33,8 +35,9 @@ pub enum RefusedPath {
 }
 
 impl RefusedPath {
-    pub const ALL: [RefusedPath; 7] = [
+    pub const ALL: [RefusedPath; 8] = [
         RefusedPath::NodeDelete,
+        RefusedPath::TrashEmpty,
         RefusedPath::VersionDelete,
         RefusedPath::NodeUndo,
         RefusedPath::BlobShred,
@@ -45,13 +48,14 @@ impl RefusedPath {
 
     pub const fn as_str(self) -> &'static str {
         match self {
-            RefusedPath::NodeDelete => "node_delete",
-            RefusedPath::VersionDelete => "version_delete",
-            RefusedPath::NodeUndo => "node_undo",
-            RefusedPath::BlobShred => "blob_shred",
-            RefusedPath::TenantShred => "tenant_shred",
-            RefusedPath::TrashPurge => "trash_purge",
-            RefusedPath::VersionPrune => "version_prune",
+            RefusedPath::NodeDelete => "node.delete",
+            RefusedPath::TrashEmpty => "trash.empty",
+            RefusedPath::VersionDelete => "version.delete",
+            RefusedPath::NodeUndo => "creation.undo",
+            RefusedPath::BlobShred => "keys.shred_blob",
+            RefusedPath::TenantShred => "keys.shred_tenant",
+            RefusedPath::TrashPurge => "trash.purge",
+            RefusedPath::VersionPrune => "versions.prune",
         }
     }
 }

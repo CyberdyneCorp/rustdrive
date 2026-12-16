@@ -636,7 +636,7 @@ mod tests {
 
         assert!(goes_on.unwrap());
         assert!(stored(&world, item).await.is_some());
-        let refused = [("path", "trash_purge")];
+        let refused = [("path", "trash.purge")];
         assert_eq!(metrics.value(REFUSALS, &refused), Some(1.0));
     }
 
