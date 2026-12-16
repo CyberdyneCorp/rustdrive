@@ -1,0 +1,53 @@
+# promtool test rules: the retention alerts (clock skew, pause).
+rule_files:
+  - ../rules.yaml
+
+evaluation_interval: 1m
+
+tests:
+  - name: a skew above the limit fires for its shard, one within it does not
+    interval: 1m
+    input_series:
+      - series: 'rustdrive_retention_clock_skew_seconds{instance="worker-0",shard="s0"}'
+        values: '300x5 360x10 0x5'
+      - series: 'rustdrive_retention_clock_skew_seconds{instance="worker-1",shard="s0"}'
+        values: '0x20'
+      - series: 'rustdrive_retention_clock_skew_seconds{instance="worker-0",shard="s1"}'
+        values: '2x20'
+    alert_rule_test:
+      - eval_time: 5m
+        alertname: RustdriveRetentionClockSkew
+        exp_alerts: []
+      - eval_time: 8m
+        alertname: RustdriveRetentionClockSkew
+        exp_alerts:
+          - exp_labels:
+              severity: critical
+              shard: s0
+            exp_annotations:
+              summary: "The clock of shard s0 is 6m 0s off"
+              description: "Automatic deletion (trash purge, version pruning, blob GC) has stopped on the shard. Correct the clock of its database or of the worker that reports the skew (docs/retention.md, when automatic deletion stops)."
+      - eval_time: 18m
+        alertname: RustdriveRetentionClockSkew
+        exp_alerts: []
+
+  - name: a pause fires after an hour
+    interval: 5m
+    input_series:
+      - series: 'rustdrive_retention_paused{instance="worker-0",shard="s0"}'
+        values: '1x20'
+      - series: 'rustdrive_retention_paused{instance="worker-0",shard="s1"}'
+        values: '0x20'
+    alert_rule_test:
+      - eval_time: 55m
+        alertname: RustdriveRetentionPaused
+        exp_alerts: []
+      - eval_time: 65m
+        alertname: RustdriveRetentionPaused
+        exp_alerts:
+          - exp_labels:
+              severity: warning
+              shard: s0
+            exp_annotations:
+              summary: "Automatic deletion has been paused on shard s0 for an hour"
+              description: "retention.paused is true on a worker: nothing is purged, pruned or collected. Set it to false once the restored holds are checked."
