@@ -8,7 +8,7 @@ Release 1 is groups 1 to 6, release 2 groups 7 to 9. **Wave A:** group 1, alone.
 - [x] 1.2 Manifest rules and online-move tracking for the four tables; verify `move_manifest.rs` and `online_schema.rs` pass, and fail with one rule removed
 - [x] 1.3 Domain: `retention` module (policy fields, nearest-wins resolution, is-shortening), hold targets, event kinds (`retention.policy_changed`, `retention.refused`, `legal_hold.placed|changed|released`, all hidden and audited), two permissions, `ErrorCode::Retained`; verify table tests for resolution and shortening, and wire names
 - [x] 1.4 Configuration `retention.shorten_delay_hours`, `retention.max_clock_skew_seconds`, `retention.paused`, `retention.prune_interval_seconds`, and the `lock_connections` minimum plus one; verify config tests for defaults and refusals
-- [ ] 1.5 `deploy/pyloros/setup.py`: the two permissions on the admin role; verify `test_setup.py`
+- [x] 1.5 `deploy/pyloros/setup.py`: the two permissions on the admin role; verify `test_setup.py`
 - [x] 1.6 `RetentionRepo` and `LegalHoldRepo` ports, fakes and Postgres adapters with `.sqlx` entries; verify one shared test suite gives the same answers on the fakes and Postgres
 - [x] 1.7 Docs: settings in `docs/operations.md`, permissions in `docs/authz.md`, migrations in `docs/ops/upgrades.md`
 
