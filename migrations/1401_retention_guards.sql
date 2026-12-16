@@ -66,9 +66,14 @@ BEGIN
 END
 $$;
 
--- The node is a held target or below one, or in the personal drive of a held user.
+-- The three ways to be covered, each one query. They run for every node of a bulk delete, where
+-- each query costs as much as the rest of the check, so cheaper questions come first: is any
+-- user held (`rustdrive_users_held`), and does a hold name one who matters for this node
+-- (`rustdrive_people_held`). Only then does it matter whether that hold still counts.
+
+-- The node is a held target or below one.
 CREATE FUNCTION rustdrive_place_held(
-    p_tenant uuid, p_node uuid, p_drive uuid, p_path public.ltree, p_grace interval
+    p_tenant uuid, p_node uuid, p_path public.ltree, p_grace interval
 ) RETURNS boolean
 LANGUAGE plpgsql STABLE AS $$
 BEGIN
@@ -79,7 +84,43 @@ BEGIN
           AND replace(t.node_id::text, '-', '')
               = ANY (string_to_array(p_path::text, '.') || replace(p_node::text, '-', ''))
           AND (h.released_at IS NULL OR h.released_at > now() - p_grace)
-    ) OR EXISTS (
+    );
+END
+$$;
+
+-- Some hold of the tenant, active or lifted, is on a user.
+CREATE FUNCTION rustdrive_users_held(p_tenant uuid) RETURNS boolean
+LANGUAGE plpgsql STABLE AS $$
+BEGIN
+    RETURN EXISTS (SELECT 1 FROM public.legal_hold_targets
+                   WHERE tenant_id = p_tenant AND subject_id IS NOT NULL);
+END
+$$;
+
+-- Some hold of the tenant, active or lifted, is on the owner of the node's personal drive or on
+-- the creator of one of its versions.
+CREATE FUNCTION rustdrive_people_held(p_tenant uuid, p_node uuid, p_drive uuid) RETURNS boolean
+LANGUAGE plpgsql STABLE AS $$
+BEGIN
+    RETURN EXISTS (
+        SELECT 1 FROM (
+            SELECT owner_id AS subject_id FROM public.drives
+            WHERE tenant_id = p_tenant AND id = p_drive AND kind = 'personal'
+            UNION ALL
+            SELECT created_by FROM public.versions WHERE tenant_id = p_tenant AND node_id = p_node
+        ) people
+        JOIN public.legal_hold_targets t
+            ON t.tenant_id = p_tenant AND t.subject_id = people.subject_id
+    );
+END
+$$;
+
+-- The drive is the personal drive of a held user.
+CREATE FUNCTION rustdrive_drive_owner_held(p_tenant uuid, p_drive uuid, p_grace interval)
+RETURNS boolean
+LANGUAGE plpgsql STABLE AS $$
+BEGIN
+    RETURN EXISTS (
         SELECT 1 FROM public.legal_hold_targets t
         JOIN public.drives d ON d.tenant_id = t.tenant_id AND d.owner_id = t.subject_id
         JOIN public.legal_holds h ON h.tenant_id = t.tenant_id AND h.id = t.hold_id
@@ -114,10 +155,14 @@ BEGIN
     IF p_quarantined THEN
         RETURN false;
     END IF;
-    IF public.rustdrive_place_held(p_tenant, p_node, p_drive, p_path, p_grace) THEN
+    IF public.rustdrive_place_held(p_tenant, p_node, p_path, p_grace) THEN
         RETURN true;
     END IF;
-    RETURN EXISTS (
+    IF NOT public.rustdrive_users_held(p_tenant)
+       OR NOT public.rustdrive_people_held(p_tenant, p_node, p_drive) THEN
+        RETURN false;
+    END IF;
+    RETURN public.rustdrive_drive_owner_held(p_tenant, p_drive, p_grace) OR EXISTS (
         SELECT 1 FROM public.legal_hold_targets t
         JOIN public.legal_holds h ON h.tenant_id = t.tenant_id AND h.id = t.hold_id
         JOIN public.versions v ON v.tenant_id = t.tenant_id AND v.created_by = t.subject_id
@@ -141,8 +186,10 @@ BEGIN
     IF NOT FOUND OR v_node.quarantined THEN
         RETURN false;
     END IF;
-    RETURN public.rustdrive_creator_held(p_tenant, p_creator, p_grace)
-        OR public.rustdrive_place_held(p_tenant, p_node, v_node.drive_id, v_node.path, p_grace);
+    RETURN public.rustdrive_place_held(p_tenant, p_node, v_node.path, p_grace)
+        OR (public.rustdrive_users_held(p_tenant)
+            AND (public.rustdrive_creator_held(p_tenant, p_creator, p_grace)
+                 OR public.rustdrive_drive_owner_held(p_tenant, v_node.drive_id, p_grace)));
 END
 $$;
 
