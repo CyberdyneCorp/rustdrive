@@ -9,7 +9,7 @@ A **legal hold** keeps content that a dispute, an audit or an investigation may 
 
 Placing, extending, listing and lifting holds needs the scope `rustdrive:admin` and the permission `drive.admin.legal_hold`, which the admin role does not imply by itself ([authz.md](authz.md#separating-legal-holds-from-administration)). The permission gives no access to the held content: holds list their targets as IDs and kinds, without names.
 
-The use cases are in `crates/application/src/usecases/legal_holds/`. The REST routes and the screens that call them are not released yet.
+Holds are placed and lifted through the [REST API](api/retention.md#legal-holds). The use cases are in `crates/application/src/usecases/legal_holds/`.
 
 ### What a hold is on
 
@@ -57,7 +57,7 @@ For **7 days** after the last hold on an item is lifted, automatic deletion stil
 
 ### Who learns about a hold
 
-Only holders of `drive.admin.legal_hold`. A refusal says "this content is kept by your organization's retention rules" and nothing else. Holds never appear in the change feed or in webhooks.
+Only holders of `drive.admin.legal_hold`. A refusal says "this content is kept by your organization's retention rules" and nothing else. Holds never appear in the change feed or in webhooks, and a reader of the audit log without the permission gets the entries about them as `restricted` ([audit.md](audit.md#api)).
 
 The audit log ([audit.md](audit.md)) records, with the actor:
 
@@ -116,6 +116,8 @@ above it. Changes of other policies that still wait for their time are taken int
 The preview counts content that a legal hold keeps as well, although it would not be deleted: its
 figures must not give a hold away.
 
+The routes are in [api/retention.md](api/retention.md#changing-a-policy).
+
 Every change is stored as a new revision and recorded in the audit log as
 `retention.policy_changed`, with the old and new rules and who made it. The event is in no change
 feed or webhook.
@@ -170,6 +172,16 @@ alerts `RustdriveRetentionClockSkew` and `RustdriveRetentionPaused` report it, a
 A clock that goes back by less than the limit stops deletion only until it has caught up, which is
 shorter than the limit, and raises no alert.
 
+## Operator commands
+
+They read the database and write nothing. No command places or lifts a hold: that takes a person with `drive.admin.legal_hold`, so that the audit log names them.
+
+| Command | Does |
+| --- | --- |
+| `rustdrive admin retention status` | For each shard: whether automatic deletion runs or why it is stopped (`paused`, `clock_skew`), the database's time and the number of active holds. It judges by the configuration the command itself reads, so run it with the workers' configuration. A clock that went back shows only in the worker that saw it: see `rustdrive_retention_clock_skew_seconds` |
+| `rustdrive admin hold list --tenant <org> [--all]` | The organization's active holds, with `--all` the lifted ones too |
+| `rustdrive admin retention recheck --tenant <org> --audit-export <file>` | Compares the holds with an audit export kept elsewhere, after a restore ([procedure](ops/sharding/backups.md#legal-holds-after-a-restore)). Exits 1 while a hold has to be placed, extended or lifted again |
+
 ## What is guaranteed, and by what
 
 | Threat | Protection |
@@ -180,7 +192,7 @@ shorter than the limit, and raises no alert.
 | The owner of the database | Not protected |
 | A stolen storage credential, or the storage administrator | Not protected: a hold is a rule in Rustdrive, not a lock in the object store |
 | Loss of the database or of the KMS keys | Not protected: the stored objects are encrypted and cannot be read without both |
-| Restoring the database to a point before the hold | The hold is lost. Keep an export of the audit log outside the installation, which names every hold and its targets |
+| Restoring the database to a point before the hold | The hold is lost. Keep an export of the audit log outside the installation, which names every hold and its targets, and [recheck after the restore](ops/sharding/backups.md#legal-holds-after-a-restore) |
 
 What remains against the last groups is evidence: every change of a hold is in the hash-chained audit log.
 
@@ -195,4 +207,5 @@ Organizations without holds pay for one extra row read per deleted item; the mea
 ## Tests
 
 - `cargo test -p rustdrive-application retention::` and `usecases::legal_holds` (fakes): each refusal changes nothing and is audited; holds follow moves, restores, rescued items and undone moves; permissions, limits and overlapping holds.
+- `cargo test -p rustdrive-http --test retention`: the routes, who may call them, and that no view, change or refusal shows a hold.
 - With `RUSTDRIVE_TEST_DATABASE_URL`: `cargo test -p rustdrive-postgres --test retention` (coverage, triggers), `--test deletion_paths` (every deletion path) and `--test hold_races` (holds placed while a 10,000-node delete or a shred runs).

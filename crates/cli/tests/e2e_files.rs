@@ -21,6 +21,7 @@ use rustdrive_client::types::drives::{
 };
 use rustdrive_client::types::files::{File, FileKind, FileList};
 use rustdrive_client::types::headers::{self, tus};
+use rustdrive_client::types::legal_holds::{HoldOn, PlaceHoldRequest};
 use rustdrive_client::types::me::Me;
 use rustdrive_domain::Access as DomainAccess;
 use time::OffsetDateTime;
@@ -341,6 +342,42 @@ async fn rm_trashes_and_permanent_delete_needs_a_confirmation() {
     assert_eq!(deleted.assert_ok().json()[0]["permanent"], true);
     assert_eq!(cli.run(&["ls", &remote]).await.out, "");
 }
+
+/// Retention R20: content the organization must keep is refused with the server's reason and the
+/// exit code of any conflict. Holds need a permission only the fakes' admin has.
+#[tokio::test(flavor = "multi_thread")]
+async fn permanent_delete_of_kept_content_exits_1_with_the_reason() {
+    let stack = Stack::fake().await;
+    let cli = stack.member();
+    let folder = scratch(&stack).await;
+    let remote = format!("drive:/{folder}");
+    let local = tempfile::tempdir().unwrap();
+    upload_text(&cli, local.path(), "a.txt", "a", &format!("{remote}/")).await;
+    let root = personal_root(&stack.member_client()).await;
+    let hold = PlaceHoldRequest {
+        name: "Case 7".into(),
+        reason: "litigation".into(),
+        targets: vec![HoldOn::NodeId(root)],
+    };
+    stack.admin_client().place_legal_hold(&hold).await.unwrap();
+
+    let args = ["--json", "rm", "--permanent", "--yes", remote.as_str()];
+    let plain = cli.run(&args[1..]).await;
+    assert_eq!(plain.exit, Exit::Failure);
+    assert!(plain.err.contains(KEPT), "{}", plain.err);
+    let refused = cli.run(&args).await;
+    assert_eq!(refused.exit, Exit::Failure);
+    let problem: serde_json::Value = serde_json::from_str(&refused.err).unwrap();
+    assert_eq!(problem["code"], "retained");
+    assert_eq!(problem["exitCode"], 1);
+    for out in [&plain.err, &refused.err] {
+        assert!(!out.contains("Case 7"), "{out}");
+    }
+    assert_eq!(cli.run(&["ls", &remote]).await.out, "a.txt\n");
+}
+
+/// The problem+json title and detail of a deletion the retention rules refuse.
+const KEPT: &str = "Conflict: this content is kept by your organization's retention rules";
 
 /// A shared-drive member may write but not delete permanently (that takes manage access).
 #[tokio::test(flavor = "multi_thread")]

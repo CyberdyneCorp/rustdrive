@@ -55,6 +55,8 @@ keep the grace period at least as long as the restore window).
    node to the other shards (empty means every configured shard). A restored copy of a tenant that another shard also holds `active` would
    otherwise run jobs and blob GC for it, and GC of the older copy treats objects uploaded
    after its restore point as orphans.
+   Set `retention.paused` too, before any node or worker starts on the restored database
+   ([why](#legal-holds-after-a-restore)).
 2. Restore the shard's cluster to the chosen point in time with the PITR tooling. The restored
    database keeps its identity rows, so nodes accept it as the same shard.
 3. Check that its schema is current: `rustdrive migrate` (it applies nothing when it is).
@@ -67,6 +69,70 @@ keep the grace period at least as long as the restore window).
    backup at a later point.
 5. Run `rustdrive admin catalog rebuild` if reconcile reported routing-key differences (keys
    created or revoked after the restore point).
+6. Recheck the legal holds, then end the pause ([below](#legal-holds-after-a-restore)).
+
+## Legal holds after a restore
+
+A database restored to a point before a [legal hold](../../retention.md) was placed has lost the
+hold. What it kept may be in the trash with its period over, so the first `trash.purge` would
+delete it, and nothing in the database shows that it was restored. So the pause comes before the
+first start, and the holds are compared with a copy of the audit log before it ends. This applies
+to a single database and to each shard.
+
+**Before anything happens:** export every organization's audit log regularly and keep it outside
+the installation: `GET /v1/admin/audit/export` ([audit](../../audit.md#api)), or the export of the
+TUI's Admin → Audit. The token needs `drive.admin.audit` **and** `drive.admin.legal_hold`: without
+the second the entries about holds are `restricted` and the recheck refuses the file. Keep the
+export at least as long as the database's backups. A hold placed after the newest export and after
+the restore point is lost for good, so export at least as often as that is acceptable.
+
+**After the restore:**
+
+1. Set `retention.paused = true` (`RUSTDRIVE_RETENTION__PAUSED=true`) on every worker node
+   **before its first start** on the restored database. `trash.purge`, `versions.prune` and blob GC
+   then delete nothing. Check it with the workers' configuration:
+
+   ```console
+   $ rustdrive admin retention status
+   shard s0: automatic deletion stopped (paused), database time 2026-12-16T12:00:00Z, 3 active legal holds
+   ```
+
+2. Deletions that people ask for are not paused. Keep users out until step 4 if a lost hold's
+   content must not be at risk, for example by not starting the `api`, `s3`, `dav` and `mcp` roles
+   for them yet.
+3. For each organization on the restored database, compare the holds with its newest export:
+
+   ```console
+   $ rustdrive admin retention recheck --tenant ORG_ID --audit-export audit.jsonl
+   tenant ORG_ID: audit export entries 1 to 930, until 2026-12-16T09:00:00Z
+
+   place again: "Case 2026-114" 0194…, 2026-12-15T10:00:00Z by user-1
+     folder 0193…
+     file 0195… (not in this database)
+     POST /v1/admin/legal-holds {"name":"Case 2026-114","reason":"…","targets":[{"nodeId":"0193…"}]}
+   ```
+
+   | It says | Do |
+   | --- | --- |
+   | `place again` | The hold is missing. Send the request it prints. The new hold has an ID of its own |
+   | `add targets` | The hold is there without these targets. Send the request |
+   | `lift again` | The hold was lifted after the restore point. Lift it if that still stands |
+   | `placed and lifted since`, `placed again already` | Nothing |
+   | `(not in this database)` | The file, folder, drive or user came after the restore point, or it is a shortcut: there is nothing to hold |
+
+   The requests are for a person with `drive.admin.legal_hold`, so that the audit log names who
+   placed the hold: `curl -H "Authorization: Bearer $TOKEN" -H "Content-Type: application/json"
+   -d '…' https://drive.example.com/v1/admin/legal-holds`.
+
+   The command refuses an export with a gap, with `restricted` entries, or that does not join the
+   organization's log. The last means it is another organization's, or that it starts after the
+   restore point: use one that starts earlier (an export from entry 1 always does).
+4. Run the recheck again until it says `nothing to do` and exits 0.
+5. Set `retention.paused = false` and restart the workers.
+
+Policies changed after the restore point are back to their older rules. Compare them with the
+export (`retention.policy_changed`) and set them again before step 5: an older, shorter period may
+otherwise delete what the newer one kept.
 
 ## Restoring the catalog
 

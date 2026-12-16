@@ -39,8 +39,8 @@ Release 1 is groups 1 to 6, release 2 groups 7 to 9. **Wave A:** group 1, alone.
 - [x] 4.2 Confidentiality: verify that the feed, SSE, webhooks, file views and refusals show no hold to a caller without the permission
 - [ ] 4.3 S3: `501` for lock headers, the bypass header and version IDs, `AccessDenied` for `retained`; verify interface tests that nothing is written or trashed, `versionId=null` still works, and the aws-cli, rclone, mc and boto3 compatibility runs pass
 - [ ] 4.4 WebDAV: `retained` to `403`, no safe-save merge of preserved files; verify router tests and litmus
-- [ ] 4.5 `rustdrive admin retention status|recheck` and `admin hold list`; verify command tests, including a recheck that reports a hold missing from the database
-- [ ] 4.6 Docs: `docs/api/retention.md` (new), `docs/s3.md`, `docs/webdav.md`, `docs/cli.md`, restore runbook in `docs/ops/sharding/backups.md`
+- [x] 4.5 `rustdrive admin retention status|recheck` and `admin hold list`; verify command tests, including a recheck that reports a hold missing from the database
+- [x] 4.6 Docs: `docs/api/retention.md` (new), `docs/s3.md`, `docs/webdav.md`, `docs/cli.md`, restore runbook in `docs/ops/sharding/backups.md`
 
 ## 5. Web and TUI
 
