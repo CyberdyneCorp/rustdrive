@@ -2,6 +2,8 @@ import type { Schema } from '$lib/api/generated';
 
 export type Drive = Schema<'Drive'>;
 export type DriveFile = Schema<'File'>;
+/** What emptying a trash did: items deleted for good, and items the retention rules kept. */
+export type EmptiedTrash = Schema<'EmptiedTrash'>;
 export type OrderBy = Schema<'OrderBy'>;
 export type FilePatch = Schema<'UpdateFileRequest'>;
 export type CopyTarget = Schema<'CopyFileRequest'>;

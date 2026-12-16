@@ -79,7 +79,10 @@ export class VersionHistoryVM {
 		await this.#changeFile(() => this.#deps.versions.restoreVersion(version.fileId, version.id));
 	}
 
-	/** The server refuses to delete the current version (409); the error panel shows why. */
+	/**
+	 * The server refuses to delete the current version, and one the organization's retention rules
+	 * keep (409); the error panel shows why.
+	 */
 	async remove(version: Version): Promise<void> {
 		await this.#changeFile(() => this.#deps.versions.deleteVersion(version.fileId, version.id));
 	}

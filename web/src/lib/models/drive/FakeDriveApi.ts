@@ -1,6 +1,6 @@
 import { ApiError } from '../problem';
 import type { DriveApi } from './DriveApi';
-import type { CopyTarget, Drive, DriveFile, FilePatch, ListOptions, Page } from './types';
+import type { CopyTarget, Drive, DriveFile, EmptiedTrash, FilePatch, ListOptions, Page } from './types';
 
 const AT = '2026-12-01T10:00:00Z';
 
@@ -19,6 +19,8 @@ export class FakeDriveApi implements DriveApi {
 	readonly files = new Map<string, DriveFile>();
 	/** Every call, as `method:arg`, for asserting what the view model asked for. */
 	readonly calls: string[] = [];
+	/** Files the organization's retention rules keep: a permanent delete of one is 409 `retained`. */
+	readonly retained = new Set<string>();
 	pageSize = 100;
 	/** Makes the next call to `method` fail with `error`. */
 	readonly failNext = new Map<string, unknown>();
@@ -112,15 +114,17 @@ export class FakeDriveApi implements DriveApi {
 		this.#record('deleteFile', fileId);
 		const file = this.#get(fileId);
 		this.#assertManager(file.driveId);
+		if (this.retained.has(fileId)) throw problem(409, 'retained', 'Conflict');
 		this.files.delete(fileId);
 	}
 
-	async emptyTrash(driveId: string): Promise<void> {
+	async emptyTrash(driveId: string): Promise<EmptiedTrash> {
 		this.#record('emptyTrash', driveId);
 		this.#assertManager(driveId);
-		for (const file of [...this.files.values()]) {
-			if (file.driveId === driveId && file.trashed) this.files.delete(file.id);
-		}
+		const trashed = [...this.files.values()].filter((file) => file.driveId === driveId && file.trashed);
+		const deleted = trashed.filter((file) => !this.retained.has(file.id));
+		for (const file of deleted) this.files.delete(file.id);
+		return { deleted: deleted.length, kept: trashed.length - deleted.length };
 	}
 
 	#record(method: string, arg = ''): void {
