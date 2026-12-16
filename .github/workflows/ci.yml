@@ -390,6 +390,8 @@ jobs:
       - run: python3 scripts/check_plaintext_boundary.py
       # Quotas (Q9): a version's blob reference and its usage bytes change together.
       - run: python3 scripts/check_version_accounting.py
+      # Retention (R5): every way content can be deleted is registered with its gate.
+      - run: python3 scripts/check_deletion_paths.py
 
   openspec:
     runs-on: ubuntu-24.04
