@@ -140,6 +140,14 @@ uuid_id!(
     HookRunId
 );
 uuid_id!(
+    /// A legal hold.
+    HoldId
+);
+uuid_id!(
+    /// One revision of a retention policy.
+    PolicyId
+);
+uuid_id!(
     /// One file version's IPFS pin record (phase 6, decision C2).
     PinId
 );

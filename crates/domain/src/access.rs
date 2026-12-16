@@ -88,10 +88,16 @@ pub enum Permission {
     PublishSite,
     /// Set user storage caps and read tenant usage (quotas Q15). Admins hold it.
     AdminQuotas,
+    /// Read and change retention policies (retention R3). Admins hold it; a drive's organizers do
+    /// not, since a policy deletes other people's content.
+    AdminRetention,
+    /// Place, list and lift legal holds (retention R9). Admins hold it; it gives no access to
+    /// the held content.
+    AdminLegalHold,
 }
 
 impl Permission {
-    pub const ALL: [Permission; 12] = [
+    pub const ALL: [Permission; 14] = [
         Permission::CreateSharedDrive,
         Permission::AdminAudit,
         Permission::AdminKeys,
@@ -104,6 +110,8 @@ impl Permission {
         Permission::ArweaveUpload,
         Permission::PublishSite,
         Permission::AdminQuotas,
+        Permission::AdminRetention,
+        Permission::AdminLegalHold,
     ];
 
     pub fn as_str(self) -> &'static str {
@@ -120,6 +128,8 @@ impl Permission {
             Permission::ArweaveUpload => "drive.storage.arweave_upload",
             Permission::PublishSite => "drive.site.publish",
             Permission::AdminQuotas => "drive.admin.quotas",
+            Permission::AdminRetention => "drive.admin.retention",
+            Permission::AdminLegalHold => "drive.admin.legal_hold",
         }
     }
 }
@@ -241,6 +251,8 @@ mod tests {
             ("drive.storage.arweave_upload", Permission::ArweaveUpload),
             ("drive.site.publish", Permission::PublishSite),
             ("drive.admin.quotas", Permission::AdminQuotas),
+            ("drive.admin.retention", Permission::AdminRetention),
+            ("drive.admin.legal_hold", Permission::AdminLegalHold),
         ] {
             assert_eq!(name.parse::<Permission>(), Ok(permission));
         }

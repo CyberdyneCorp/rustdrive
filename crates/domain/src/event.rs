@@ -201,6 +201,13 @@ event_kinds! {
     QuotaOverrideSet => "quota.override_set", Hidden, true;
     QuotaCapSet => "quota.cap_set", Hidden, true;
     UsageCorrected => "usage.corrected", Hidden, false;
+    // Retention and legal hold (R3, R6, R9): audited and never in the feed or webhooks, since a
+    // hold's existence is confidential. A refusal names the operation and what it was on.
+    RetentionPolicyChanged => "retention.policy_changed", Hidden, true;
+    RetentionRefused => "retention.refused", Hidden, true;
+    LegalHoldPlaced => "legal_hold.placed", Hidden, true;
+    LegalHoldChanged => "legal_hold.changed", Hidden, true;
+    LegalHoldReleased => "legal_hold.released", Hidden, true;
 }
 
 impl fmt::Display for EventKind {
@@ -544,6 +551,25 @@ mod tests {
         assert_eq!(corrected, EventKind::UsageCorrected);
         assert_eq!(corrected.feed_visibility(), FeedVisibility::Hidden);
         assert!(!corrected.always_audited());
+    }
+
+    #[test]
+    fn retention_and_hold_kinds_are_audited_and_never_in_the_feed() {
+        for (kind, name) in [
+            (
+                EventKind::RetentionPolicyChanged,
+                "retention.policy_changed",
+            ),
+            (EventKind::RetentionRefused, "retention.refused"),
+            (EventKind::LegalHoldPlaced, "legal_hold.placed"),
+            (EventKind::LegalHoldChanged, "legal_hold.changed"),
+            (EventKind::LegalHoldReleased, "legal_hold.released"),
+        ] {
+            assert_eq!(EventKind::parse(name), Some(kind));
+            assert_eq!(kind.as_str(), name);
+            assert_eq!(kind.feed_visibility(), FeedVisibility::Hidden, "{name}");
+            assert!(kind.always_audited(), "{name}");
+        }
     }
 
     #[test]

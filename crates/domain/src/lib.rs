@@ -22,6 +22,7 @@ pub mod hook;
 pub mod ids;
 pub mod ipfs;
 pub mod label;
+pub mod legal_hold;
 pub mod link;
 pub mod lock;
 pub mod metadata;
@@ -30,6 +31,7 @@ pub mod node;
 pub mod quota;
 pub mod rate;
 pub mod rebac;
+pub mod retention;
 pub mod search;
 pub mod shard;
 pub mod sharing;
@@ -57,11 +59,15 @@ pub use hook::{
 };
 pub use ids::{
     AnnotationId, ArchiveId, BlobId, CommentId, DeliveryId, DriveId, FileRequestId, GroupId,
-    HookBindingId, HookComponentId, HookRunId, JobId, LabelId, LinkId, MultipartId, NodeId, OrgId,
-    PermissionId, PinId, ReceiptId, SiteId, SnapshotId, SubjectId, TenantId, UploadId, VersionId,
-    WebhookId,
+    HoldId, HookBindingId, HookComponentId, HookRunId, JobId, LabelId, LinkId, MultipartId, NodeId,
+    OrgId, PermissionId, PinId, PolicyId, ReceiptId, SiteId, SnapshotId, SubjectId, TenantId,
+    UploadId, VersionId, WebhookId,
 };
 pub use label::{Label, LabelColor, LabelName};
+pub use legal_hold::{
+    Deletion, HeldTarget, HoldRelease, HoldTarget, HoldTargetKind, LegalHold, MAX_HOLD_TARGETS,
+    RELEASE_GRACE,
+};
 pub use link::{LinkGone, LinkGrant, LinkRole, ShareLink, TokenHash, within_subtree};
 pub use lock::{DavLock, LockDepth, LockScope, LockToken};
 pub use metadata::{

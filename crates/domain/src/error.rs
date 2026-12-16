@@ -124,6 +124,12 @@ pub enum DomainError {
     /// A site path that is malformed or would leave the snapshot (400, phase 6 C15).
     #[error("invalid site path: {0}")]
     InvalidSitePath(&'static str),
+    /// A retention policy with a rule out of its bounds (400).
+    #[error("invalid retention policy: {0}")]
+    InvalidRetentionPolicy(&'static str),
+    /// A legal hold's name, reason or target that breaks its rules (400).
+    #[error("invalid legal hold: {0}")]
+    InvalidLegalHold(&'static str),
 }
 
 /// Why an anchor is invalid (annotations spec): each is 422 `invalid_anchor`.
