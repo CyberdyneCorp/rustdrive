@@ -7,6 +7,7 @@
 //! jobs can be requeued.
 
 mod data;
+pub mod retention;
 
 use std::fmt::Write as _;
 use std::path::Path;
@@ -18,10 +19,11 @@ use uuid::Uuid;
 use super::AdminRemote;
 use super::types::{
     AccessKey, Anchoring, AuditEntry, BindingChange, BucketAlias, CreatedKey, CreatedWebhook,
-    Credits, Delivery, Egress, Exported, Group, HookBinding, HookComponent, HookRun, HookSample,
-    HookTest, Job, JobQuery, JobState, JobsHealth, KeyStatus, KeysHealth, Member, NewAccessKey,
-    Page, Pinning, PinningForm, Rotation, RotationState, Shred, Site, TestPhase, UsageOverview,
-    UserUsage, Verdict, Webhook, WebhookForm,
+    Credits, Delivery, Egress, Exported, Group, HeldTarget, Hold, HoldChange, HoldOn, HookBinding,
+    HookComponent, HookRun, HookSample, HookTest, Job, JobQuery, JobState, JobsHealth, KeyStatus,
+    KeysHealth, Member, NewAccessKey, NewHold, Page, Pinning, PinningForm, Policy, PolicyChange,
+    PolicyOutcome, PolicyPreview, PolicyScope, Rotation, RotationState, Rules, Shred, Site,
+    TestPhase, UsageOverview, UserUsage, Verdict, Webhook, WebhookForm,
 };
 use crate::remote::fake::level_of;
 use crate::remote::fake::{Call, FakeRemote, Inner};
@@ -68,6 +70,7 @@ pub struct FakeAdmin {
     /// The plan's state; its figures are the fake's own (`FakeRemote::set_usage`).
     pub(crate) plan: UsageOverview,
     pub(crate) user_usage: Vec<UserUsage>,
+    pub(crate) retention: retention::FakeRetention,
     next_id: u128,
 }
 
@@ -133,12 +136,29 @@ pub enum AdminCall {
     SetCap(String, u64),
     ClearCap(String),
     RefreshPlan,
+    ListPolicies,
+    Policy(PolicyScope),
+    PreviewPolicy(PolicyScope, Rules),
+    /// Whether it carried a confirmation token comes last.
+    PutPolicy(PolicyScope, Rules, bool),
+    CancelPolicyChange(PolicyScope),
+    /// Whether lifted holds were asked for too.
+    ListHolds(bool),
+    PlaceHold(NewHold),
+    HoldTargets(Uuid),
+    AddHoldTargets(Uuid, Vec<HoldOn>),
+    LiftHold {
+        hold: Uuid,
+        name: String,
+        reason: String,
+    },
 }
 
 /// Fills `fake` with the demo install's admin data (`rustdrive tui --demo`).
 pub(crate) fn demo(fake: &FakeRemote) {
     let mut inner = fake.lock();
     data::fill(&mut inner.admin);
+    retention::fill(&mut inner.admin);
     inner.usage = Some(data::usage());
 }
 
@@ -784,6 +804,54 @@ impl AdminRemote for FakeRemote {
 
     async fn refresh_plan(&self) -> RemoteResult<()> {
         self.admin(AdminCall::RefreshPlan).map(drop)
+    }
+
+    async fn list_policies(&self) -> RemoteResult<Vec<Policy>> {
+        self.retention_policies()
+    }
+
+    async fn policy(&self, scope: PolicyScope) -> RemoteResult<Policy> {
+        self.retention_policy(scope)
+    }
+
+    async fn preview_policy(
+        &self,
+        scope: PolicyScope,
+        rules: Rules,
+    ) -> RemoteResult<PolicyPreview> {
+        self.previewed(scope, rules)
+    }
+
+    async fn put_policy(&self, change: PolicyChange) -> RemoteResult<PolicyOutcome> {
+        self.policy_put(&change)
+    }
+
+    async fn cancel_policy_change(&self, scope: PolicyScope) -> RemoteResult<()> {
+        self.change_cancelled(scope)
+    }
+
+    async fn list_holds(&self, lifted: bool, page: Option<String>) -> RemoteResult<Page<Hold>> {
+        self.held(lifted, page.as_deref())
+    }
+
+    async fn place_hold(&self, hold: NewHold) -> RemoteResult<HoldChange> {
+        self.placed(&hold)
+    }
+
+    async fn hold_targets(
+        &self,
+        hold: Uuid,
+        page: Option<String>,
+    ) -> RemoteResult<Page<HeldTarget>> {
+        self.held_targets(hold, page.as_deref())
+    }
+
+    async fn add_hold_targets(&self, hold: Uuid, targets: Vec<HoldOn>) -> RemoteResult<HoldChange> {
+        self.targets_added(hold, &targets)
+    }
+
+    async fn lift_hold(&self, hold: Uuid, name: String, reason: String) -> RemoteResult<Hold> {
+        self.lifted(hold, &name, reason)
     }
 
     async fn list_aliases(&self, page: Option<String>) -> RemoteResult<Page<BucketAlias>> {

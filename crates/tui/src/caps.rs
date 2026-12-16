@@ -33,13 +33,17 @@ pub enum Need {
     Install(&'static str),
     /// Every one of these, such as a permission and the admin scope.
     All(&'static [Need]),
+    /// At least one of these, such as either permission of a screen in two halves.
+    Any(&'static [Need]),
 }
 
 impl Need {
     /// The single needs this one is made of.
     fn leaves(self) -> Vec<Self> {
         match self {
-            Self::All(needs) => needs.iter().flat_map(|need| need.leaves()).collect(),
+            Self::All(needs) | Self::Any(needs) => {
+                needs.iter().flat_map(|need| need.leaves()).collect()
+            }
             leaf => vec![leaf],
         }
     }
@@ -52,12 +56,15 @@ impl fmt::Display for Need {
             Self::Role(name) => write!(f, "role {name}"),
             Self::Scope(name) => write!(f, "scope {name}"),
             Self::Install(name) => write!(f, "install {name}"),
-            Self::All(needs) => {
-                let names: Vec<String> = needs.iter().map(ToString::to_string).collect();
-                f.write_str(&names.join(" and "))
-            }
+            Self::All(needs) => f.write_str(&joined(needs, " and ")),
+            Self::Any(needs) => write!(f, "({})", joined(needs, " or ")),
         }
     }
+}
+
+fn joined(needs: &[Need], separator: &str) -> String {
+    let names: Vec<String> = needs.iter().map(ToString::to_string).collect();
+    names.join(separator)
 }
 
 /// Whether an action or screen is offered to the caller.
@@ -92,7 +99,7 @@ impl Capabilities {
         }
     }
 
-    /// Adds `need` (every part of an [`Need::All`]) to what is held: for the demo caller and
+    /// Adds `need` (every part of a [`Need::All`] or [`Need::Any`]) to what is held: for the demo caller and
     /// tests, never from anything but `GET /v1/me` otherwise.
     pub fn grant(&mut self, need: Need) {
         for leaf in need.leaves() {
@@ -101,32 +108,33 @@ impl Capabilities {
                 Need::Role(name) => (&mut self.roles, name),
                 Need::Scope(name) => (&mut self.scopes, name),
                 Need::Install(name) => (&mut self.install, name),
-                Need::All(_) => continue,
+                Need::All(_) | Need::Any(_) => continue,
             };
             set.insert(name.to_owned());
         }
     }
 
-    /// Whether the caller holds `need` (every part of an [`Need::All`]).
+    /// Whether the caller holds `need`.
     pub fn holds(&self, need: Need) -> bool {
-        need.leaves().into_iter().all(|leaf| self.holds_leaf(leaf))
-    }
-
-    fn holds_leaf(&self, need: Need) -> bool {
         let (granted, name) = match need {
             Need::Permission(name) => (&self.permissions, name),
             Need::Role(name) => (&self.roles, name),
             Need::Scope(name) => (&self.scopes, name),
             Need::Install(name) => (&self.install, name),
-            Need::All(_) => return self.holds(need),
+            Need::All(needs) => return needs.iter().all(|need| self.holds(*need)),
+            Need::Any(needs) => return needs.iter().any(|need| self.holds(*need)),
         };
         granted.contains(name)
     }
 
-    /// The parts of `need` the caller does not hold.
+    /// The parts of `need` the caller does not hold; a [`Need::Any`] without one held is one
+    /// part.
     pub fn missing(&self, need: Need) -> Vec<Need> {
-        let leaves = need.leaves().into_iter();
-        leaves.filter(|leaf| !self.holds_leaf(*leaf)).collect()
+        match need {
+            Need::All(needs) => needs.iter().flat_map(|need| self.missing(*need)).collect(),
+            held if self.holds(held) => Vec::new(),
+            part => vec![part],
+        }
     }
 
     /// Whether `need` is offered, offered disabled, or hidden.
@@ -231,6 +239,21 @@ mod tests {
         // Another missing scope is not something a sign-in with --admin fixes.
         let other = Need::All(&[Need::Scope("rustdrive:write")]);
         assert_eq!(caps(&[], &[]).offer(Some(other)), Offer::Hidden);
+    }
+
+    #[test]
+    fn either_alternative_is_enough_and_the_scope_is_still_asked_for() {
+        const EITHER: Need = Need::All(&[
+            Need::Any(&[Need::Permission("a"), Need::Permission("b")]),
+            Need::Scope(ADMIN_SCOPE),
+        ]);
+        assert_eq!(caps(&[], &[ADMIN_SCOPE]).offer(Some(EITHER)), Offer::Hidden);
+        assert_eq!(caps(&["b"], &[]).offer(Some(EITHER)), Offer::Disabled);
+        for held in ["a", "b"] {
+            let caps = caps(&[held], &[ADMIN_SCOPE]);
+            assert_eq!(caps.offer(Some(EITHER)), Offer::Shown, "{held}");
+        }
+        assert_eq!(EITHER.to_string(), "(a or b) and scope rustdrive:admin");
     }
 
     #[test]

@@ -46,8 +46,8 @@ Release 1 is groups 1 to 6, release 2 groups 7 to 9. **Wave A:** group 1, alone.
 
 - [x] 5.1 Web `/admin/retention`: `RetentionPoliciesVM` (tree of policies, preview, confirm, pending change) and `LegalHoldsVM`, gated by permission; verify view-model tests and that a caller without permission sends no request
 - [x] 5.2 Web: the refusal message on permanent delete and version delete, and the number kept after emptying the trash; verify view-model tests
-- [ ] 5.3 TUI Admin → Retention; verify replay snapshots, the typed confirmation and the hidden screen
-- [x] 5.4 Playwright stack flow: place a hold, fail to delete for good, lift it, delete; verify in the web stack job
+- [x] 5.3 TUI Admin → Retention; verify replay snapshots, the typed confirmation and the hidden screen
+- [ ] 5.4 Playwright stack flow: place a hold, fail to delete for good, lift it, delete; verify in the web stack job
 - [ ] 5.5 Docs: `docs/tui.md`, README screenshots
 
 ## 6. Release 1 gate

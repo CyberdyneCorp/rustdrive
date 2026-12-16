@@ -26,10 +26,12 @@ pub mod ipfs;
 pub mod jobs;
 pub mod keys;
 pub mod kit;
+pub mod retention;
 pub mod sites;
 pub mod usage;
 pub mod webhooks;
 
+use std::pin::Pin;
 use std::time::Duration;
 
 use termite::Node;
@@ -38,7 +40,7 @@ use self::kit::Shared;
 use self::kit::dialog::{Dialog, IDLE_TICKS, Intent, Outcome, TICK};
 use self::kit::style::Tone;
 use super::{AREA_SCREEN_KEYS, Delivery, ScreenId};
-use crate::caps::Need;
+use crate::caps::{Capabilities, Need};
 use crate::cmd::Cmd as RootCmd;
 use crate::keys::{Action as RootAction, Binding, Key, Scope, bind, bind_needing};
 use crate::msg::Msg as RootMsg;
@@ -67,6 +69,7 @@ pub enum Screen {
     AccessKeys,
     Sites,
     Usage,
+    Retention,
     /// A `y`/`n` confirmation naming its target.
     Confirm,
     /// A form, or a typed confirmation.
@@ -76,7 +79,7 @@ pub enum Screen {
 }
 
 impl Screen {
-    pub const ALL: [Self; 16] = [
+    pub const ALL: [Self; 17] = [
         Self::Jobs,
         Self::Keys,
         Self::Groups,
@@ -90,6 +93,7 @@ impl Screen {
         Self::AccessKeys,
         Self::Sites,
         Self::Usage,
+        Self::Retention,
         Self::Confirm,
         Self::Form,
         Self::Detail,
@@ -110,6 +114,7 @@ impl Screen {
             Self::AccessKeys => "Access keys",
             Self::Sites => "Sites",
             Self::Usage => "Usage",
+            Self::Retention => "Retention",
             Self::Confirm => "Confirm",
             Self::Form => "Edit",
             Self::Detail => "Details",
@@ -158,6 +163,8 @@ pub mod needs {
     use crate::caps::{ADMIN_SCOPE, Need};
 
     const SCOPE: Need = Need::Scope(ADMIN_SCOPE);
+    const RETENTION_PERMISSION: &str = "drive.admin.retention";
+    const LEGAL_HOLD_PERMISSION: &str = "drive.admin.legal_hold";
 
     pub const JOBS: Need = Need::All(&[Need::Permission("drive.admin.jobs"), SCOPE]);
     pub const KEYS: Need = Need::All(&[Need::Permission("drive.admin.keys"), SCOPE]);
@@ -173,6 +180,30 @@ pub mod needs {
         Need::Permission("drive.admin.quotas"),
         SCOPE,
         Need::Scope("rustdrive:write"),
+    ]);
+    /// Reading retention policies and previewing a change.
+    pub const RETENTION: Need = Need::All(&[Need::Permission(RETENTION_PERMISSION), SCOPE]);
+    /// Changing a policy also writes.
+    pub const SET_RETENTION: Need = Need::All(&[
+        Need::Permission(RETENTION_PERMISSION),
+        SCOPE,
+        Need::Scope("rustdrive:write"),
+    ]);
+    /// Legal holds: the admin role does not imply this permission.
+    pub const LEGAL_HOLD: Need = Need::All(&[Need::Permission(LEGAL_HOLD_PERMISSION), SCOPE]);
+    /// The retention screen: either half of it.
+    pub const RETENTION_OR_HOLDS: Need = Need::All(&[
+        Need::Any(&[
+            Need::Permission(RETENTION_PERMISSION),
+            Need::Permission(LEGAL_HOLD_PERMISSION),
+        ]),
+        SCOPE,
+    ]);
+    /// Both halves, to switch between them.
+    pub const RETENTION_AND_HOLDS: Need = Need::All(&[
+        Need::Permission(RETENTION_PERMISSION),
+        Need::Permission(LEGAL_HOLD_PERMISSION),
+        SCOPE,
     ]);
     /// Egress, credits, remote pinning, bucket aliases and anchoring check the tenant admin
     /// role, not a permission (K8).
@@ -198,6 +229,11 @@ pub const TABS: &[SubTab] = &[
     SubTab::needing("Access keys", Screen::AccessKeys.id(), needs::READ),
     SubTab::needing("Sites", Screen::Sites.id(), needs::SITES),
     SubTab::needing("Usage", Screen::Usage.id(), needs::QUOTAS),
+    SubTab::needing(
+        "Retention",
+        Screen::Retention.id(),
+        needs::RETENTION_OR_HOLDS,
+    ),
 ];
 
 /// Admin list screens with the shared reload, sort and filter keys.
@@ -212,6 +248,7 @@ const LISTS: &[ScreenId] = &[
     Screen::AccessKeys.id(),
     Screen::Sites.id(),
     Screen::Usage.id(),
+    Screen::Retention.id(),
 ];
 
 /// Every admin screen that reloads with `r`.
@@ -229,6 +266,7 @@ const RELOADING: &[ScreenId] = &[
     Screen::AccessKeys.id(),
     Screen::Sites.id(),
     Screen::Usage.id(),
+    Screen::Retention.id(),
 ];
 
 /// The keys every admin screen shares, and the dialog's.
@@ -292,6 +330,7 @@ pub const BINDINGS: &[&[Binding]] = &[
     access_keys::BINDINGS,
     sites::BINDINGS,
     usage::BINDINGS,
+    retention::BINDINGS,
 ];
 
 /// A binding of one admin screen, offered with `need`.
@@ -344,6 +383,13 @@ pub enum Action {
     ToggleFailOpen,
     /// Usage: ask for a plan sync.
     RefreshPlan,
+    /// Retention: place, extend and lift legal holds, leave a hold's targets, and list lifted
+    /// holds too.
+    PlaceHold,
+    AddTargets,
+    LiftHold,
+    Leave,
+    LiftedToo,
     Confirm,
     Close,
     Copy,
@@ -372,6 +418,7 @@ pub struct State {
     pub access_keys: access_keys::State,
     pub sites: sites::State,
     pub usage: usage::State,
+    pub retention: retention::State,
 }
 
 impl State {
@@ -401,6 +448,7 @@ impl State {
             Screen::AccessKeys => &mut self.access_keys,
             Screen::Sites => &mut self.sites,
             Screen::Usage => &mut self.usage,
+            Screen::Retention => &mut self.retention,
             Screen::Confirm | Screen::Form | Screen::Detail => return None,
         })
     }
@@ -420,6 +468,7 @@ impl State {
             Screen::AccessKeys => &self.access_keys,
             Screen::Sites => &self.sites,
             Screen::Usage => &self.usage,
+            Screen::Retention => &self.retention,
             Screen::Confirm | Screen::Form | Screen::Detail => return None,
         })
     }
@@ -490,6 +539,7 @@ pub enum Msg {
     AccessKeys(access_keys::Msg),
     Sites(sites::Msg),
     Usage(usage::Msg),
+    Retention(retention::Msg),
     /// [`COOLDOWN`] passed since the last manual refresh.
     Cooled,
 }
@@ -509,6 +559,7 @@ pub enum Cmd {
     AccessKeys(access_keys::Cmd),
     Sites(sites::Cmd),
     Usage(usage::Cmd),
+    Retention(retention::Cmd),
     /// Sleep, then fire `screen`'s polling timer of chain `generation`.
     Wait {
         screen: Screen,
@@ -540,6 +591,7 @@ impl Cmd {
             Self::AccessKeys(_) => Screen::AccessKeys,
             Self::Sites(_) => Screen::Sites,
             Self::Usage(_) => Screen::Usage,
+            Self::Retention(_) => Screen::Retention,
             Self::Wait { screen, .. } => *screen,
             Self::Expire { .. } | Self::Cooldown => Screen::Form,
         })
@@ -577,6 +629,7 @@ pub fn update(state: &mut State, msg: Msg) -> Vec<RootCmd> {
         Msg::AccessKeys(msg) => access_keys::update(&mut state.access_keys, shared, msg),
         Msg::Sites(msg) => sites::update(&mut state.sites, shared, msg),
         Msg::Usage(msg) => usage::update(&mut state.usage, shared, msg),
+        Msg::Retention(msg) => retention::update(&mut state.retention, shared, msg),
         Msg::Cooled => {
             shared.cooling = false;
             Vec::new()
@@ -726,6 +779,12 @@ pub fn tick(
     Vec::new()
 }
 
+/// Takes the caller's permissions, for the screen whose halves need different ones. Says whether
+/// they changed for it.
+pub fn permit(state: &mut State, caps: &Capabilities) -> bool {
+    state.retention.permit(caps)
+}
+
 /// `screen` became visible: start loading or polling it.
 pub fn shown(state: &mut State, screen: Screen) -> Vec<RootCmd> {
     with_panel(state, screen, |panel, shared| panel.shown(shared))
@@ -755,24 +814,37 @@ fn timer(cmd: &Cmd) -> Option<(Duration, RootMsg)> {
     }
 }
 
-async fn run_screen(cmd: Cmd, remote: &dyn Remote) -> Msg {
+/// A screen's command on its way to its message. Boxed, so the dispatch stays one flat `match`.
+type Answer<'a> = Pin<Box<dyn Future<Output = Msg> + Send + 'a>>;
+
+fn answer<'a, T: 'a>(
+    run: impl Future<Output = T> + Send + 'a,
+    msg: impl FnOnce(T) -> Msg + Send + 'a,
+) -> Answer<'a> {
+    Box::pin(async move { msg(run.await) })
+}
+
+fn run_screen(cmd: Cmd, remote: &dyn Remote) -> Answer<'_> {
     match cmd {
-        Cmd::Jobs(cmd) => Msg::Jobs(jobs::run(cmd, remote).await),
-        Cmd::Keys(cmd) => Msg::Keys(keys::run(cmd, remote).await),
-        Cmd::Groups(cmd) => Msg::Groups(groups::run(cmd, remote).await),
-        Cmd::Audit(cmd) => Msg::Audit(audit::run(cmd, remote).await),
-        Cmd::Egress(cmd) => Msg::Egress(egress::run(cmd, remote).await),
-        Cmd::Webhooks(cmd) => Msg::Webhooks(webhooks::run(cmd, remote).await),
-        Cmd::Hooks(cmd) => Msg::Hooks(hooks::run(cmd, remote).await),
-        Cmd::Credits(cmd) => Msg::Credits(credits::run(cmd, remote).await),
-        Cmd::Ipfs(cmd) => Msg::Ipfs(ipfs::run(cmd, remote).await),
-        Cmd::Buckets(cmd) => Msg::Buckets(buckets::run(cmd, remote).await),
-        Cmd::AccessKeys(cmd) => Msg::AccessKeys(access_keys::run(cmd, remote).await),
-        Cmd::Sites(cmd) => Msg::Sites(sites::run(cmd, remote).await),
-        Cmd::Usage(cmd) => Msg::Usage(usage::run(cmd, remote).await),
+        Cmd::Jobs(cmd) => answer(jobs::run(cmd, remote), Msg::Jobs),
+        Cmd::Keys(cmd) => answer(keys::run(cmd, remote), Msg::Keys),
+        Cmd::Groups(cmd) => answer(groups::run(cmd, remote), Msg::Groups),
+        Cmd::Audit(cmd) => answer(audit::run(cmd, remote), Msg::Audit),
+        Cmd::Egress(cmd) => answer(egress::run(cmd, remote), Msg::Egress),
+        Cmd::Webhooks(cmd) => answer(webhooks::run(cmd, remote), Msg::Webhooks),
+        Cmd::Hooks(cmd) => answer(hooks::run(cmd, remote), Msg::Hooks),
+        Cmd::Credits(cmd) => answer(credits::run(cmd, remote), Msg::Credits),
+        Cmd::Ipfs(cmd) => answer(ipfs::run(cmd, remote), Msg::Ipfs),
+        Cmd::Buckets(cmd) => answer(buckets::run(cmd, remote), Msg::Buckets),
+        Cmd::AccessKeys(cmd) => answer(access_keys::run(cmd, remote), Msg::AccessKeys),
+        Cmd::Sites(cmd) => answer(sites::run(cmd, remote), Msg::Sites),
+        Cmd::Usage(cmd) => answer(usage::run(cmd, remote), Msg::Usage),
+        Cmd::Retention(cmd) => answer(retention::run(cmd, remote), Msg::Retention),
         // Timers never get here ([`run`] sleeps through them); this answer would only end a
         // manual-refresh cooldown early.
-        Cmd::Wait { .. } | Cmd::Expire { .. } | Cmd::Cooldown => Msg::Cooled,
+        Cmd::Wait { .. } | Cmd::Expire { .. } | Cmd::Cooldown => {
+            Box::pin(std::future::ready(Msg::Cooled))
+        }
     }
 }
 

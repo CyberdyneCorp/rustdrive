@@ -4,11 +4,19 @@
 //! Enumerations the screens act on (a job's state, a rotation's state, a webhook's status) are
 //! enums; the rest are the server's words, shown as they come.
 
+mod retention;
+
 use std::path::PathBuf;
 use std::time::Duration;
 
 use time::OffsetDateTime;
 use uuid::Uuid;
+
+pub use self::retention::{
+    Applied, Due, Effective, HeldTarget, Hold, HoldChange, HoldOn, HoldTarget, Lifted, NewHold,
+    Policy, PolicyChange, PolicyOutcome, PolicyPreview, PolicyScope, Rules, Source, TrashPeriod,
+    Waiting,
+};
 
 /// One page of a listing and the token of the next, if there is one.
 #[derive(Debug, Clone, PartialEq, Eq)]
