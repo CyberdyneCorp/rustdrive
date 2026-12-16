@@ -28,7 +28,7 @@ On top of the phase-1 objects, it ensures:
 
 | Object | Value |
 | --- | --- |
-| Permission catalog of `rustdrive-service` | exactly `drive.create_shared`, `drive.admin.audit`, `drive.admin.keys`, `drive.admin.jobs`, `drive.admin.groups`, `drive.admin.metadata_schemas`, `drive.admin.quotas` (`PRODUCT_PERMISSIONS` in `setup.py`) and the install permission `drive.operator.read` (`INSTALL_PERMISSIONS`) |
+| Permission catalog of `rustdrive-service` | exactly `drive.create_shared`, `drive.admin.audit`, `drive.admin.keys`, `drive.admin.jobs`, `drive.admin.groups`, `drive.admin.metadata_schemas`, `drive.admin.quotas`, `drive.admin.retention`, `drive.admin.legal_hold` (`PRODUCT_PERMISSIONS` in `setup.py`) and the install permission `drive.operator.read` (`INSTALL_PERMISSIONS`) |
 | Role `admin` | every product permission (all seven), never an install permission |
 | Product `rustdrive` | registered and active (`PRODUCT` in `setup.py`): the product whose organization entitlements name a tenant's plan ([quotas](quotas.md)) |
 | Role `member` | `drive.create_shared` |

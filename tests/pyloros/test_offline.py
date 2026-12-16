@@ -133,8 +133,10 @@ class RoleCatalog(unittest.TestCase):
                 "drive.admin.groups",
                 "drive.admin.jobs",
                 "drive.admin.keys",
+                "drive.admin.legal_hold",
                 "drive.admin.metadata_schemas",
                 "drive.admin.quotas",
+                "drive.admin.retention",
                 "drive.create_shared",
             ],
         )
