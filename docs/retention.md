@@ -9,7 +9,7 @@ A **legal hold** keeps content that a dispute, an audit or an investigation may 
 
 Placing, extending, listing and lifting holds needs the scope `rustdrive:admin` and the permission `drive.admin.legal_hold`, which the admin role does not imply by itself ([authz.md](authz.md#separating-legal-holds-from-administration)). The permission gives no access to the held content: holds list their targets as IDs and kinds, without names.
 
-The use cases are in `crates/application/src/usecases/legal_holds/`. The REST routes and the screens that call them are not released yet.
+The use cases are in `crates/application/src/usecases/legal_holds/`. They are served at `/v1/admin/legal-holds*`; in the web app they are in **Admin → Retention** ([below](#in-the-web-app)).
 
 ### What a hold is on
 
@@ -169,6 +169,26 @@ alerts `RustdriveRetentionClockSkew` and `RustdriveRetentionPaused` report it, a
 
 A clock that goes back by less than the limit stops deletion only until it has caught up, which is
 shorter than the limit, and raises no alert.
+
+## In the web app
+
+**Admin → Retention** has two parts, each shown only to holders of its permission: **Policies**
+(`drive.admin.retention`) and **Legal holds** (`drive.admin.legal_hold`).
+
+- **Policies** lists the organization and every folder with a policy, with the rules that apply and
+  where each comes from. **Change** edits the rules and always shows the preview before
+  **Confirm change**. A change that waits for its time is listed under its scope with **Cancel
+  change**. To give another folder a policy, choose it or enter its ID.
+- **Legal holds** lists active holds, or lifted ones too. **Place a hold**, **Add targets** and
+  **Lift** are there, and **Targets** shows what a hold is on, by kind and ID. If a permanent delete
+  had started on a target before the hold, a warning names it: part of its content is gone, and the
+  rest is kept.
+
+The ID of a file, folder or drive is the last part of the address when it is open in the web app.
+
+Everyone else sees only the result: a refused delete says "This content is kept by your
+organization's retention rules. It was not deleted.", and emptying the trash says how many items
+were kept.
 
 ## What is guaranteed, and by what
 

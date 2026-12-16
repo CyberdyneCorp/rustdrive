@@ -39,7 +39,9 @@ describe('loadServices', () => {
 			() => app.credits.get(),
 			() => app.sites.list(),
 			() => app.usage.usage(),
-			() => app.usage.users()
+			() => app.usage.users(),
+			() => app.retention.policies(),
+			() => app.legalHolds.holds('active')
 		];
 		// Every area is mapped to the API: without a session each call fails on the
 		// token, before any request.

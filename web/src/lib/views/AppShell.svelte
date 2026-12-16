@@ -2,6 +2,8 @@
 	import { tick, type Snippet } from 'svelte';
 	import { resolve } from '$app/paths';
 	import { ADMIN_HOOKS } from '$lib/models/hooks/types';
+	import { ADMIN_LEGAL_HOLD } from '$lib/models/legalHolds/types';
+	import { ADMIN_RETENTION } from '$lib/models/retention/types';
 	import { PUBLISH_SITE } from '$lib/models/sites/types';
 	import { ADMIN_QUOTAS } from '$lib/models/usage/types';
 	import type { ShellVM } from '$lib/viewmodels/ShellVM.svelte';
@@ -112,6 +114,9 @@
 						{/if}
 						{#if shell.holds(ADMIN_QUOTAS)}
 							{@render entry(resolve('/admin/usage'), 'usage', 'storage', 'Usage')}
+						{/if}
+						{#if shell.holds(ADMIN_RETENTION) || shell.holds(ADMIN_LEGAL_HOLD)}
+							{@render entry(resolve('/admin/retention'), 'retention', 'lock', 'Retention')}
 						{/if}
 						{#if shell.holds(PUBLISH_SITE)}
 							{@render entry(resolve('/sites'), 'sites', 'sites', 'Sites')}

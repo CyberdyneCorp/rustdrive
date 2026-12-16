@@ -76,7 +76,8 @@ src/lib/
                 preview/ (type routing, content, Markdown, pdf.js), and the phase-3 contracts metadata/,
                 labels/, annotations/, comments/, search/ (types, *Api interface, Fake*, http* client),
                 accessKeys/ (AccessKeysService, FakeAccessKeysService, endpoints),
-                usage/ (UsageApi, httpUsageApi, FakeUsageApi; quota_exceeded refusals and percentages)
+                usage/ (UsageApi, httpUsageApi, FakeUsageApi; quota_exceeded refusals and percentages),
+                retention/ and legalHolds/ (types, *Api interface, Fake*, http* client)
   viewmodels/   one class per screen (*.svelte.ts, runes): ShellVM, AuthCallbackVM, ErrorPresenterVM,
                 drive/ (DriveListVM, DriveBrowserVM, DriveOperationsVM, DriveTrashVM), upload/, versions/,
                 share/ (ShareDialogVM), links/, fileRequests/, sharedWithMe/, public/ (PublicLinkVM, PublicUploadVM),
@@ -86,7 +87,8 @@ src/lib/
                 hooks/ (HooksAdminVM, HookBindingVM, BindingFormVM), filters/ (list text and folder-name lookup
                 shared by the webhook and hook-binding filters),
                 sites/ (PublishDialogVM: server preview, then the confirmation token; SitesListVM),
-                usage/ (UsageVM: the shell's usage bar and warning banner; UsageAdminVM: Admin → Usage)
+                usage/ (UsageVM: the shell's usage bar and warning banner; UsageAdminVM: Admin → Usage),
+                retention/ (RetentionAdminVM opens RetentionPoliciesVM and LegalHoldsVM by permission)
   views/        .svelte components that only render and bind; drive/DriveBrowserPage wires a screen;
                 share/, links/, fileRequests/, sharedWithMe/ (the sharing screens);
                 public/ (layout, loading/failure frame and pages of the share-link and file-request routes),
@@ -95,13 +97,14 @@ src/lib/
                 search/ (box, results), accessKeys/ (AccessKeysPage wires Settings → Access keys),
                 webhooks/ (WebhooksPage wires Settings → Webhooks), hooks/ (HooksPage wires Admin → Upload hooks),
                 sites/ (PublishDialog wires the drive browser's publish dialog, SitesPage wires /sites),
-                usage/ (UsageBar, UsageBanner in the shell; UsageAdminPage wires Admin → Usage, UsageChart)
+                usage/ (UsageBar, UsageBanner in the shell; UsageAdminPage wires Admin → Usage, UsageChart),
+                retention/ (RetentionPage wires Admin → Retention)
   api/          generated/ (OpenAPI types), public.ts (PublicApiClient), publicErrors.ts
   testing/      fakes for tests: FakePyloros, MemoryStorage, FakeTimers
   di.ts         wires the services once per page load
 src/routes/     thin pages: /, /drives/[driveId], /drives/[driveId]/folders/[folderId], /drives/[driveId]/trash,
                 /drives/[driveId]/files/[fileId] (preview),
-                /shared-with-me, /settings/access-keys, /settings/webhooks, /admin/hooks, /admin/usage, /sites, and the public /s/[token] and /r/[token]
+                /shared-with-me, /settings/access-keys, /settings/webhooks, /admin/hooks, /admin/usage, /admin/retention, /sites, and the public /s/[token] and /r/[token]
 tests/e2e/      Playwright specs with a fake issuer (FakePyloros) and a fake API (drive listing, tus uploads,
                 preview files)
 tests/stack/    Playwright drive, sharing and metadata flows against the compose stack and a real Pyloros
@@ -126,7 +129,7 @@ In-memory fakes of the drive services sit next to the real ones (`FakeDriveApi`,
 
 ## Errors
 
-API calls go through `createApiFetch`, which turns non-2xx responses into `ApiError` (RFC 9457 problem details plus `Retry-After`). Screens run their commands through `ErrorPresenterVM`: it shows only the problem `title`, keeps the screen's previous state, and offers a retry for network failures, 408, 429 and 5xx, enabled once the `Retry-After` delay has passed. A 401 that remains after the forced token refresh asks the user to sign in again.
+API calls go through `createApiFetch`, which turns non-2xx responses into `ApiError` (RFC 9457 problem details plus `Retry-After`). Screens run their commands through `ErrorPresenterVM`: it shows only the problem `title` (or the app's own wording for a code in `TITLES_BY_CODE`, such as `retained`), keeps the screen's previous state, and offers a retry for network failures, 408, 429 and 5xx, enabled once the `Retry-After` delay has passed. A 401 that remains after the forced token refresh asks the user to sign in again.
 
 `createApiFetch` only accepts paths that start with a single `/` and stay on the API origin, so the bearer token never leaves it. Its retry after a 401 re-sends the request, so a `ReadableStream` body is not retried; pass a `Blob`, `ArrayBuffer` or string to get the retry.
 
@@ -163,7 +166,7 @@ Sharing needs the API to run with `authz.backend = "pyloros"` (`docs/api/sharing
 ## Drive browser
 
 - **Navigation.** `/` lists the user's drives; `/drives/[driveId]` and `/drives/[driveId]/folders/[folderId]` open a folder with its breadcrumbs, the drive's folder tree, and the items as a list or grid. Sorting (name, modified, size; again to reverse) and paging are done by the API, folders first. A folder, file or drive the user cannot read shows a not-found page, because the API answers 404 for it. The exception is a folder shared with the user in a drive they cannot read: it opens from the highest folder of its path they can read, which stands in for the drive (step 2 of [Sharing screens](#sharing-screens)).
-- **File operations.** New folder, rename, star, download, and move, copy or trash for the selection (move and copy pick the target in a folder tree). Each item of a multi-select runs on its own: one that fails, such as a name conflict, is listed with the reason and keeps its old state while the rest go ahead. `/drives/[driveId]/trash` restores items and, for drive managers, deletes them for good or empties the trash.
+- **File operations.** New folder, rename, star, download, and move, copy or trash for the selection (move and copy pick the target in a folder tree). Each item of a multi-select runs on its own: one that fails, such as a name conflict, is listed with the reason and keeps its old state while the rest go ahead. `/drives/[driveId]/trash` restores items and, for drive managers, deletes them for good or empties the trash. An item or a version the organization's retention rules keep is refused with 409 `retained` and shown as "This content is kept by your organization's retention rules. It was not deleted."; emptying the trash says how many items were kept (`DELETE /v1/trash` answers `{deleted, kept}`). These messages never say which rule keeps the content, so they never give a legal hold away.
 - **Uploads.** Files are uploaded with tus-js-client to `/v1/uploads`, in 10 MiB chunks: the server takes only multiples of 5 MiB except the last chunk. The bearer token is added per request and only sent to the API origin; after a 401 the token is renewed once. One queue per page load runs three uploads at a time, with progress, pause, resume and cancel (cancel deletes the upload on the server). Unfinished uploads are remembered in `sessionStorage` (upload URL, size, name and folder; never a token), so after a reload the queue lists them and choosing the same file for the same folder again resumes from the server's offset. `tests/e2e/upload-resume.spec.ts` checks this in a browser against a fake tus server: it reloads mid-upload, checks that session storage holds no token, and sees the upload continue with a HEAD and a PATCH from the stored offset under the new sign-in's token. Folders can be picked (`webkitdirectory`) or dropped: their folders are created under the open folder first (an existing folder of the same name is reused), then each file is queued for its folder; if a folder cannot be created, nothing is queued and the failure is listed. A file an upload hook refuses (422 `hook_rejected` on a simple upload or on the completing tus `PATCH`) is listed as "Rejected by an upload hook" with the hook's reason; the server aborted it, so the tab forgets that stored upload (not other stored uploads of the same file). A file refused for a storage limit (507 `quota_exceeded`, on the tus creation or a simple upload) is listed as "Failed: storage quota exceeded" with the scope and the room left ("The organization's storage is full: 1.2 GB free." or "Your storage cap is reached: …"); it is not retried: tus-js-client retries 5xx answers but not 507, and the error presenter offers no Retry for it, so only the row's **Resume** sends it again. Cancelling the row shows it as cancelled. The row's status and error sit in a `role="status"` region, so screen readers announce a rejection.
 - **Downloads and versions.** Downloads go through the content endpoint with the bearer token and are saved from a Blob, so a file is held in memory once before saving. The version panel lists versions newest first and downloads, labels, keeps forever, restores (a new current version) or deletes them.
 - **Change feed.** One `ChangeFeed` per page load follows the live stream `GET /v1/changes/watch` while a screen is open. It reads the stream with `fetch` (`models/changes/ChangeStream.ts`), because `EventSource` cannot send the bearer token; each chunk of messages is one batch and each message `id` is the cursor. A stream the server closes is reopened after the server's `retry` (2 s), or a refusal's `Retry-After` (the per-user stream cap answers 429), with the last cursor as `Last-Event-ID`; the server first sends what was committed after that cursor. After three connections in a row that fail (refused, not `text/event-stream`, or closed before sending anything), the feed polls `/v1/changes` every 10 s from the same cursor until every screen has left. A server without the stream (404, 501) makes it poll at once, for the rest of the page load. The trash and the version panel reload when a change touches their drive or file. The open folder reloads its list (as many pages as are loaded, keeping the selection of items still listed) on any change in its drive, and also its breadcrumbs when the change is to the folder itself or one of its ancestors; an expired cursor (410) makes them all reload.
@@ -218,6 +221,15 @@ The root layout builds one `UsageVM` per signed-in user (signing in again for an
 - **Admin → Usage.** **Usage** in the sidebar (shown with `drive.admin.quotas`) opens `/admin/usage` (`UsageAdminVM`, `views/usage/`), an admin route (re-sign-in with `rustdrive:admin`). The view model loads the caller's permissions first and calls the admin usage endpoints only when they include `drive.admin.quotas`; without it the route shows **Not authorized** and requests nothing. It shows the plan, how it was resolved, the last sync and its error, the limit, used bytes and the operator's override (read-only: operators set plans and overrides with `rustdrive admin quota`), **Refresh plan** (`POST /v1/admin/usage/refresh-plan`; the sync runs in the worker), the daily used bytes of the last 30 days (`GET /v1/admin/usage/snapshots`, the limit as a red line) and the users 50 at a time (`GET /v1/admin/usage/users`) with used, uploading and cap. **Set cap** / **Change cap** takes a size in GB (binary, as sizes are shown) and **Clear** removes it; the row shows the server's answer.
 
 `tests/e2e/usage.spec.ts` answers the usage endpoints itself (`page.route`) to check the bar, the banner at 85 % and 100 %, a refused upload sent once, and Admin → Usage setting a cap. With `WEB_SHOTS_DIR` set it also saves `web-usage.png` and `web-admin-usage.png` (the README screenshots: `WEB_SHOTS_DIR=$PWD/../docs/images E2E_APP_SERVER=preview npx playwright test usage.spec.ts`).
+
+## Admin: retention and legal holds
+
+**Retention** in the sidebar (shown with `drive.admin.retention` or `drive.admin.legal_hold`) opens `/admin/retention`, an admin route ([docs/retention.md](../docs/retention.md)). `RetentionAdminVM` loads the caller's permissions once and creates a view model only for the half each permission allows, so a half without its permission is not shown and sends no request. Being an admin does not imply `drive.admin.legal_hold`. Without either permission the route shows **Not authorized**.
+
+- **Policies** (`RetentionPoliciesVM`). The organization first, then every folder with a policy: the three rules that apply there, each with where it comes from ("Set here", "From the organization", "From <folder>", "Installation default"). A folder the caller cannot open is shown by its ID, and can get a policy by its ID. **Change** opens the rules; **Preview change** asks the server what they would do. A change that can delete content sooner shows how much would be due and when it applies, and waits until then in the list, with **Cancel change**. Confirming sends all three rules, the inherited ones as `null` (the API replaces all of them), with the preview's token. Any failed confirmation drops the preview; after a 409 the dialog asks for a new one and keeps the typed rules.
+- **Legal holds** (`LegalHoldsVM`). Active holds, or lifted ones too, newest first. **Place a hold** takes a name, a reason and targets: the ID of a file, folder, drive or user, or a folder from the picker. **Add targets** extends an active hold and **Targets** lists what a hold is on. The API answers targets as kinds and IDs, and the screen shows them so, with no names and no links, because the permission gives no access to the content. When a permanent delete had already started on a target, a warning that stays until dismissed names it. **Lift** needs a reason and the hold's name typed as it is. A failed change offers no **Retry**, since it may have been made all the same.
+
+`FakeRetentionApi` and `FakeLegalHoldsApi` apply the API's rules for the view-model, view and route tests. `tests/e2e/retention.spec.ts` checks in a browser a shortened trash period, a lifted hold, that no request is sent without the permissions, and the trash messages; with `WEB_SHOTS_DIR` set it also saves `web-admin-retention.png`.
 
 ## Admin: upload hooks
 
