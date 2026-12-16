@@ -14,15 +14,15 @@ Release 1 is groups 1 to 6, release 2 groups 7 to 9. **Wave A:** group 1, alone.
 
 ## 2. Deletion gate and holds (application)
 
-- [ ] 2.1 `retention::ensure_deletable` with the `tenant_retention` lock order; call it on P5, P6, P8, P9, P13, P15 and P16, and keep P4 from merging; verify a use-case test per row: refusal changes no row, count, usage figure or outbox entry, and writes `retention.refused`
-- [ ] 2.2 Empty trash skips preserved items and returns `kept`; verify ten items with two held
-- [ ] 2.3 Hold use cases (place, add target, lift with reason and typed name, list), permission checked; verify denied cases, the 1000-target limit, two overlapping holds and that placing gives no read access
-- [ ] 2.4 Holds follow moves at each place a subtree changes parent (R7), through one wrapper; verify move, restore to root, nested rescue, undo of a move, and moves within the held folder (no extra target)
-- [ ] 2.5 Concurrency (Postgres): a hold placed while a 10,000-node delete runs in parts, and while a shred runs; verify nothing covered disappears after the hold's success answer, and the remainder stays intact
-- [ ] 2.6 Trigger cost: delete 100,000 nodes with no hold in the tenant, and with a hold elsewhere in it; verify at most 10 % and 30 % slower than `main`, recorded in `docs/ops/reference-runs/`
-- [ ] 2.7 `scripts/check_deletion_paths.py`, `scripts/deletion_paths.toml` with P1 to P30, its unit tests and a CI step; verify CI fails on an added unregistered `DELETE FROM versions`, `.delete_nodes(`, `.destroy(`, blob-store `.delete(` and cascading migration, and on a stale entry
-- [ ] 2.8 Path sweep test (Postgres): run every reachable row of the table against held content; verify the outcome matches the Gate column and the test fails when a registered row has no case
-- [ ] 2.9 Docs: `docs/retention.md` (holds, what they cover and do not, guarantees), `docs/keys.md`, `docs/privacy.md` (erasure against preservation, without legal advice)
+- [x] 2.1 `retention::ensure_deletable` with the `tenant_retention` lock order; call it on P5, P6, P8, P9, P13, P15 and P16, and keep P4 from merging; verify a use-case test per row: refusal changes no row, count, usage figure or outbox entry, and writes `retention.refused`
+- [x] 2.2 Empty trash skips preserved items and returns `kept`; verify ten items with two held
+- [x] 2.3 Hold use cases (place, add target, lift with reason and typed name, list), permission checked; verify denied cases, the 1000-target limit, two overlapping holds and that placing gives no read access
+- [x] 2.4 Holds follow moves at each place a subtree changes parent (R7), through one wrapper; verify move, restore to root, nested rescue, undo of a move, and moves within the held folder (no extra target)
+- [x] 2.5 Concurrency (Postgres): a hold placed while a 10,000-node delete runs in parts, and while a shred runs; verify nothing covered disappears after the hold's success answer, and the remainder stays intact
+- [x] 2.6 Trigger cost: delete 100,000 nodes with no hold in the tenant, and with a hold elsewhere in it; verify at most 10 % and 30 % slower than `main`, recorded in `docs/ops/reference-runs/`
+- [x] 2.7 `scripts/check_deletion_paths.py`, `scripts/deletion_paths.toml` with P1 to P30, its unit tests and a CI step; verify CI fails on an added unregistered `DELETE FROM versions`, `.delete_nodes(`, `.destroy(`, blob-store `.delete(` and cascading migration, and on a stale entry
+- [x] 2.8 Path sweep test (Postgres): run every reachable row of the table against held content; verify the outcome matches the Gate column and the test fails when a registered row has no case
+- [x] 2.9 Docs: `docs/retention.md` (holds, what they cover and do not, guarantees), `docs/keys.md`, `docs/privacy.md` (erasure against preservation, without legal advice)
 
 ## 3. Policies and background jobs
 

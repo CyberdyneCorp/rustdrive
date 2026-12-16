@@ -50,6 +50,17 @@ Irreversible. Nothing is restored from a backup of the database alone: the plain
 | One blob | `{"target": "blob", "versionId": "<id>"}` | `shred --tenant <org> --version-id <id>` | The blob behind the version loses its wrapped DEK and its dedup locator and is marked `destroyed`. Every version sharing that blob is unreadable. Shredding it again is a no-op (no second event). An unknown version is 404. |
 | The tenant | `{"target": "tenant", "confirmTenantId": "<caller's tenant id>"}` | `shred --tenant <org> --all --confirm <org>` | Every KEK version is destroyed (its wrapped bytes erased) and a fresh KEK becomes active. All existing content is unreadable; new uploads keep working. A running rotation is marked failed. A missing or wrong confirmation is 400. |
 
+### Legal holds
+
+Content under a [legal hold](retention.md) is not shredded. Both operations answer 409 `retained`, change nothing and write an audited `retention.refused`:
+
+- **one blob**, while any version that uses it is held. Identical files share a blob and its key, so this can be a version of a file other than the one you named;
+- **the tenant**, while any hold is active, whatever it covers.
+
+The operator's `shred` command is refused the same way. Rotation is not affected: retired keys stay readable. The database refuses the key change as well, if code ever skips the check. To shred anyway, someone with `drive.admin.legal_hold` lifts the hold first, with a reason on record; see [privacy.md](privacy.md#erasure-against-preservation).
+
+### After a shred
+
 A download of shredded content answers 410 with code `content_destroyed`. The same content uploaded again becomes a new blob: a destroyed blob, or one under a destroyed KEK, never dedups.
 
 Shredding never deletes stored objects. Without its key the ciphertext is unreadable, and a destroyed blob's convergent object key may already hold a newer live blob of the same content (object keys are unique among active blobs only), so deleting the object could destroy live data. Unreferenced objects are garbage-collected in a later phase, which must skip any key an active blob holds.

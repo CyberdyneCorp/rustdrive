@@ -69,7 +69,7 @@ A change that can delete sooner must carry the token of a preview (`POST /v1/adm
 - **`trash.purge`** reads the trash days that apply to each item from its original place. Preserved items must be excluded **in the query** (`trash_roots_before`, `pg/nodes.rs:994`), with a cursor. Today the tick reads the 100 oldest items and stops when none of them could be purged (`app/usecases/tree/purge.rs:159`), so 100 held items would stop the purge for every tenant on the shard.
 
 ### R5. One gate, enforced by the application and by the database
-`retention::ensure_deletable(tx, tenant, scope)` is called in the transaction of each path in the [table](#deletion-paths). `scope` is a subtree, versions, a blob or the tenant. It fails with `ErrorCode::Retained`.
+The transaction of each path in the [table](#deletion-paths) takes the tenant's deletion lock first (`retention::lock_deletions`), then asks it `ensure_deletable(tx, scope, deletion)`. `scope` is a subtree, versions, a blob or the tenant; `deletion` says whether a person asked or a background job. It fails with `ErrorCode::Retained`. The lock is a value that only the first call returns, so no path can check before it locks.
 
 Behind it, triggers fail closed:
 

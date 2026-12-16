@@ -116,10 +116,32 @@ loadtest/local/quota-overhead.sh docs/ops/reference-runs/quotas-$(date -u +%Y-%m
 Commit the run's directory (or the nightly job's `quota-overhead` artifact) here: `report.json`
 holds both medians, the overhead and the verdict.
 
+## Deletion gate overhead
+
+Before anything is deleted for good, Rustdrive checks that no [legal hold](../../retention.md) keeps it, and the database's triggers check every row again. The load check of the change `retention-legal-hold-worm` (task 2.6) deletes 100,001 nodes in parts of 500 and compares today's release with the schema and statements of the release before it.
+
+| Target | Limit | Where it is measured |
+| --- | --- | --- |
+| Time to delete 100,000 nodes, no hold in the organization | at most 10 % more | `crates/adapters/postgres/tests/retention_cost.rs` |
+| The same with a hold elsewhere in the organization, on a folder or on a user | at most 30 % more | the same |
+
+Two trees are measured: 99,000 files with a version each, and folders only, whose deletion costs least and so shows the check most. The installations take turns part by part, so whatever else the machine does slows all of them alike; each of the five runs compares sums over the same 201 turns, and the limit is on the median of the runs.
+
+Deleting a version makes the foreign key from `nodes.current_version_id` search every node of the organization, because no index supports it: about 4 s per part of 500 files at this size, with or without the check. That would hide what is measured, so every installation in the test gets that index. Without it the overhead in percent is smaller still.
+
+```bash
+export RUSTDRIVE_TEST_DATABASE_URL=postgres://rustdrive:rustdrive@127.0.0.1:25432/postgres   # a superuser
+export RUSTDRIVE_REPORT=$PWD/report.json
+cargo test --release -p rustdrive-postgres --test retention_cost -- --ignored --nocapture
+```
+
+It takes about 40 minutes and creates and drops its own databases.
+
 ## Runs
 
 | Run | Commit | Where | Result |
 | --- | --- | --- | --- |
 | [Quota overhead, 16 December 2026](quotas-2026-12-16-c8006e04/report.json) | `c8006e04` | Nightly run 49709025039, GitHub-hosted runner | Passed. Median p95 2,154 ms with quotas and 2,249 ms without (-4.2 %, within the spread of the runs), no 5xx answer, no failed check |
+| [Deletion gate overhead, 16 December 2026](retention-2026-12-16-ec2aad88/report.json) | `ec2aad88` | Laptop (Apple M2 Max, PostgreSQL 17.12 in Docker), shared with other work | Passed. Files: +2.1 % with no hold (runs from -4.4 to +3.2 %), +9.1 % with a held folder (+7.1 to +9.7 %), +16.7 % with a held user (+15.0 to +21.4 %). Folders only: +6.5 % (+5.5 to +9.2 %), +19.1 % (+15.2 to +21.1 %), +27.6 % (+25.9 to +30.4 %). The report shows no limit for the held user: it was added to the test after this run |
 
 No phase-7 reference-cluster run yet.
