@@ -209,7 +209,7 @@ Pyloros v0.1.0 evaluates the items of a bulk check one after another in one tran
 
 `authz.pyloros.request_timeout_ms` (1 s) bounds each request, so a 100-item check could time out and answer 503. `RebacAuthz` therefore sends 25 items per request, at most 4 requests at a time ([authz.md](authz.md)). Do not raise the timeout to hide slow checks.
 
-The slow runs match a stale plan in Pyloros' database. Its connections keep prepared statements, and a plan made while the relationship table was nearly empty scans the whole table until the table is next vacuumed or analyzed. A new install can be in that state right after a large import, until autovacuum runs (within about a minute by default). If checks stay slow, run `ANALYZE pyloros_object_relationships; ANALYZE pyloros_user_relationships;` in Pyloros' database. The measurements are in the [design](../openspec/changes/bound-bulk-check-latency/design.md).
+The slow runs match a stale plan in Pyloros' database. Its connections keep prepared statements, and a plan made while the relationship table was nearly empty scans the whole table until the table is next vacuumed or analyzed. A new install can be in that state right after a large import, until autovacuum runs (within about a minute by default). If checks stay slow, run `ANALYZE pyloros_object_relationships; ANALYZE pyloros_user_relationships;` in Pyloros' database. The measurements are in the [design](../openspec/changes/archive/2026-12-16-bound-bulk-check-latency/design.md).
 
 ## The entitlement directory
 
