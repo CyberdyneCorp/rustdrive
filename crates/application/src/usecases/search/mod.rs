@@ -10,10 +10,10 @@
 //!    that lie outside those drives. A caller with an empty scope gets an empty page without a
 //!    query.
 //! 3. Candidates come from the [`SearchIndex`] inside that scope, `search.batch_size` at a time
-//!    in the requested order, and each batch is confirmed with `AuthzPort::readable_nodes`
-//!    (`check_bulk` per 100), so a grant revoked since the scope was read still hides its
-//!    nodes. An undetermined answer of the graph fails the request (503); it never hides or
-//!    shows a node.
+//!    in the requested order, and confirmed with `AuthzPort::readable_nodes` before they are
+//!    shown: first as many as the page still needs, then the rest of the batch if some of those
+//!    were unreadable. So a grant revoked since the scope was read still hides its nodes. An
+//!    undetermined answer of the graph fails the request (503); it never hides or shows a node.
 //! 4. The page ends when it is full, when the candidates run out, or after
 //!    `search.max_batches` batches: then it may be short, even empty, and still carry a cursor
 //!    after the last candidate examined. Only a missing cursor ends a search.
@@ -49,7 +49,7 @@ pub const MAX_PAGE_SIZE: u16 = 100;
 /// The `search` config section.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub struct SearchSettings {
-    /// Candidates read per batch, each batch confirmed by one round of `readable_nodes`.
+    /// Candidates read per batch, confirmed by at most two rounds of `readable_nodes`.
     pub batch_size: u32,
     /// Batches per request before a partial page and a token are returned.
     pub max_batches: u32,

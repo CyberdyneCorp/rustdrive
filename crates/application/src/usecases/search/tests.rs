@@ -281,6 +281,46 @@ async fn a_full_page_continues_after_its_last_result() {
     assert_eq!(pages, [vec!["n3.md", "n2.md", "n1.md"], vec!["n0.md"]]);
 }
 
+/// A caller who reads every match pays for the page's checks only, not for the whole batch of
+/// candidates (130 here).
+#[tokio::test]
+async fn a_page_checks_only_the_candidates_it_needs() {
+    let e = env(rebac()).await;
+    for i in 0..130 {
+        upload(&e.world, e.docs.id, &format!("r{i}.pdf")).await;
+    }
+    let mut q = cmd(r#"name ~ ".pdf""#);
+    q.page_size = 2;
+    let before = e.world.graph.calls();
+    let page = run(&e.world, "alice", q).await.unwrap();
+    assert_eq!(names(&page), ["r129.pdf", "r128.pdf"]);
+    assert_eq!(
+        e.world.graph.calls() - before,
+        2,
+        "one bulk check for the scope and one for the candidates"
+    );
+}
+
+/// When some of the first candidates are unreadable, the rest of the batch is checked too.
+#[tokio::test]
+async fn unreadable_candidates_do_not_end_a_page_early() {
+    let e = env(rebac()).await;
+    let visible = folder(&e.world, e.root.id, "visible").await;
+    let hidden = folder(&e.world, e.root.id, "hidden").await;
+    for i in 0..3 {
+        upload(&e.world, visible.id, &format!("v{i}.txt")).await;
+    }
+    for i in 0..3 {
+        upload(&e.world, hidden.id, &format!("h{i}.txt")).await;
+    }
+    stale_share(&e.world, hidden.id, "bob").await;
+    share(&e.world, visible.id, bob()).await;
+    let mut q = cmd(r#"name ~ ".txt""#);
+    q.page_size = 2;
+    let pages = walk(&e.world, "bob", q).await;
+    assert_eq!(pages, [vec!["v2.txt", "v1.txt"], vec!["v0.txt"]]);
+}
+
 /// Decision C8: a share root inside a drive the caller reads adds nothing to the scope, and at
 /// most `search.max_share_roots` rows are read, newest first.
 #[tokio::test]

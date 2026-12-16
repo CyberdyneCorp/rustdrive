@@ -29,7 +29,7 @@
 //!   callers' budgets are asserted.
 //!
 //! The decision cache is on in both cases, as in production. Each query's first, cold run is
-//! measured with the others: on Pyloros it is the one whose checks miss the cache (100-300 ms
+//! measured with the others: on Pyloros it is the one whose checks miss the cache (25-60 ms
 //! for the broad caller on a local Pyloros v0.1.0, docs/ci.md).
 //!
 //! On Pyloros, the run waits after writing the relationships, before measuring, until one
