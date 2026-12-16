@@ -58,6 +58,11 @@ name: Online tenant move
 # equal the recomputed sums on the destination, the checksums cover the four quota tables and
 # the same limits are enforced there; and the plan sync and the reconcile leave the tenant alone
 # on the importing destination and on the fenced source. ci.yml runs their fenced versions.
+# crates/bin/rustdrive/tests/tenant_move_online/retention.rs (retention task 6.1) moves a tenant
+# with retention policies, active and lifted legal holds and held trash online while it writes,
+# with a hold placed during the move: held content is refused deletion on the source before the
+# fence and on the destination after it, the checksums cover the four retention tables and the
+# departed purge removes the held rows left behind. ci.yml runs its fenced version.
 # Every test runs by name through scripts/run_named_tests.sh with --require, so a missing
 # variable fails the step instead of letting the tests skip.
 
@@ -74,8 +79,12 @@ on:
       - crates/application/src/tenancy/replication_janitor.rs
       - crates/application/src/tenancy/replication_janitor_tests.rs
       - crates/application/src/quota/**
+      - crates/application/src/retention/**
+      - crates/application/src/usecases/legal_holds/**
       - crates/adapters/postgres/src/residency.rs
+      - crates/adapters/postgres/src/legal_holds.rs
       - crates/adapters/postgres/src/quotas.rs
+      - crates/adapters/postgres/src/retention.rs
       - crates/adapters/postgres/src/usage.rs
       - crates/adapters/postgres/src/usage_reconcile.rs
       - crates/adapters/postgres/tests/usage_support/**
@@ -186,6 +195,14 @@ jobs:
             rustdrive tenant_move_online \
             usage::an_online_move_carries_the_usage_of_an_uploading_tenant \
             usage::the_quota_singletons_skip_a_tenant_importing_in_an_online_move
+      - name: Retention policies and legal holds (retention task 6.1)
+        run: |
+          scripts/run_named_tests.sh \
+            --require RUSTDRIVE_LOGICAL_PUBLISHER_URL \
+            --require RUSTDRIVE_LOGICAL_SUBSCRIBER_URL \
+            --require RUSTDRIVE_LOGICAL_PUBLISHER_CONNINFO \
+            rustdrive tenant_move_online \
+            retention::an_online_move_keeps_policies_and_holds_in_force
       - name: Cursor continuity across an online move (task 3.6)
         run: |
           scripts/run_named_tests.sh \

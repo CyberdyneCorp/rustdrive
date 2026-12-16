@@ -226,20 +226,7 @@ async fn upload_until(
 
 /// The tenant's rows of each quota table on `shard`, as JSON.
 async fn quota_rows(shards: &Shards, shard: &ShardId, tenant: TenantId) -> BTreeMap<String, Value> {
-    let mut rows = BTreeMap::new();
-    for table in TABLES {
-        let sql = format!(
-            "SELECT coalesce(jsonb_agg(to_jsonb(t) ORDER BY to_jsonb(t)::text), '[]')
-             FROM {table} t WHERE tenant_id = $1"
-        );
-        let found: Value = sqlx::query_scalar(AssertSqlSafe(sql))
-            .bind(tenant.as_uuid())
-            .fetch_one(shards.pool(shard))
-            .await
-            .unwrap();
-        rows.insert(table.to_owned(), found);
-    }
-    rows
+    table_rows(shards, shard, tenant, &TABLES).await
 }
 
 /// Task 7.1 once the tenant cut over: the quota rows are the source's, checksummed, and
@@ -255,27 +242,13 @@ async fn assert_usage_moved(shards: &Shards, metered: &Metered, ledger: &Ledger)
     for (table, rows) in &moved {
         assert!(!rows.as_array().unwrap().is_empty(), "{table} is empty");
     }
-    assert_checksummed(shards, tenant).await;
+    assert_checksummed(shards, tenant, &TABLES).await;
     for url in &shards.urls {
         assert_eq!(usage_support::drift(url).await, Vec::<String>::new());
     }
     assert_limits_enforced(shards, metered, ledger.written.len()).await;
     let drift = usage_support::drift(&shards.urls[1]).await;
     assert_eq!(drift, Vec::<String>::new(), "after uploads on s1");
-}
-
-/// The move's verification compared the checksum of every quota table.
-async fn assert_checksummed(shards: &Shards, tenant: TenantId) {
-    let verified = shards.store().latest(tenant).await.unwrap().unwrap();
-    let report = verified.verification.unwrap();
-    let tables = report["tables"].as_array().unwrap();
-    for table in TABLES {
-        let entry = tables.iter().find(|t| t["table"] == table);
-        let entry = entry.unwrap_or_else(|| panic!("{table} is not verified: {report}"));
-        assert_eq!(entry["matches"], true, "{entry}");
-        assert!(entry["digest"].is_string(), "{entry}");
-        assert_ne!(entry["rows"], 0, "{entry}");
-    }
 }
 
 /// The figures the destination answers are the moved ones, and it refuses what passes them.

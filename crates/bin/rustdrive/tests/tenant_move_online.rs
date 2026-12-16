@@ -32,7 +32,8 @@
 //! The exit gate's isolation and fallback tests (tasks 9.1 and 9.4) are in
 //! `tenant_move_online/exit_gate.rs`; the fenced and online moves of a tenant with usage
 //! counters, caps, a plan and snapshots (quotas tasks 7.1 and 7.2) in
-//! `tenant_move_online/usage.rs`.
+//! `tenant_move_online/usage.rs`, and those of a tenant with retention policies and legal holds
+//! (retention task 6.1) in `tenant_move_online/retention.rs`.
 //!
 //! The logical tests run one at a time and drop the replication objects a failure leaves;
 //! `.github/workflows/online-move.yml` runs them.
@@ -40,6 +41,8 @@
 
 #[path = "tenant_move_online/exit_gate.rs"]
 mod exit_gate;
+#[path = "tenant_move_online/retention.rs"]
+mod retention;
 mod support;
 #[path = "tenant_move_online/usage.rs"]
 mod usage;
@@ -576,6 +579,19 @@ impl Shards {
         Arc::new(PgMoveStore::new(&self.catalog))
     }
 
+    /// A mover on connections of its own, keeping a departed source's rows for an hour.
+    async fn mover(&self) -> PgTenantMover {
+        let mut shards = BTreeMap::new();
+        for (shard, url) in [(s0(), &self.urls[0]), (s1(), &self.urls[1])] {
+            let roles = MoverShard {
+                api: pool_as(url, "rustdrive_api").await,
+                audit: pool_as(url, "rustdrive_audit_writer").await,
+            };
+            shards.insert(shard, roles);
+        }
+        PgTenantMover::new(shards, Duration::from_hours(1))
+    }
+
     /// The move use cases of one mover node, on adapters and connections of its own as each
     /// process has: a node that dies takes its connections with it, and the snapshot it
     /// exported for verification pass 3. Without a logical `pair` it can only move fenced.
@@ -586,22 +602,6 @@ impl Shards {
         settings: MoveSettings,
     ) -> TenantMoves {
         let ids = Arc::new(UuidV7Ids);
-        let api = [
-            pool_as(&self.urls[0], "rustdrive_api").await,
-            pool_as(&self.urls[1], "rustdrive_api").await,
-        ];
-        let audit = [
-            pool_as(&self.urls[0], "rustdrive_audit_writer").await,
-            pool_as(&self.urls[1], "rustdrive_audit_writer").await,
-        ];
-        let mover_shard = |n: usize| MoverShard {
-            api: api[n].clone(),
-            audit: audit[n].clone(),
-        };
-        let mover = PgTenantMover::new(
-            BTreeMap::from([(s0(), mover_shard(0)), (s1(), mover_shard(1))]),
-            Duration::from_hours(1),
-        );
         let replication = pair
             .into()
             .map(|pair| pair.replication_url(self.database(&s0())));
@@ -628,11 +628,11 @@ impl Shards {
                 PgShardMoveControl::new([(s0(), self.s0.clone()), (s1(), self.s1.clone())])
                     .without_outbox_relay(),
             ),
-            mover: Arc::new(mover),
+            mover: Arc::new(self.mover().await),
             replicator: Arc::new(replicator),
             verifier: Arc::new(PgMoveVerifier::new(BTreeMap::from([
-                (s0(), api[0].clone()),
-                (s1(), api[1].clone()),
+                (s0(), pool_as(&self.urls[0], "rustdrive_api").await),
+                (s1(), pool_as(&self.urls[1], "rustdrive_api").await),
             ]))),
             clock: Arc::new(SystemClock),
             ids,
@@ -1110,6 +1110,43 @@ async fn assert_moved(shards: &Shards, tenant: TenantId, ledger: &Ledger, contex
     );
     assert_eq!(move_objects(shards.pool(&s0())).await, 0, "{context}");
     assert_eq!(move_objects(shards.pool(&s1())).await, 0, "{context}");
+}
+
+/// The tenant's rows of each of `tables` on `shard`, as JSON.
+async fn table_rows(
+    shards: &Shards,
+    shard: &ShardId,
+    tenant: TenantId,
+    tables: &[&str],
+) -> BTreeMap<String, Value> {
+    let mut rows = BTreeMap::new();
+    for table in tables {
+        let sql = format!(
+            "SELECT coalesce(jsonb_agg(to_jsonb(t) ORDER BY to_jsonb(t)::text), '[]')
+             FROM {table} t WHERE tenant_id = $1"
+        );
+        let found: Value = sqlx::query_scalar(AssertSqlSafe(sql))
+            .bind(tenant.as_uuid())
+            .fetch_one(shards.pool(shard))
+            .await
+            .unwrap();
+        rows.insert((*table).to_owned(), found);
+    }
+    rows
+}
+
+/// The move's verification compared the checksum of each of `tables`, none of them empty.
+async fn assert_checksummed(shards: &Shards, tenant: TenantId, tables: &[&str]) {
+    let verified = shards.store().latest(tenant).await.unwrap().unwrap();
+    let report = verified.verification.unwrap();
+    let compared = report["tables"].as_array().unwrap();
+    for table in tables {
+        let entry = compared.iter().find(|t| t["table"] == *table);
+        let entry = entry.unwrap_or_else(|| panic!("{table} is not verified: {report}"));
+        assert_eq!(entry["matches"], true, "{entry}");
+        assert!(entry["digest"].is_string(), "{entry}");
+        assert_ne!(entry["rows"], 0, "{entry}");
+    }
 }
 
 /// Replication objects named after a move in the database of `pool`.
