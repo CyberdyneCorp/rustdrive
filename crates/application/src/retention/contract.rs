@@ -49,6 +49,7 @@ macro_rules! retention_contract_tests {
             a_node_leaving_a_held_folder_stays_held,
             a_move_within_the_held_folder_adds_no_target,
             a_node_leaving_a_folder_in_its_release_grace_keeps_the_grace,
+            a_delete_in_parts_shows_on_the_nodes_it_touched,
             another_tenants_holds_do_not_count,
             another_tenant_reaches_no_hold,
             policies_resolve_along_the_folders,
@@ -797,6 +798,35 @@ pub mod cases {
         w.release(hold).await.expect("an active hold");
         assert_eq!(w.relocate(w.a, w.other).await, [hold]);
         assert_eq!(w.kept(DeletionScope::Subtree(w.a)).await, (false, true));
+    }
+
+    /// A delete in parts stopped inside `docs/sub`: the folders at, above and below it lost
+    /// something, a file that is still there did not.
+    pub async fn a_delete_in_parts_shows_on_the_nodes_it_touched(w: &World) {
+        let mut tx = w.begin().await;
+        let trash = rustdrive_domain::Trash {
+            at: AT,
+            by: user("alice"),
+            root: w.sub,
+        };
+        let tree = tx.tree();
+        tree.trash_subtree(w.tenant, w.sub, &trash)
+            .await
+            .expect("trash");
+        tree.mark_purging(w.tenant, w.sub).await.expect("mark");
+        let nodes = [w.team, w.docs, w.a, w.sub, w.b, w.other, w.alice_drive];
+        let mut partly = tx
+            .legal_holds()
+            .partly_deleted(w.tenant, &nodes)
+            .await
+            .expect("partly deleted");
+        partly.sort();
+        let mut expected = vec![w.team, w.docs, w.sub];
+        expected.sort();
+        assert_eq!(partly, expected);
+        let other = rustdrive_domain::TenantId::from_uuid(super::id(0x7F));
+        let foreign = tx.legal_holds().partly_deleted(other, &nodes).await;
+        assert_eq!(foreign.expect("partly deleted"), vec![]);
     }
 
     pub async fn another_tenants_holds_do_not_count(w: &World) {

@@ -362,4 +362,27 @@ impl LegalHoldRepo for PgTx {
         holds.sort_unstable();
         Ok(holds)
     }
+
+    async fn partly_deleted(
+        &mut self,
+        tenant: TenantId,
+        nodes: &[NodeId],
+    ) -> Result<Vec<NodeId>, AppError> {
+        let nodes: Vec<Uuid> = nodes.iter().map(NodeId::as_uuid).collect();
+        // `nodes_purging` holds the few nodes being deleted in parts.
+        let partly = sqlx::query_scalar!(
+            r#"SELECT n.id FROM nodes n
+               WHERE n.tenant_id = $1 AND n.id = ANY($2)
+                 AND EXISTS (
+                     SELECT 1 FROM nodes p
+                     WHERE p.tenant_id = n.tenant_id AND p.purging
+                       AND (p.path <@ n.path OR (n.kind = 'folder' AND n.path <@ p.path)))"#,
+            tenant.as_uuid(),
+            &nodes,
+        )
+        .fetch_all(self.conn())
+        .await
+        .map_err(db_err)?;
+        Ok(partly.into_iter().map(NodeId::from_uuid).collect())
+    }
 }
