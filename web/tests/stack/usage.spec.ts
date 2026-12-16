@@ -61,9 +61,13 @@ test('an admin caps a member, who sees the banner and whose upload past the cap 
 			await rowOf.getByRole('button', { name: `Set the cap of ${subject}` }).click();
 			await admin.getByLabel(`Cap of ${subject} in GB`).fill((capBytes / GIB).toFixed(12));
 			await admin.getByRole('button', { name: 'Save' }).click();
+			// The cell also loses its "No cap" while the form is open, so only the server says it is saved.
+			const savedCap = async () => {
+				const listed = (await (await api(adminToken, '/v1/admin/usage/users?pageSize=1000')).json()) as { users: Array<{ subject: string; capBytes: number | null }> };
+				return listed.users.find((u) => u.subject === subject)?.capBytes ?? 0;
+			};
+			await expect.poll(async () => Math.abs((await savedCap()) - capBytes), { timeout: 15_000 }).toBeLessThan(16);
 			await expect(rowOf.getByTestId('usage-cap')).not.toHaveText('No cap');
-			const listed = (await (await api(adminToken, '/v1/admin/usage/users?pageSize=1000')).json()) as { users: Array<{ subject: string; capBytes: number | null }> };
-			expect(Math.abs((listed.users.find((u) => u.subject === subject)?.capBytes ?? 0) - capBytes)).toBeLessThan(16);
 		});
 
 		await test.step('the member sees the cap warning', async () => {
