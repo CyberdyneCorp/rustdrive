@@ -14,6 +14,7 @@ use rustdrive_application::credentials::CredentialScope;
 use rustdrive_application::fakes::FakeWorld;
 use rustdrive_application::ports::PageRequest;
 use rustdrive_application::usecases::comments::{NewComment, create_comment, list_comments};
+use rustdrive_application::usecases::legal_holds::{HoldOn, PlaceHold, place_hold};
 use rustdrive_application::usecases::links::{CreateLink, create_link, list_links};
 use rustdrive_application::usecases::sharing::grants::{self, NewGrant};
 use rustdrive_application::usecases::tree::{self, SAFE_SAVE_REASON};
@@ -457,4 +458,46 @@ async fn folders_are_never_merged() {
     .await;
     assert_eq!(dav.node("Dir").await.id, new.id);
     assert!(dav.get_node(original.id).await.is_trashed());
+}
+
+/// Places a legal hold on `on`.
+async fn hold(dav: &Dav, on: HoldOn) {
+    let hold = PlaceHold {
+        name: "Case 7".into(),
+        reason: "litigation".into(),
+        targets: vec![on],
+    };
+    let counsel = dav.world.admin_ctx("counsel");
+    place_hold(&dav.world.services, &counsel, hold)
+        .await
+        .unwrap();
+}
+
+/// Retention R8: the merge deletes the saved file for good, so nothing is merged when a hold
+/// covers the original, the saved file or their author. The client sees the save succeed.
+#[tokio::test]
+async fn a_safe_save_of_a_held_file_is_not_merged() {
+    for case in ["original", "saved", "folder", "author"] {
+        let dav = Dav::new().await;
+        let (alice, original) = alone(&dav).await;
+        dav.world.join("alice").await;
+        let dir = "/dav/personal/Acme";
+        let actors = Actors {
+            renamer: &alice,
+            saver: &alice,
+        };
+        let saved = save(&dav, dir, &actors).await;
+        let on = match case {
+            "original" => HoldOn::Node(original.id),
+            "saved" => HoldOn::Node(saved.id),
+            "folder" => HoldOn::Node(original.parent.unwrap()),
+            _ => HoldOn::User(SubjectId::new("alice")),
+        };
+        hold(&dav, on).await;
+
+        delete_backup(&dav, dir, &alice).await;
+        assert_not_merged(&dav, &original, &saved).await;
+        assert_eq!(dav.version_count(original.id).await, 2, "{case}");
+        assert_eq!(dav.version_count(saved.id).await, 1, "{case}");
+    }
 }

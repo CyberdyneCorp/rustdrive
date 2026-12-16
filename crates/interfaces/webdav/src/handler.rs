@@ -185,7 +185,9 @@ pub fn error_response(err: &AppError) -> Response {
         ErrorCode::Forbidden
         | ErrorCode::InsufficientScope
         | ErrorCode::MissingOrg
-        | ErrorCode::HookRejected => StatusCode::FORBIDDEN,
+        | ErrorCode::HookRejected
+        // Kept by a legal hold or a retention policy; the detail says no more (retention R6).
+        | ErrorCode::Retained => StatusCode::FORBIDDEN,
         ErrorCode::NotFound | ErrorCode::Quarantined => StatusCode::NOT_FOUND,
         ErrorCode::NotImplemented => StatusCode::NOT_IMPLEMENTED,
         ErrorCode::Locked => StatusCode::LOCKED,
@@ -212,7 +214,8 @@ pub fn error_response(err: &AppError) -> Response {
 /// `423`: an unavailable dependency becomes a `500` and a lock conflict a `403`, never a
 /// success; [`fs::Exchange`] then replaces the response with the `503` or `423` itself. An
 /// upload hook's rejection is a `403` whose `text/plain` body [`fs::Exchange`] fills with the
-/// hook's reason, and a storage-quota refusal a `507` whose body names the scope.
+/// hook's reason, as it does the generic reason of content that must be kept, and a storage-quota
+/// refusal a `507` whose body names the scope.
 /// Requests the tree refuses (a move across drives or into itself, a drive root, past the depth
 /// limit, a trashed node) are `403`.
 pub fn fs_error(err: &AppError) -> FsError {
@@ -224,6 +227,7 @@ pub fn fs_error(err: &AppError) -> FsError {
         | ErrorCode::InsufficientScope
         | ErrorCode::Locked
         | ErrorCode::HookRejected
+        | ErrorCode::Retained
         | ErrorCode::InvalidRequest
         | ErrorCode::Cycle
         | ErrorCode::DepthLimit
@@ -297,6 +301,21 @@ mod tests {
         let text = String::from_utf8_lossy(&body);
         assert!(text.contains("your storage cap"), "{text}");
         assert!(text.contains("2 of 10 bytes free"), "{text}");
+    }
+
+    #[tokio::test]
+    async fn kept_content_is_403_with_a_reason_that_names_no_hold() {
+        let err = AppError::retained();
+        assert_eq!(fs_error(&err), FsError::Forbidden);
+        let res = error_response(&err);
+        assert_eq!(res.status(), StatusCode::FORBIDDEN);
+        let body = axum::body::to_bytes(res.into_body(), usize::MAX)
+            .await
+            .unwrap();
+        assert_eq!(
+            String::from_utf8_lossy(&body),
+            "this content is kept by your organization's retention rules"
+        );
     }
 
     #[tokio::test]

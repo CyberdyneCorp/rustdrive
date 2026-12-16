@@ -109,7 +109,7 @@ fn severity(code: ErrorCode) -> u8 {
         code if code.is_unavailable() => 3,
         ErrorCode::Locked => 2,
         // Refusals whose body must carry their reason as plain text.
-        ErrorCode::HookRejected | ErrorCode::QuotaExceeded => 1,
+        ErrorCode::HookRejected | ErrorCode::QuotaExceeded | ErrorCode::Retained => 1,
         _ => 0,
     }
 }
@@ -169,6 +169,21 @@ mod tests {
             .await
             .unwrap();
         assert_eq!(&body[..], b"missing invoice number");
+    }
+
+    #[tokio::test]
+    async fn kept_content_is_403_with_its_generic_reason() {
+        let exchange = Exchange::default();
+        assert_eq!(exchange.fail(&AppError::retained()), FsError::Forbidden);
+        let res = exchange
+            .finish(&Method::DELETE, StatusCode::FORBIDDEN.into_response())
+            .await;
+        assert_eq!(res.status(), StatusCode::FORBIDDEN);
+        let body = axum::body::to_bytes(res.into_body(), usize::MAX)
+            .await
+            .unwrap();
+        let reason = b"this content is kept by your organization's retention rules";
+        assert_eq!(&body[..], reason);
     }
 
     #[tokio::test]

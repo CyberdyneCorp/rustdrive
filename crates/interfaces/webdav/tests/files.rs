@@ -11,6 +11,7 @@ use common::{Dav, empty, pattern, put, req, transfer};
 use rustdrive_application::content::MIN_PART_SIZE;
 use rustdrive_application::credentials::CredentialScope;
 use rustdrive_application::ports::Clock;
+use rustdrive_application::usecases::legal_holds::{HoldOn, PlaceHold, place_hold};
 use rustdrive_domain::{
     DavLock, EventKind, LockDepth, LockScope, LockToken, SubjectId, UploadState,
 };
@@ -204,6 +205,35 @@ async fn delete_trashes_a_folder_with_its_subtree_in_one_step() {
         .send(empty("GET", "/dav/personal/old/a.txt", &alice))
         .await;
     assert_eq!(res.status, StatusCode::NOT_FOUND);
+}
+
+/// Retention R8: a held file, alone or in a deleted folder, goes to the trash as any other.
+#[tokio::test]
+async fn delete_trashes_held_content_with_its_versions() {
+    for deleted in ["/dav/personal/docs/held.txt", "/dav/personal/docs"] {
+        let (dav, alice) = alice().await;
+        dav.send(empty("MKCOL", "/dav/personal/docs", &alice)).await;
+        for data in [&b"one"[..], b"two"] {
+            dav.send(put("/dav/personal/docs/held.txt", &alice, data))
+                .await;
+        }
+        let file = dav.node("held.txt").await;
+        let hold = PlaceHold {
+            name: "Case 7".into(),
+            reason: "litigation".into(),
+            targets: vec![HoldOn::Node(file.id)],
+        };
+        let counsel = dav.world.admin_ctx("counsel");
+        let placed = place_hold(&dav.world.services, &counsel, hold).await;
+        placed.unwrap();
+
+        let res = dav.send(empty("DELETE", deleted, &alice)).await;
+        assert_eq!(res.status, StatusCode::NO_CONTENT, "{}", res.text());
+        assert_eq!(res.text(), "");
+        assert!(dav.get_node(file.id).await.is_trashed(), "{deleted}");
+        assert_eq!(dav.version_count(file.id).await, 2, "{deleted}");
+        assert_eq!(dav.events(EventKind::FileDeleted).await, 0);
+    }
 }
 
 #[tokio::test]
