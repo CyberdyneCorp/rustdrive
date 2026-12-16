@@ -143,11 +143,29 @@ impl TestIssuer {
         reason = "only the test_issuer example mints operator tokens"
     )]
     pub fn operator_token(&self, subject: &str, org: &str, lifetime: Duration) -> String {
+        self.admin_token_with("drive.operator.read", subject, org, lifetime)
+    }
+
+    /// A token for `subject`, an admin of `org` who may also place legal holds
+    /// (`drive.admin.legal_hold`, which the admin role does not imply).
+    #[allow(dead_code, reason = "only the retention tests place holds")]
+    pub fn counsel_token(&self, subject: &str, org: &str, lifetime: Duration) -> String {
+        self.admin_token_with("drive.admin.legal_hold", subject, org, lifetime)
+    }
+
+    /// An admin token for `org` whose `org_permissions` hold `permission` there.
+    fn admin_token_with(
+        &self,
+        permission: &str,
+        subject: &str,
+        org: &str,
+        lifetime: Duration,
+    ) -> String {
         let scopes = "rustdrive:read rustdrive:write rustdrive:admin";
         let mut claims = self.claims(AUDIENCE, subject, org, "admin", scopes, lifetime);
         // Per-organization claims replace the global ones for that organization.
         claims["org_roles"] = json!({ org: [format!("{ROLES_CLIENT}:admin")] });
-        claims["org_permissions"] = json!({ org: ["drive.operator.read"] });
+        claims["org_permissions"] = json!({ org: [permission] });
         self.sign(&claims)
     }
 

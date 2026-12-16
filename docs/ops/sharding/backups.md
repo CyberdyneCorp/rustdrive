@@ -60,6 +60,9 @@ keep the grace period at least as long as the restore window).
 2. Restore the shard's cluster to the chosen point in time with the PITR tooling. The restored
    database keeps its identity rows, so nodes accept it as the same shard.
 3. Check that its schema is current: `rustdrive migrate` (it applies nothing when it is).
+   An installation with one database (`database.url`) goes on with step 6: it serves its tenants
+   without asking the catalog, so reconcile has nothing to settle there. It answers
+   `the catalog is not initialized`, or lists tenants that were never placed.
 4. Run `rustdrive admin catalog reconcile`. A shard restored to a point before a tenant moved
    away holds that tenant `active` again while the destination holds it too: reconcile reports
    the conflict. Resolve it as in [Two shards claim one tenant](#two-shards-claim-one-tenant),

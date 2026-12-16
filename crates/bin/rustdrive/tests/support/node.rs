@@ -72,6 +72,34 @@ impl TestDatabase {
             url: fresh_database(admin_url),
         }
     }
+
+    /// A copy of the database at `source`, as a backup taken now restores to. Nobody may be
+    /// connected to it; a stopped node's last connections get a moment to close.
+    pub fn copy_of(admin_url: &str, source: &str) -> Self {
+        let copy = Self::new(admin_url);
+        let name = |url: &str| url.rsplit_once('/').expect("a name").1.to_owned();
+        let (to, from) = (name(&copy.url), name(source));
+        let run = |sql: &str| {
+            let out = Command::new("psql")
+                .args([admin_url, "-XAtq", "-v", "ON_ERROR_STOP=1", "-c", sql])
+                .output()
+                .expect("psql is needed");
+            let stderr = String::from_utf8_lossy(&out.stderr).into_owned();
+            if out.status.success() {
+                Ok(())
+            } else {
+                Err(stderr)
+            }
+        };
+        run(&format!("DROP DATABASE {to}")).expect("drop the empty database");
+        let create = format!("CREATE DATABASE {to} TEMPLATE {from}");
+        let deadline = Instant::now() + Duration::from_secs(10);
+        while let Err(err) = run(&create) {
+            assert!(Instant::now() < deadline, "{create}: {err}");
+            std::thread::sleep(Duration::from_millis(200));
+        }
+        copy
+    }
 }
 
 impl Drop for TestDatabase {
