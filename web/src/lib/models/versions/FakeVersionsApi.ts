@@ -8,6 +8,8 @@ import type { Version, VersionPatch, VersionsApi } from './VersionsApi';
  */
 export class FakeVersionsApi implements VersionsApi {
 	readonly versions = new Map<string, Version[]>();
+	/** Versions the organization's retention rules keep: deleting one is 409 `retained`. */
+	readonly retained = new Set<string>();
 	pageSize = 100;
 	readonly #files: Map<string, DriveFile>;
 	#next = 1;
@@ -65,6 +67,7 @@ export class FakeVersionsApi implements VersionsApi {
 		if (version.current) {
 			throw new ApiError({ status: 409, code: 'precondition_failed', title: 'The current version cannot be deleted.' });
 		}
+		if (this.retained.has(versionId)) throw new ApiError({ status: 409, code: 'retained', title: 'Conflict' });
 		this.versions.set(fileId, this.#list(fileId).filter((v) => v.id !== versionId));
 	}
 

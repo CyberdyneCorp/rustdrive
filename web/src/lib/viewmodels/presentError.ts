@@ -1,7 +1,10 @@
 import { SessionExpiredError } from '$lib/models/auth/AuthService';
 import { ApiError } from '$lib/models/problem';
 
-/** What a screen shows for a failed action. Only the problem `title` reaches the user. */
+/**
+ * What a screen shows for a failed action: the problem `title`, or this app's own wording for a
+ * code whose title says too little. Never the `detail`.
+ */
 export interface PresentedError {
 	title: string;
 	status?: number;
@@ -19,6 +22,13 @@ const RETRYABLE_STATUSES = new Set([408, 429]);
 export const NETWORK_ERROR_TITLE = 'Could not reach Rustdrive. Check your connection.';
 export const SESSION_EXPIRED_TITLE = 'Your session has ended. Sign in again.';
 export const UNEXPECTED_ERROR_TITLE = 'Something went wrong.';
+/**
+ * 409 `retained`: a permanent delete or a version delete the retention rules refuse. It names no
+ * rule: which one keeps the content is not for whoever deletes it to learn (retention R6).
+ */
+export const RETAINED_TITLE = "This content is kept by your organization's retention rules. It was not deleted.";
+
+const TITLES_BY_CODE: Readonly<Record<string, string>> = { retained: RETAINED_TITLE };
 
 /** 507 `quota_exceeded`: retrying cannot help until the usage or the limit changes. */
 const INSUFFICIENT_STORAGE = 507;
@@ -30,7 +40,7 @@ function isRetryableStatus(status: number): boolean {
 
 function fromApiError(error: ApiError): PresentedError {
 	return {
-		title: error.problem.title,
+		title: TITLES_BY_CODE[error.problem.code ?? ''] ?? error.problem.title,
 		status: error.status,
 		code: error.problem.code,
 		retryable: isRetryableStatus(error.status),

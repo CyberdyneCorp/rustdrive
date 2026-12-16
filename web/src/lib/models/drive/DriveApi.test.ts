@@ -67,7 +67,7 @@ describe('httpDriveApi', () => {
 	});
 
 	it('sends each file operation to its endpoint', async () => {
-		const { api, sent } = recordingApi({ id: 'x' });
+		const { api, sent } = recordingApi({ id: 'x', deleted: 4, kept: 2 });
 		const drives = httpDriveApi(api);
 
 		await drives.getDrive('d/1');
@@ -79,7 +79,7 @@ describe('httpDriveApi', () => {
 		await drives.trashFile('f1');
 		await drives.restoreFile('f1');
 		await drives.deleteFile('f1');
-		await drives.emptyTrash('d1');
+		expect(await drives.emptyTrash('d1')).toMatchObject({ deleted: 4, kept: 2 });
 
 		expect(sent.map(({ method, path, body }) => [method, path, body])).toEqual([
 			['GET', '/v1/drives/d%2F1', undefined],

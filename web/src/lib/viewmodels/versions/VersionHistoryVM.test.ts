@@ -4,6 +4,7 @@ import type { DriveFile } from '$lib/models/drive/types';
 import { FakeVersionsApi } from '$lib/models/versions/FakeVersionsApi';
 import { FakeTimers } from '$lib/testing/fakeTimers';
 import { DriveBrowserVM } from '../drive/DriveBrowserVM.svelte';
+import { RETAINED_TITLE } from '../presentError';
 import { VersionHistoryVM } from './VersionHistoryVM.svelte';
 
 async function setup() {
@@ -85,6 +86,17 @@ describe('VersionHistoryVM', () => {
 		await vm.remove(vm.versions[0]!);
 		expect(numbers(vm)).toEqual([[2, true]]);
 		expect(vm.errors.error).toMatchObject({ status: 409, title: 'The current version cannot be deleted.' });
+	});
+
+	it('says the retention rules keep a version it could not delete, without naming a hold', async () => {
+		const { vm, versions } = await setup();
+		versions.retained.add(vm.versions[1]!.id);
+
+		await vm.remove(vm.versions[1]!);
+
+		expect(vm.versions).toHaveLength(2);
+		expect(vm.errors.error).toMatchObject({ status: 409, code: 'retained', title: RETAINED_TITLE, retryable: false });
+		expect(JSON.stringify(vm.errors.error)).not.toMatch(/hold|legal/i);
 	});
 
 	it('pages through a long history', async () => {
