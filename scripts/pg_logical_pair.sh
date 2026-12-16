@@ -21,6 +21,8 @@
 # - docker (default, CI): two containers of PG_LOGICAL_IMAGE on the network rustdrive-logical,
 #   published on 127.0.0.1:PG_LOGICAL_PUBLISHER_PORT (25461) and :PG_LOGICAL_SUBSCRIBER_PORT (25462)
 #   (the replica-level server, rustdrive-logical-replica, on :PG_LOGICAL_REPLICA_PORT).
+#   PG_LOGICAL_NAME (rustdrive-logical) names the network and starts the containers' names, so that
+#   two checkouts on one machine do not share servers.
 #   The subscriber reaches the publisher by its container name. (Service containers cannot pass
 #   server arguments, hence a script.)
 # - native: two clusters under PG_LOGICAL_DIR (required) built with initdb and run with pg_ctl
@@ -32,10 +34,11 @@ set -euo pipefail
 
 MODE=${PG_LOGICAL_MODE:-docker}
 IMAGE=${PG_LOGICAL_IMAGE:-postgres:17-alpine@sha256:f9cf3e1f0066f0eb0c48707d864f0ac5941e9ff454a072077d97a4d278d07d73}
-NETWORK=rustdrive-logical
-PUBLISHER=rustdrive-logical-publisher
-SUBSCRIBER=rustdrive-logical-subscriber
-REPLICA=rustdrive-logical-replica
+NAME=${PG_LOGICAL_NAME:-rustdrive-logical}
+NETWORK=$NAME
+PUBLISHER=$NAME-publisher
+SUBSCRIBER=$NAME-subscriber
+REPLICA=$NAME-replica
 case $MODE in
   docker) default_pub_port=25461 default_sub_port=25462 ;;
   native) default_pub_port=15551 default_sub_port=15552 ;;
@@ -178,7 +181,7 @@ print_env() { # [--export]
   else
     conninfo="host=127.0.0.1 port=$PUB_PORT user=rustdrive"
   fi
-  ctl="env PG_LOGICAL_MODE=$MODE PG_LOGICAL_PUBLISHER_PORT=$PUB_PORT PG_LOGICAL_SUBSCRIBER_PORT=$SUB_PORT"
+  ctl="env PG_LOGICAL_MODE=$MODE PG_LOGICAL_NAME=$NAME PG_LOGICAL_PUBLISHER_PORT=$PUB_PORT PG_LOGICAL_SUBSCRIBER_PORT=$SUB_PORT"
   [ "$MODE" = native ] && ctl+=" PG_LOGICAL_DIR=$PG_LOGICAL_DIR"
   [ -n "${PG_BIN:-}" ] && ctl+=" PG_BIN=$PG_BIN"
   ctl+=" $SELF"
