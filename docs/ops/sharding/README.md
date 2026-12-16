@@ -137,7 +137,7 @@ Background work that reads or writes across tenants sees only the tenants the sh
 
 | Work | Tenants it acts on |
 | --- | --- |
-| Job claims (and dead-lettering of expired leases), every singleton: trash purge, upload and multipart expiry, quarantine sweep, DAV lock sweep, event purge, webhook and hook-run retention, confirmation purge, outbox prune, ReBAC backfill, IPFS orphan sweep, Arweave reconcile, IPNS republish, anchor scan, audit verification, blob GC and reconciliation | `active` |
+| Job claims (and dead-lettering of expired leases), every singleton: trash purge, upload and multipart expiry, quarantine sweep, DAV lock sweep, event purge, webhook and hook-run retention, confirmation purge, outbox prune, ReBAC backfill, IPFS orphan sweep, Arweave reconcile, IPNS republish, anchor scan, audit verification, blob GC and reconciliation, version pruning | `active` |
 | The drain tasks: audit writer (chaining and checkpoints), webhook dispatcher, outbox relay | `active` and `fenced`, so a fenced tenant's pending work is finished before its move copies it |
 
 Each such query filters on `tenant_residency`, and every write passes

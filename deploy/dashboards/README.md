@@ -52,6 +52,8 @@ metrics record only the route template, so the listing p99 (dashboard panel and
 | `RustdriveSingletonSplit` | critical | More than one node holds a singleton for 30 s |
 | `RustdriveSingletonMetricsAbsent` | critical | No worker exports singleton state for 2 min |
 | `RustdriveGcMissingObjects` | critical | `blob.reconcile` found blob rows without a store object |
+| `RustdriveRetentionClockSkew` | critical | A shard's database clock and a worker's have differed by more than 300 s for 1 min, so nothing is deleted automatically; one alert per shard |
+| `RustdriveRetentionPaused` | warning | `retention.paused` has been set on a worker for 1 h |
 | `RustdriveNotReady` | critical | A node's dependency check has failed for 2 min (its catalog and shard checks alert below instead when the node exports the per-shard gauges) |
 | `RustdriveShardNotReady` | critical | Any node has reported a shard not ready for 2 min; one alert per shard |
 | `RustdriveCatalogNotReady` | critical | Any node has reported the catalog not ready for 2 min |

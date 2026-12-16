@@ -26,12 +26,12 @@ Release 1 is groups 1 to 6, release 2 groups 7 to 9. **Wave A:** group 1, alone.
 
 ## 3. Policies and background jobs
 
-- [ ] 3.1 Policy use cases: read with the effective values and their source, preview, confirmed change, delayed shortening, cancel; verify with a fake clock that a 30 to 7 day change purges nothing before the delay, and that a preview token for another change is refused
-- [ ] 3.2 `trash.purge` by policy, with preserved items excluded in the query and a cursor; verify a regression test with 150 held expired items and another tenant's expired item, `forever`, a folder override, and unchanged results with no policy
-- [ ] 3.3 `versions.prune` singleton with `release_versions`, bounded transactions, the tenant gate and audit; verify the file-versions scenarios, usage counters equal to recomputed sums, and that a non-active tenant is skipped
-- [ ] 3.4 Pause and clock guard for the purge, pruning and GC; verify with a skewed and a backwards clock that nothing is deleted and the metric moves
-- [ ] 3.5 Metrics contract, dashboard and alerts (paused, clock skew); verify the contract test and rule lint
-- [ ] 3.6 Docs: `docs/operations.md` (singletons), `docs/retention.md` (policies), `docs/ops/gc.md`
+- [x] 3.1 Policy use cases: read with the effective values and their source, preview, confirmed change, delayed shortening, cancel; verify with a fake clock that a 30 to 7 day change purges nothing before the delay, and that a preview token for another change is refused
+- [x] 3.2 `trash.purge` by policy, with preserved items excluded in the query and a cursor; verify a regression test with 150 held expired items and another tenant's expired item, `forever`, a folder override, and unchanged results with no policy
+- [x] 3.3 `versions.prune` singleton with `release_versions`, bounded transactions, the tenant gate and audit; verify the file-versions scenarios, usage counters equal to recomputed sums, and that a non-active tenant is skipped
+- [x] 3.4 Pause and clock guard for the purge, pruning and GC; verify with a skewed and a backwards clock that nothing is deleted and the metric moves
+- [x] 3.5 Metrics contract, dashboard and alerts (paused, clock skew); verify the contract test and rule lint
+- [x] 3.6 Docs: `docs/operations.md` (singletons), `docs/retention.md` (policies), `docs/ops/gc.md`
 
 ## 4. REST, protocols and operator commands
 
