@@ -1,6 +1,6 @@
 import { expect, test, type Page, type Route } from '@playwright/test';
-import { resolve } from 'node:path';
 import { APP_ORIGIN } from './env.ts';
+import { SHOT_SCALE, shoot } from './shots.ts';
 
 /**
  * Admin → Retention in the browser, and what people without its permissions see of it: a refused
@@ -10,7 +10,6 @@ import { APP_ORIGIN } from './env.ts';
  * With `WEB_SHOTS_DIR` set, the first spec also saves `web-admin-retention.png` there.
  */
 
-const SHOTS = process.env.WEB_SHOTS_DIR;
 const FOLDER = '0197a000-0000-7000-8000-000000000002';
 const FILE = '0197a000-0000-7000-8000-000000000001';
 
@@ -59,7 +58,7 @@ const hold = (release: object | null = null) => ({
 	derivedTargets: 0
 });
 
-test.use({ viewport: { width: 1440, height: 900 } });
+test.use({ viewport: { width: 1440, height: 900 }, deviceScaleFactor: SHOT_SCALE });
 
 test('an admin shortens the trash period after a preview, and lifts a hold by typing its name', async ({ page }) => {
 	await grant(page, ['drive.admin.retention', 'drive.admin.legal_hold']);
@@ -102,7 +101,7 @@ test('an admin shortens the trash period after a preview, and lifts a hold by ty
 	await page.getByRole('button', { name: 'Confirm change' }).click();
 	await expect(page.getByTestId('policy-pending')).toContainText('Trash period: 7 days');
 	expect(puts).toEqual([{ rules, confirmationToken: 'ct-1' }]);
-	if (SHOTS) await page.screenshot({ path: resolve(SHOTS, 'web-admin-retention.png'), fullPage: true });
+	await shoot(page, 'web-admin-retention.png', true);
 
 	await page.getByRole('button', { name: 'Lift Case 2026-114' }).click();
 	await page.getByLabel('Reason').fill('Settled');
