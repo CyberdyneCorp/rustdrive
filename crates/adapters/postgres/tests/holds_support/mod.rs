@@ -1,0 +1,300 @@
+//! Shared by the legal-hold tests over PostgreSQL (`deletion_paths.rs`, `hold_races.rs`): the use
+//! cases over one fresh shard, with fakes for everything outside the database, and a held folder
+//! with content to look after. Needs `moves_support` in the same test binary.
+#![allow(dead_code, reason = "each test binary uses a part of this module")]
+
+use std::collections::BTreeSet;
+use std::sync::Arc;
+
+use bytes::Bytes;
+use rustdrive_application::auth::roles::permissions_for;
+use rustdrive_application::auth::{Caller, TenantResolver};
+use rustdrive_application::content::ContentKeys;
+use rustdrive_application::fakes::{
+    FakeAuditLog, FakeBlobStore, FakeClock, FakeHooks, FakeKms, FakeRateLimiter, FakeRebac,
+};
+use rustdrive_application::metadata_schemas::JsonSchemaValidator;
+use rustdrive_application::outbox::Relationships;
+use rustdrive_application::outbox::delivery::DeliveryTiming;
+use rustdrive_application::ports::id_gen::UuidV7Ids;
+use rustdrive_application::ports::kms::KmsKeyId;
+use rustdrive_application::tenancy::RoutingKeys;
+use rustdrive_application::usecases::drives;
+use rustdrive_application::usecases::keys::testing::read_blob;
+use rustdrive_application::usecases::legal_holds::{
+    HoldChange, HoldOn, LiftHold, PlaceHold, lift_hold, place_hold,
+};
+use rustdrive_application::usecases::tenancy::Provisioner;
+use rustdrive_application::usecases::tree::{self, CreateFolder, UpdateNode};
+use rustdrive_application::usecases::upload::{SimpleUpload, simple_upload, target_from};
+use rustdrive_application::{AppError, RequestContext, Services, Settings};
+use rustdrive_domain::{
+    BlobId, DriveId, HoldId, Node, NodeId, OrgId, Permission, Role, Scope, SubjectId, TenantId,
+};
+use rustdrive_postgres::{PgAuthz, PgSearchIndex, PgUnitOfWork};
+use uuid::Uuid;
+
+use crate::moves_support::{TestDb, shard_db};
+
+/// The held folder's file: what its versions say, oldest first.
+pub const VERSIONS: [&[u8]; 2] = [b"held, the first version", b"held, the second version"];
+
+/// One shard with organization `acme`, alice's personal drive and counsel, who may place holds.
+/// Counsel is no administrator of keys or drives.
+pub struct Stack {
+    pub services: Services,
+    pub clock: Arc<FakeClock>,
+    pub store: Arc<FakeBlobStore>,
+    pub graph: Arc<FakeRebac>,
+    pub alice: RequestContext,
+    pub counsel: RequestContext,
+    pub drive: DriveId,
+    pub root: NodeId,
+    /// Last, so the database is dropped after everything that holds its pool.
+    pub db: TestDb,
+}
+
+/// A folder under a hold, with `held.txt` in two versions.
+pub struct Held {
+    pub hold: HoldId,
+    pub folder: NodeId,
+    pub file: NodeId,
+}
+
+/// `None` without a database.
+pub async fn stack() -> Option<Stack> {
+    let db = shard_db().await?;
+    let kms = Arc::new(FakeKms);
+    // A hold is lifted at the database's time, so the other clock starts there.
+    let clock = Arc::new(FakeClock::default());
+    clock.set(time::OffsetDateTime::now_utc());
+    let store = Arc::new(FakeBlobStore::default());
+    let graph = Arc::new(FakeRebac::default());
+    let uow = Arc::new(PgUnitOfWork::new(&db));
+    let services = Services {
+        uow: uow.clone(),
+        authz: Arc::new(PgAuthz::new(&db)),
+        blobs: store.clone(),
+        keys: ContentKeys::new(kms.clone()),
+        kms,
+        audit: Arc::new(FakeAuditLog::default()),
+        hooks: Arc::new(FakeHooks::default()),
+        clock: clock.clone(),
+        ids: Arc::new(UuidV7Ids),
+        relationships: Relationships::new(graph.clone(), uow, DeliveryTiming::default()),
+        rate_limiter: Arc::new(FakeRateLimiter::new(clock.clone())),
+        search: Arc::new(PgSearchIndex::new(&db)),
+        schemas: Arc::new(JsonSchemaValidator::new()),
+        routes: RoutingKeys::local(),
+        settings: Settings::default(),
+    };
+    let alice = sign_in(&services, "alice").await;
+    let mut counsel = sign_in(&services, "counsel").await;
+    counsel.scopes.insert(Scope::Admin);
+    counsel.permissions.insert(Permission::AdminLegalHold);
+    let drives = drives::list_drives(&services, &alice).await.unwrap();
+    let drive = &drives[0].drive;
+    Some(Stack {
+        drive: drive.id,
+        root: drive.root,
+        services,
+        clock,
+        store,
+        graph,
+        alice,
+        counsel,
+        db,
+    })
+}
+
+async fn sign_in(s: &Services, who: &str) -> RequestContext {
+    let roles = BTreeSet::from([Role::Member]);
+    let caller = Caller {
+        org: OrgId::new("acme"),
+        subject: SubjectId::new(who),
+        roles: roles.clone(),
+    };
+    let provisioner = Provisioner::new(s, KmsKeyId("test-master".into()));
+    RequestContext {
+        install_permissions: BTreeSet::new(),
+        tenant: provisioner.resolve(&caller).await.unwrap(),
+        subject: SubjectId::new(who),
+        permissions: permissions_for(&roles),
+        roles,
+        scopes: BTreeSet::from([Scope::Read, Scope::Write]),
+        request_id: None,
+    }
+}
+
+impl Stack {
+    pub fn tenant(&self) -> TenantId {
+        self.alice.tenant
+    }
+
+    pub async fn folder(&self, parent: NodeId, name: &str) -> NodeId {
+        let cmd = CreateFolder {
+            parent,
+            name: name.into(),
+        };
+        let folder = tree::create_folder(&self.services, &self.alice, cmd).await;
+        folder.unwrap().id
+    }
+
+    /// Alice uploads `data` as `name` in `parent`, or as a new version of the file there.
+    pub async fn upload(
+        &self,
+        parent: NodeId,
+        name: &str,
+        data: &'static [u8],
+    ) -> Result<Node, AppError> {
+        let cmd = SimpleUpload {
+            target: target_from(Some(parent), Some(name.into()), None).unwrap(),
+            mime_type: "text/plain".into(),
+            body: Box::pin(futures::stream::iter([Ok(Bytes::from_static(data))])),
+        };
+        let uploaded = simple_upload(&self.services, &self.alice, cmd).await?;
+        Ok(uploaded.node)
+    }
+
+    pub async fn new_version(&self, file: NodeId, data: &'static [u8]) {
+        let cmd = SimpleUpload {
+            target: target_from(None, None, Some(file)).unwrap(),
+            mime_type: "text/plain".into(),
+            body: Box::pin(futures::stream::iter([Ok(Bytes::from_static(data))])),
+        };
+        simple_upload(&self.services, &self.alice, cmd)
+            .await
+            .unwrap();
+    }
+
+    pub async fn rename(&self, node: NodeId, name: &str) {
+        let cmd = UpdateNode {
+            name: Some(name.into()),
+            ..UpdateNode::new(node)
+        };
+        tree::update_node(&self.services, &self.alice, cmd, |_| Ok(()))
+            .await
+            .unwrap();
+    }
+
+    pub async fn hold(&self, on: NodeId) -> HoldChange {
+        let cmd = PlaceHold {
+            name: "Case 7".into(),
+            reason: "litigation".into(),
+            targets: vec![HoldOn::Node(on)],
+        };
+        place_hold(&self.services, &self.counsel, cmd)
+            .await
+            .unwrap()
+    }
+
+    pub async fn lift(&self, id: HoldId) {
+        let cmd = LiftHold {
+            id,
+            reason: "settled".into(),
+            confirm_name: "Case 7".into(),
+        };
+        lift_hold(&self.services, &self.counsel, cmd).await.unwrap();
+    }
+
+    /// A folder with a file of two versions, then a hold on the folder.
+    pub async fn held_folder(&self) -> Held {
+        let folder = self.folder(self.root, "held").await;
+        let file = self.upload(folder, "held.txt", VERSIONS[0]).await.unwrap();
+        self.new_version(file.id, VERSIONS[1]).await;
+        Held {
+            hold: self.hold(folder).await.hold.hold.id,
+            folder,
+            file: file.id,
+        }
+    }
+
+    /// A row of one bigint.
+    pub async fn number(&self, sql: &str) -> i64 {
+        sqlx::query_scalar(sqlx::AssertSqlSafe(sql.to_owned()))
+            .fetch_one(self.db.pool())
+            .await
+            .unwrap()
+    }
+
+    pub async fn exists(&self, node: NodeId) -> bool {
+        self.number(&format!("SELECT count(*) FROM nodes WHERE id = '{node}'"))
+            .await
+            > 0
+    }
+
+    /// What each version of `file` reads as, oldest first, with a cold key cache.
+    pub async fn contents(&self, file: NodeId) -> Vec<Result<Vec<u8>, AppError>> {
+        let blobs: Vec<Uuid> =
+            sqlx::query_scalar("SELECT blob_id FROM versions WHERE node_id = $1 ORDER BY number")
+                .bind(file.as_uuid())
+                .fetch_all(self.db.pool())
+                .await
+                .unwrap();
+        let s = &self.services;
+        let keys = ContentKeys::new(s.kms.clone());
+        let mut contents = Vec::new();
+        for blob in blobs {
+            let id = BlobId::from_uuid(blob);
+            let uow = s.uow.as_ref();
+            contents.push(read_blob(uow, &keys, &*self.store, self.tenant(), id).await);
+        }
+        contents
+    }
+
+    /// The held file is in its folder with both versions, readable, and no reference count is
+    /// off.
+    pub async fn assert_intact(&self, held: &Held, what: &str) {
+        let file = format!(
+            "SELECT count(*) FROM nodes WHERE id = '{}' AND parent_id = '{}'",
+            held.file, held.folder
+        );
+        assert_eq!(self.number(&file).await, 1, "{what}: the held file");
+        let contents = self.contents(held.file).await;
+        let contents: Vec<Vec<u8>> = contents.into_iter().map(Result::unwrap).collect();
+        assert_eq!(contents, VERSIONS, "{what}: the held versions");
+        self.assert_counted(what).await;
+    }
+
+    /// Every blob's reference count is the number of versions that use it.
+    pub async fn assert_counted(&self, what: &str) {
+        let off = "SELECT count(*) FROM blobs b WHERE b.refcount <>
+                   (SELECT count(*) FROM versions v
+                    WHERE v.tenant_id = b.tenant_id AND v.blob_id = b.id)";
+        assert_eq!(self.number(off).await, 0, "{what}: reference counts");
+    }
+
+    /// Everything a deletion changes, as one text: the rows of the tree, versions, blobs, keys,
+    /// usage and outbox.
+    pub async fn rows(&self) -> String {
+        let mut all = String::new();
+        for table in [
+            "nodes",
+            "versions",
+            "blobs",
+            "tenant_keks",
+            "tenant_usage",
+            "user_usage",
+            "relationship_outbox",
+        ] {
+            let sql = format!(
+                "SELECT coalesce(string_agg(t::text, E'\\n' ORDER BY t::text), '') FROM {table} t"
+            );
+            let rows: String = sqlx::query_scalar(sqlx::AssertSqlSafe(sql))
+                .fetch_one(self.db.pool())
+                .await
+                .unwrap();
+            all.push_str(&rows);
+        }
+        all
+    }
+
+    /// The audited refusals of `operation`.
+    pub async fn refusals(&self, operation: &str) -> i64 {
+        self.number(&format!(
+            "SELECT count(*) FROM events WHERE kind = 'retention.refused' AND audited
+             AND payload->>'operation' = '{operation}'"
+        ))
+        .await
+    }
+}
