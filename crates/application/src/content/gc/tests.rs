@@ -28,6 +28,7 @@ use crate::ports::blob_store::{
     BlobError, ByteRange, ByteStream, CompletedPart, ListPage, ObjectInfo, UploadId,
 };
 use crate::ports::{BlobStore, Clock};
+use crate::retention::testing::stopped_switch;
 use crate::uow::{Tx, UnitOfWork};
 use crate::usecases::file_requests::{NewFileRequest, RequestUploadCmd, create_request};
 use crate::usecases::upload::testing::{provision_keys, upload_bytes, upload_to};
@@ -447,6 +448,35 @@ async fn a_dry_run_reports_blobs_and_bytes_and_deletes_nothing() {
     assert_eq!((report.claimed, report.deleted_objects), (0, 0));
     assert_eq!(env.world.uow.state().await.blobs.blobs, before);
     assert_eq!(env.world.blobs.keys(), vec!["t/a/1", "t/a/2"]);
+}
+
+/// Paused, a database clock a year ahead, and one that went back (retention R17, R18): enforce
+/// mode runs dry, for unreferenced blobs and for orphan objects.
+#[tokio::test]
+async fn an_enforced_pass_runs_dry_while_automatic_deletion_is_stopped() {
+    for case in 0..3 {
+        let env = env().await;
+        let world = &env.world;
+        let blob = seed(world, 1, "t/t0/one", 1, true).await;
+        release(world, blob.id, 1).await;
+        put(&world.blobs, "t/t0/orphan").await;
+        let deps = deps(world, GcMode::Enforce);
+        let sighting = BlobReconcile::new(deps.clone()).run_once().await.unwrap();
+        assert_eq!(sighting.orphans_seen, 1);
+        world.clock.advance(8 * DAY);
+
+        let switch = stopped_switch(world, case).await;
+        let gc = BlobGc::new(deps.clone()).with_automatic(switch.clone());
+        let report = gc.run_once().await.unwrap();
+        assert!(report.dry_run, "case {case}");
+        assert_eq!((report.would_collect.len(), report.collected), (1, 0));
+        let reconcile = BlobReconcile::new(deps).with_automatic(switch);
+        let report = reconcile.run_once().await.unwrap();
+        assert!(report.dry_run);
+        assert_eq!((report.would_delete.len(), report.orphans_deleted), (1, 0));
+        assert!(row(world, blob.id).await.is_some());
+        assert_eq!(world.blobs.keys().len(), 2, "both objects stay");
+    }
 }
 
 #[tokio::test]

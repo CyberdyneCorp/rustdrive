@@ -22,7 +22,8 @@
 //!
 //! [`GcMode::Off`] does nothing; [`GcMode::DryRun`] (the default) reports what would be
 //! collected or deleted and changes nothing (the claim step does not run);
-//! [`GcMode::Enforce`] deletes. The worker wires both singletons with the `gc.*` settings and
+//! [`GcMode::Enforce`] deletes, unless automatic deletion is stopped
+//! ([`AutomaticDeletion`], retention R17 and R18): then the pass is a dry run. The worker wires both singletons with the `gc.*` settings and
 //! the Postgres holds (`wiring/blob_gc.rs`); the passes record the `rustdrive_gc_*` metrics
 //! ([`report`]).
 
@@ -53,6 +54,7 @@ use super::{StagedBlob, copy_staged};
 use crate::error::AppError;
 use crate::ports::blob_store::BlobError;
 use crate::ports::{BlobStore, Clock};
+use crate::retention::AutomaticDeletion;
 use crate::uow::{Tx, UnitOfWork};
 
 /// What GC does when it runs.
@@ -109,6 +111,20 @@ impl GcDeps {
 
     pub(crate) fn dry_run(&self) -> bool {
         self.settings.mode == GcMode::DryRun
+    }
+
+    /// What a pass of `task` works with: these, as a dry run while `automatic` is stopped.
+    pub(crate) async fn for_pass(
+        &self,
+        automatic: Option<&Arc<AutomaticDeletion>>,
+        task: &'static str,
+    ) -> Result<Self, AppError> {
+        let mut deps = self.clone();
+        let enforced = deps.settings.mode == GcMode::Enforce;
+        if enforced && !crate::retention::allows(automatic, task).await? {
+            deps.settings.mode = GcMode::DryRun;
+        }
+        Ok(deps)
     }
 }
 
