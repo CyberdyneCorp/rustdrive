@@ -36,7 +36,7 @@ pub enum Stopped {
 }
 
 impl Stopped {
-    const fn as_str(self) -> &'static str {
+    pub const fn as_str(self) -> &'static str {
         match self {
             Stopped::Paused => "paused",
             Stopped::ClockSkew => "clock_skew",

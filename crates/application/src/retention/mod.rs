@@ -4,7 +4,8 @@
 //!
 //! [`RetentionSettings`] is `retention.*`. [`gate`] is asked before content is deleted for good or
 //! made unreadable; [`moves`] is how a subtree changes parent. [`AutomaticDeletion`] says whether
-//! the background jobs may delete. `contract` (feature `fakes`) is the suite every adapter of
+//! the background jobs may delete. [`operator`] and [`recheck`] are what the operator's commands
+//! read: the state of automatic deletion, the holds, and what a restore lost. `contract` (feature `fakes`) is the suite every adapter of
 //! [`RetentionRepo`](crate::ports::RetentionRepo) and
 //! [`LegalHoldRepo`](crate::ports::LegalHoldRepo) passes, `contract::due` that of
 //! [`RetentionDue`](crate::ports::RetentionDue). The rules are in
@@ -16,6 +17,8 @@ pub mod contract;
 pub mod gate;
 pub mod metrics;
 pub mod moves;
+pub mod operator;
+pub mod recheck;
 #[cfg(test)]
 pub(crate) mod testing;
 #[cfg(test)]

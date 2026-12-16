@@ -16,6 +16,8 @@ pub mod tenant_move;
 // Quotas (change quotas-usage-metering).
 pub mod quota;
 pub mod usage;
+// Retention and legal hold (change retention-legal-hold-worm).
+pub mod retention;
 
 use clap::Subcommand;
 
@@ -50,6 +52,12 @@ pub enum AdminCommand {
     /// Usage reconcile and daily snapshots (quotas).
     #[command(subcommand)]
     Usage(usage::UsageCommand),
+    /// Automatic deletion, and the recheck of legal holds after a restore.
+    #[command(subcommand)]
+    Retention(retention::RetentionCommand),
+    /// An organization's legal holds (read only).
+    #[command(subcommand)]
+    Hold(retention::HoldCommand),
 }
 
 pub async fn run(config: &Config, command: AdminCommand) -> anyhow::Result<()> {
@@ -63,5 +71,7 @@ pub async fn run(config: &Config, command: AdminCommand) -> anyhow::Result<()> {
         AdminCommand::Report(cmd) => reports::run(config, cmd).await,
         AdminCommand::Quota(cmd) => quota::run(config, cmd).await,
         AdminCommand::Usage(cmd) => usage::run(config, cmd).await,
+        AdminCommand::Retention(cmd) => retention::run(config, cmd).await,
+        AdminCommand::Hold(cmd) => retention::run_hold(config, cmd).await,
     }
 }
