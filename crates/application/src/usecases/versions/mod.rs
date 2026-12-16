@@ -9,16 +9,21 @@
 //!   (reference count -1). A blob at zero is left for blob GC ([`crate::content::gc`]),
 //!   which reclaims it after the grace period.
 //! - Changes are refused while the file is in the trash (409).
+//! - [`VersionPrune`] deletes the versions a retention policy no longer keeps.
 
 mod delete;
+mod prune;
 mod read;
 mod restore;
 mod update;
 
 #[cfg(test)]
+mod prune_tests;
+#[cfg(test)]
 mod tests;
 
 pub use delete::delete_version;
+pub use prune::VersionPrune;
 pub use read::{get_version, list_versions};
 pub use restore::restore_version;
 pub use update::{MAX_LABEL_LEN, UpdateVersion, update_version};

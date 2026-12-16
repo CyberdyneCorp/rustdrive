@@ -23,6 +23,7 @@ singleton sites.ipns_republish
 singleton trash.purge
 singleton upload.expiry
 singleton usage.reconcile
+singleton versions.prune
 singleton virus_scan.sweep
 singleton webhooks.dispatch
 singleton webhooks.retention
