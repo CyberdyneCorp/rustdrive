@@ -41,6 +41,7 @@ Two releases, each useful alone. Release 2 starts only after its spike passes.
 - `retention`: policies, their scope and precedence, defaults, who sets them, preview and delayed shortening, trash expiry and version pruning by policy, the deletion gate and its error.
 - `legal-hold`: hold targets, new and moved content, placing and lifting, effect on every deletion path, confidentiality, behavior across tenant moves and restores.
 - `worm-storage`: governance and compliance retention, lock dates of shared blobs, the locked bucket, sealing, garbage collection of locked objects, verification, stated guarantees.
+- `web-retention`: the Admin → Retention page, and what the web app says when content is kept.
 
 ### Modified Capabilities
 
