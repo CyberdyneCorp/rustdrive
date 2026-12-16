@@ -12,7 +12,7 @@ use crate::ports::{Clock, IdGen, ShareEntry};
 use crate::uow::UnitOfWork;
 
 /// Creates folder `name` in `parent` as `who`.
-pub(super) async fn folder(world: &FakeWorld, who: &str, parent: NodeId, name: &str) -> Node {
+pub(crate) async fn folder(world: &FakeWorld, who: &str, parent: NodeId, name: &str) -> Node {
     let cmd = CreateFolder {
         parent,
         name: name.to_owned(),
@@ -24,7 +24,7 @@ pub(super) async fn folder(world: &FakeWorld, who: &str, parent: NodeId, name: &
 
 /// Seeds file `name` of `size` bytes in `parent`: a node, its first version and a blob with one
 /// reference. Returns the file and its blob.
-pub(super) async fn file(
+pub(crate) async fn file(
     world: &FakeWorld,
     parent: &Node,
     name: &str,
@@ -79,18 +79,18 @@ pub(super) async fn file(
 }
 
 /// The blob's reference count.
-pub(super) async fn refcount(world: &FakeWorld, blob: BlobId) -> u64 {
+pub(crate) async fn refcount(world: &FakeWorld, blob: BlobId) -> u64 {
     world.uow.state().await.blobs.blobs[&blob].refcount
 }
 
 /// The committed node.
-pub(super) async fn stored(world: &FakeWorld, id: NodeId) -> Option<Node> {
+pub(crate) async fn stored(world: &FakeWorld, id: NodeId) -> Option<Node> {
     world.uow.state().await.tree.nodes.get(&id).cloned()
 }
 
 /// Grants `role` on `node` to user `who` as the sharing use cases do: a relationship in the
 /// world's `ReBAC` graph (only `TestAuthz::Rebac` worlds read it) and a `share_index` row.
-pub(super) async fn grant(world: &FakeWorld, node: &Node, role: ShareRole, who: &str) {
+pub(crate) async fn grant(world: &FakeWorld, node: &Node, role: ShareRole, who: &str) {
     let user = ScopedSubject::caller(world.tenant(), SubjectId::new(who));
     let grant = Relationship::grant(ObjectRef::node(node), role, &user).unwrap();
     world.graph.seed([grant]);
@@ -109,7 +109,7 @@ pub(super) async fn grant(world: &FakeWorld, node: &Node, role: ShareRole, who: 
 
 /// A `share_index` row on `node` for a group nobody in the tests belongs to, without any
 /// relationship: a candidate of every filtered listing that the graph denies.
-pub(super) async fn share_with_group(world: &FakeWorld, node: &Node) {
+pub(crate) async fn share_with_group(world: &FakeWorld, node: &Node) {
     let entry = ShareEntry {
         tenant: world.tenant(),
         subject: Subject::Group(GroupId::from_uuid(uuid::Uuid::from_u128(0x6A))),
@@ -124,7 +124,7 @@ pub(super) async fn share_with_group(world: &FakeWorld, node: &Node) {
 }
 
 /// Seeds `count` empty folders named `c000`, `c001`, ... in `parent`, without events.
-pub(super) async fn seed_children(world: &FakeWorld, parent: &Node, count: usize) -> Vec<Node> {
+pub(crate) async fn seed_children(world: &FakeWorld, parent: &Node, count: usize) -> Vec<Node> {
     let mut out = Vec::with_capacity(count);
     let mut tx = world.uow.begin().await.unwrap();
     for i in 0..count {
@@ -144,7 +144,7 @@ pub(super) async fn seed_children(world: &FakeWorld, parent: &Node, count: usize
 }
 
 /// Quarantines `node` as a file-request upload waiting for its scan (decision B9).
-pub(super) async fn quarantine(world: &FakeWorld, node: &Node) {
+pub(crate) async fn quarantine(world: &FakeWorld, node: &Node) {
     let mut tx = world.uow.begin().await.unwrap();
     tx.tree().quarantine(node.tenant, node.id).await.unwrap();
     tx.commit().await.unwrap();
@@ -152,7 +152,7 @@ pub(super) async fn quarantine(world: &FakeWorld, node: &Node) {
 
 /// Seeds folder `big` in `parent` as alice, holding folders `a` and `b` with three files each:
 /// nine nodes; returns it with the files' six blobs (one reference each).
-pub(super) async fn big_folder(world: &FakeWorld, parent: NodeId) -> (Node, Vec<BlobId>) {
+pub(crate) async fn big_folder(world: &FakeWorld, parent: NodeId) -> (Node, Vec<BlobId>) {
     let big = folder(world, "alice", parent, "big").await;
     let mut blobs = Vec::new();
     for name in ["a", "b"] {
@@ -166,7 +166,7 @@ pub(super) async fn big_folder(world: &FakeWorld, parent: NodeId) -> (Node, Vec<
 }
 
 /// The number of nodes stored.
-pub(super) async fn node_count(world: &FakeWorld) -> usize {
+pub(crate) async fn node_count(world: &FakeWorld) -> usize {
     world.uow.state().await.tree.nodes.len()
 }
 
@@ -174,7 +174,7 @@ pub(super) async fn node_count(world: &FakeWorld) -> usize {
 /// every blob's reference count equal to the versions that use it, and one `parent`
 /// relationship delete enqueued per node deleted since `before` nodes were stored (moves,
 /// which delete and write, are not counted).
-pub(super) async fn assert_consistent(world: &FakeWorld, before: usize) {
+pub(crate) async fn assert_consistent(world: &FakeWorld, before: usize) {
     let state = world.uow.state().await;
     let nodes = &state.tree.nodes;
     for node in nodes.values() {

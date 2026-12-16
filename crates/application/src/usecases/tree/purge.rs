@@ -11,10 +11,11 @@ use rustdrive_domain::{LevelPolicy, Node, NodeId, TenantId, Timestamp};
 
 use super::parts::{Deleter, is_own_trash_root};
 use crate::Settings;
-use crate::error::AppError;
+use crate::error::{AppError, ErrorCode};
 use crate::jobs::SingletonTask;
 use crate::ports::Clock;
 use crate::ports::singleton_lock::SingletonGuard;
+use crate::retention::{DeletionLock, Refusal, RefusedOperation, lock_deletions};
 use crate::uow::{Tx, UnitOfWork};
 
 /// Deletes expired trash, one trashed item per transaction (a large one in parts), items left
@@ -73,6 +74,7 @@ impl TrashPurge {
     /// Deletes one expired or purging item part by part, unless it was restored (or deleted)
     /// in the meantime or the shard no longer holds its tenant `active` (phase 8, T5). Stops
     /// between two parts when the lock is lost; the item stays purging for the next run.
+    /// An item in which a hold keeps anything stays as it is, also a partly deleted one (R5).
     /// Returns whether it deleted anything.
     async fn purge_one(
         &self,
@@ -82,7 +84,7 @@ impl TrashPurge {
         guard: &mut dyn SingletonGuard,
     ) -> Result<bool, AppError> {
         let mut purged = false;
-        while let Some((tx, node, reason)) = self.due(tenant, id, cutoff).await? {
+        while let Some((tx, lock, node, reason)) = self.due(tenant, id, cutoff).await? {
             let deleter = Deleter {
                 actor: None,
                 levels: self.levels.clone(),
@@ -90,7 +92,13 @@ impl TrashPurge {
                 limit: self.part_nodes,
                 now: self.clock.now(),
             };
-            let part = deleter.commit_part(tx, &node).await?;
+            let part = match deleter.commit_part(tx, &lock, &node).await {
+                Err(err) if err.code() == ErrorCode::Retained => {
+                    self.record_kept(&node).await?;
+                    break;
+                }
+                part => part?,
+            };
             purged = true;
             if part.done || !guard.still_held().await {
                 break;
@@ -99,20 +107,29 @@ impl TrashPurge {
         Ok(purged)
     }
 
-    /// A gated transaction holding item `id` locked, with the reason to delete it: expired
-    /// (`trash_retention`), or left purging by a stopped delete (`delete_resumed`, also a node
-    /// trashed with its folder that was deleted on its own). `None` when
-    /// it is not due or its tenant is not `active` here.
+    /// Records that `node`, due for deletion, was kept.
+    async fn record_kept(&self, node: &Node) -> Result<(), AppError> {
+        Refusal::new(node.tenant, None, RefusedOperation::PurgeTrash)
+            .on(|e| e.node(node))
+            .record(self.uow.as_ref())
+            .await
+    }
+
+    /// A gated transaction holding the deletion lock and item `id` locked, with the reason to
+    /// delete it: expired (`trash_retention`), or left purging by a stopped delete
+    /// (`delete_resumed`, also a node trashed with its folder that was deleted on its own).
+    /// `None` when it is not due or its tenant is not `active` here.
     async fn due(
         &self,
         tenant: TenantId,
         id: NodeId,
         cutoff: Timestamp,
-    ) -> Result<Option<(Box<dyn Tx>, Node, &'static str)>, AppError> {
+    ) -> Result<Option<(Box<dyn Tx>, DeletionLock, Node, &'static str)>, AppError> {
         let mut tx = self.uow.begin().await?;
         if !tx.gate_tenant(tenant, false).await? {
             return Ok(None);
         }
+        let lock = lock_deletions(tx.as_mut(), tenant).await?;
         let Some(node) = tx.tree().get_for_update(tenant, id).await? else {
             return Ok(None);
         };
@@ -126,7 +143,7 @@ impl TrashPurge {
         } else {
             return Ok(None);
         };
-        Ok(Some((tx, node, reason)))
+        Ok(Some((tx, lock, node, reason)))
     }
 
     async fn expired(&self, cutoff: Timestamp) -> Result<Vec<(TenantId, NodeId)>, AppError> {

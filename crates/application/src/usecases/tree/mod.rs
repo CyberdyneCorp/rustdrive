@@ -19,11 +19,11 @@ mod trash;
 mod update;
 
 #[cfg(test)]
-mod testing;
+pub(crate) mod testing;
 
 pub use copy::{CopyNode, copy_node};
 pub use create::{CreateFolder, CreateNode, NewKind, create_folder, create_node};
-pub use delete::{delete_node, empty_trash};
+pub use delete::{EmptiedTrash, delete_node, empty_trash};
 pub use ensure_path::{EnsurePath, ensure_path};
 pub use purge::TrashPurge;
 pub use read::{ListChildren, get_node, list_children, list_trash};
@@ -42,6 +42,7 @@ use crate::outbox::tuples::{enqueue, reparent};
 use crate::ports::page::PageRequest;
 use crate::ports::tree_repo::{ChildQuery, DeletedNode, DeletedVersion};
 use crate::quota::Meter;
+use crate::retention::{DeletionLock, Mover, move_subtree};
 use crate::uow::Tx;
 
 /// A node as the caller sees it: with their own star.
@@ -160,14 +161,21 @@ pub(crate) async fn subtree_nodes(
 /// Returns the deleted nodes, whose `parent` relationships the caller deletes (a compensation
 /// inverts the batches that wrote them). User deletes and the purge use [`parts`] instead,
 /// which bounds each transaction.
+///
+/// The transaction holds the deletion `lock`; whether the subtree is kept is the caller's to ask.
 pub(crate) async fn delete_subtree_rows(
     tx: &mut dyn Tx,
+    lock: &DeletionLock,
     meter: Meter<'_>,
     tenant: TenantId,
     id: NodeId,
 ) -> Result<Vec<Node>, AppError> {
     let mut nodes = subtree_nodes(tx, tenant, id).await?;
-    rescue_trash_roots(tx, tenant, &nodes).await?;
+    let mover = Mover {
+        by: None,
+        at: meter.at(),
+    };
+    rescue_trash_roots(tx, lock, &nodes, mover).await?;
     nodes.extend(tx.tree().get(tenant, id).await?);
     let deleted: Vec<DeletedNode> = tx.tree().delete_subtree(tenant, id).await?;
     let versions: Vec<DeletedVersion> = deleted.iter().flat_map(|d| d.versions.clone()).collect();
@@ -187,12 +195,14 @@ async fn drive_root(tx: &mut dyn Tx, tenant: TenantId, drive: DriveId) -> Result
 }
 
 /// Moves every separate trash root of `subtree` (a subtree, parents before children) to the
-/// drive root, keeping it trashed. A nested root moves out of its moved parent. Their
+/// drive root, keeping it trashed and under the holds it leaves. A nested root moves out of its
+/// moved parent. Their
 /// `parent` rewrites go through the outbox and the relay delivers them.
 async fn rescue_trash_roots(
     tx: &mut dyn Tx,
-    tenant: TenantId,
+    lock: &DeletionLock,
     subtree: &[Node],
+    mover: Mover<'_>,
 ) -> Result<(), AppError> {
     let roots: Vec<&Node> = subtree
         .iter()
@@ -201,9 +211,9 @@ async fn rescue_trash_roots(
     let Some(first) = roots.first() else {
         return Ok(());
     };
-    let drive_root = drive_root(tx, tenant, first.drive).await?;
+    let drive_root = drive_root(tx, first.tenant, first.drive).await?;
     for node in roots {
-        tx.tree().move_subtree(node, drive_root).await?;
+        move_subtree(tx, lock, node, drive_root, mover).await?;
         if let Some(old) = node.parent {
             let moved = Node {
                 parent: Some(drive_root),

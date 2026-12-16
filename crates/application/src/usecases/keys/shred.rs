@@ -1,17 +1,25 @@
 //! Crypto-shredding: one blob's DEK, or every KEK of a tenant.
+//!
+//! Content kept by a legal hold or a minimum retention is not made unreadable (retention R10): a
+//! blob is refused while any version that uses it is kept, also one of another file, and a
+//! tenant while anything is. Which duty prevails is for a person, who lifts the hold first.
 
 use rustdrive_domain::{
-    BlobState, EventKind, KekState, KekVersion, NewEvent, RotationState, SubjectId, TenantId,
-    VersionId,
+    BlobState, Deletion, EventKind, KekState, KekVersion, NewEvent, RotationState, SubjectId,
+    TenantId, VersionId,
 };
 use serde_json::Value;
 
 use super::{KeyManager, ShredTarget, active_kek, running_rotation, tenant_row};
 use crate::error::AppError;
+use crate::ports::DeletionScope;
+use crate::retention::{Refusal, RefusedOperation, lock_deletions, recorded};
 use crate::uow::Tx;
 
 impl KeyManager {
     /// Crypto-shreds `target` in `tenant`, recording an audited `key.*` event. Irreversible.
+    /// `retained`, with an audited `retention.refused`, when a hold or a minimum retention keeps
+    /// content it would destroy.
     pub async fn shred(
         &self,
         tenant: TenantId,
@@ -19,9 +27,16 @@ impl KeyManager {
         target: ShredTarget,
     ) -> Result<(), AppError> {
         match target {
-            ShredTarget::Blob { version } => self.shred_blob(tenant, actor, version).await,
+            ShredTarget::Blob { version } => {
+                let refusal = Refusal::new(tenant, Some(actor), RefusedOperation::ShredBlob)
+                    .on(|e| e.field("version", version.to_string()));
+                let shredded = self.shred_blob(tenant, actor, version).await;
+                recorded(self.uow.as_ref(), refusal, shredded).await
+            }
             ShredTarget::Tenant { confirm } if confirm == tenant => {
-                self.shred_tenant(tenant, actor).await
+                let refusal = Refusal::new(tenant, Some(actor), RefusedOperation::ShredTenant);
+                let shredded = self.shred_tenant(tenant, actor).await;
+                recorded(self.uow.as_ref(), refusal, shredded).await
             }
             ShredTarget::Tenant { .. } => Err(AppError::invalid(
                 "the confirmation does not name the caller's tenant",
@@ -38,6 +53,7 @@ impl KeyManager {
         version: VersionId,
     ) -> Result<(), AppError> {
         let mut tx = self.uow.begin().await?;
+        let lock = lock_deletions(tx.as_mut(), tenant).await?;
         let found = tx.version_history().get(tenant, version).await?;
         let version = found.ok_or_else(AppError::not_found)?;
         let blob = tx
@@ -48,6 +64,9 @@ impl KeyManager {
         if blob.state == BlobState::Destroyed {
             return Ok(());
         }
+        let scope = DeletionScope::Blob(blob.id);
+        lock.ensure_deletable(tx.as_mut(), scope, Deletion::Requested)
+            .await?;
         tx.blobs().destroy(tenant, blob.id).await?;
         let event = NewEvent::new(tenant, EventKind::KeyDekShredded, Some(actor.clone()))
             .node_id(version.node)
@@ -67,6 +86,9 @@ impl KeyManager {
         let fresh = self.new_kek(&row, current.next()).await?;
 
         let mut tx = self.uow.begin().await?;
+        let lock = lock_deletions(tx.as_mut(), tenant).await?;
+        lock.ensure_deletable(tx.as_mut(), DeletionScope::Tenant, Deletion::Requested)
+            .await?;
         let destroyed = destroy_keks(&mut *tx, tenant, current).await?;
         // A concurrent rotation inserted this version first: `conflict`.
         tx.tenants().insert_kek(&fresh).await?;

@@ -43,6 +43,7 @@ use crate::ports::id_gen::UuidV7Ids;
 use crate::ports::job_queue::{Job, NewJob};
 use crate::ports::{BlobStore, IdGen, ScanVerdict, VirusScanPort};
 use crate::quota::Meter;
+use crate::retention::{DeletionLock, lock_deletions};
 use crate::uow::{Tx, UnitOfWork};
 use crate::usecases::hooks::post_commit;
 use crate::usecases::tree::delete_subtree_rows;
@@ -166,6 +167,7 @@ impl VirusScanJob {
     async fn settle(&self, file: &Quarantined, verdict: ScanVerdict) -> Result<(), JobError> {
         let (tenant, id) = (file.node.tenant, file.node.id);
         let mut tx = self.uow.begin().await?;
+        let lock = lock_deletions(tx.as_mut(), tenant).await?;
         let Some(node) = tx.tree().get_quarantined_for_update(tenant, id).await? else {
             return Ok(());
         };
@@ -175,7 +177,7 @@ impl VirusScanJob {
         match verdict {
             ScanVerdict::Clean => release(tx.as_mut(), &node, &file.version).await?,
             ScanVerdict::Infected(signature) => {
-                delete(tx.as_mut(), &node, &file.version, &signature).await?;
+                delete(tx.as_mut(), &lock, &node, &file.version, &signature).await?;
             }
         }
         tx.commit().await?;
@@ -216,11 +218,12 @@ fn upload_received(node: &Node, upload: &RequestUpload) -> NewEvent {
 
 async fn delete(
     tx: &mut dyn Tx,
+    lock: &DeletionLock,
     node: &Node,
     version: &Version,
     signature: &str,
 ) -> Result<(), AppError> {
-    remove_quarantined(tx, node).await?;
+    remove_quarantined(tx, lock, node).await?;
     let event = file_event(EventKind::FileInfected, node, version).field("signature", signature);
     tx.events().append(&event).await?;
     Ok(())
@@ -234,7 +237,14 @@ async fn delete(
 ///
 /// The tree hides a quarantined node from the subtree walk of `delete_subtree_rows`, so its
 /// relationship is named here.
-pub(crate) async fn remove_quarantined(tx: &mut dyn Tx, node: &Node) -> Result<usize, AppError> {
+///
+/// It asks no gate: an upload that has not passed its scan is not covered by a hold (retention
+/// R7, P11 and P12), and the node is locked while it is quarantined.
+pub(crate) async fn remove_quarantined(
+    tx: &mut dyn Tx,
+    lock: &DeletionLock,
+    node: &Node,
+) -> Result<usize, AppError> {
     let upload = tx
         .file_requests()
         .upload_for_node(node.tenant, node.id)
@@ -245,7 +255,7 @@ pub(crate) async fn remove_quarantined(tx: &mut dyn Tx, node: &Node) -> Result<u
     // A quarantined file nobody saw: its bytes go, its creator's level waits for their next
     // change.
     let meter = Meter::counters_only(node.updated_at);
-    let below = delete_subtree_rows(tx, meter, node.tenant, node.id).await?;
+    let below = delete_subtree_rows(tx, lock, meter, node.tenant, node.id).await?;
     enqueue(tx, vec![RelationshipOp::Delete(parent_of(node)?)]).await?;
     Ok(below.len() + 1)
 }

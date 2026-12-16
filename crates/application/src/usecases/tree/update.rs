@@ -10,6 +10,7 @@ use crate::error::AppError;
 use crate::outbox::tuples::{enqueue, reparent};
 use crate::outbox::undo::MoveBack;
 use crate::ports::OutboxId;
+use crate::retention::{DeletionLock, Mover, lock_deletions, move_subtree};
 use crate::uow::Tx;
 use crate::usecases::{Services, access, locks};
 
@@ -109,6 +110,10 @@ where
     };
 
     let mut tx = s.uow.begin().await?;
+    let lock = match edit.parent {
+        Some(_) => Some(lock_deletions(tx.as_mut(), ctx.tenant).await?),
+        None => None,
+    };
     let node = lock_node(tx.as_mut(), ctx.tenant, cmd.id).await?;
     if source.is_some_and(|checked| node.parent != checked) {
         return Err(AppError::conflict(
@@ -118,7 +123,7 @@ where
     precondition(&node)?;
     let mut pending = Vec::new();
     if !edit.is_empty() {
-        pending = apply(tx.as_mut(), s, ctx, node.clone(), edit).await?;
+        pending = apply(tx.as_mut(), s, ctx, node.clone(), edit, lock.as_ref()).await?;
     }
     if let Some(starred) = cmd.starred {
         star(tx.as_mut(), ctx, cmd.id, starred).await?;
@@ -157,19 +162,21 @@ async fn authorize_move(
 }
 
 /// Writes the edit and appends its event, if anything changed. Returns the outbox entries of
-/// a move.
+/// a move, which needs the deletion `lock`.
 async fn apply(
     tx: &mut dyn Tx,
     s: &Services,
     ctx: &RequestContext,
     before: Node,
     edit: Edit,
+    lock: Option<&DeletionLock>,
 ) -> Result<Vec<OutboxId>, AppError> {
     if before.is_trashed() {
         return Err(DomainError::TrashState.into());
     }
     let mut node = before.clone();
     let target = edit.parent.filter(|p| Some(*p) != before.parent);
+    let moving = target.zip(lock);
     if let Some(name) = edit.name {
         node.name = name;
     }
@@ -188,8 +195,14 @@ async fn apply(
         return Err(DomainError::DriveRoot.into());
     }
     node.touch(s.clock.now());
-    let event = match target {
-        Some(target) => move_node(tx, s, &mut node, target).await?,
+    let event = match moving {
+        Some((target, lock)) => {
+            let mover = Mover {
+                by: Some(&ctx.subject),
+                at: s.clock.now(),
+            };
+            move_node(tx, s, lock, &mut node, target, mover).await?
+        }
         None => write_in_place(tx, &node, renamed).await?,
     };
     let event = describe_changes(event, &before, &node);
@@ -241,12 +254,15 @@ async fn write_in_place(tx: &mut dyn Tx, node: &Node, renamed: bool) -> Result<C
 }
 
 /// Moves the node (renamed already, if asked) under `target`, after the cycle, drive and
-/// nesting checks, counting the height of the node's subtree.
+/// nesting checks, counting the height of the node's subtree. Legal holds on the folders it
+/// leaves follow it (retention R7); the mover is not told.
 async fn move_node(
     tx: &mut dyn Tx,
     s: &Services,
+    lock: &DeletionLock,
     node: &mut Node,
     target: NodeId,
+    mover: Mover<'_>,
 ) -> Result<Change, AppError> {
     let target = lock_node(tx, node.tenant, target).await?;
     let ancestors = tx.tree().ancestors(node.tenant, target.id).await?;
@@ -259,7 +275,7 @@ async fn move_node(
     }
     .check_move(s.settings.max_depth)?;
     ensure_name_free(tx, node.tenant, target.id, &node.name, Some(node.id)).await?;
-    tx.tree().move_subtree(node, target.id).await?;
+    move_subtree(tx, lock, node, target.id, mover).await?;
     let old_parent = node.parent;
     node.parent = Some(target.id);
     node.depth = depth;

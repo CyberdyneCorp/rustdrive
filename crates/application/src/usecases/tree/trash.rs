@@ -8,6 +8,7 @@ use crate::error::AppError;
 use crate::outbox::tuples::{enqueue, reparent};
 use crate::outbox::undo::Retrash;
 use crate::ports::OutboxId;
+use crate::retention::{Mover, lock_deletions, restore_subtree};
 use crate::uow::Tx;
 use crate::usecases::{Services, access, locks};
 
@@ -53,6 +54,7 @@ pub async fn trash_node(
 ///
 /// It returns to its original parent, or to the drive root when that parent was deleted or is
 /// itself in the trash (decision A13); a taken name gets a ` (n)` suffix. Needs write access.
+/// Legal holds on the folders it leaves follow it to the root (retention R7).
 /// A node that was trashed as part of a folder is restored by restoring that folder
 /// (`conflict` otherwise). An item a delete in parts has started on (purging, phase 9, L16),
 /// or holding a node trashed with it that one has started on, is refused with `conflict` too:
@@ -65,6 +67,7 @@ pub async fn restore_node(
     ctx.require_scope(Scope::Write)?;
     access::authorize_node(s, ctx, id, Access::Write).await?;
     let mut tx = s.uow.begin().await?;
+    let lock = lock_deletions(tx.as_mut(), ctx.tenant).await?;
     let node = lock_node(tx.as_mut(), ctx.tenant, id).await?;
     let trash = own_trash(&node)?;
     if tx.tree().purging_in_trash_item(ctx.tenant, id).await? {
@@ -75,9 +78,11 @@ pub async fn restore_node(
     let parent = restore_parent(tx.as_mut(), &node).await?;
     locks::ensure_writable(tx.as_mut(), ctx, parent.id, s.clock.now()).await?;
     let name = free_name(tx.as_mut(), ctx.tenant, parent.id, &node.name, node.kind).await?;
-    tx.tree()
-        .restore_subtree(ctx.tenant, id, parent.id, &name)
-        .await?;
+    let mover = Mover {
+        by: Some(&ctx.subject),
+        at: s.clock.now(),
+    };
+    restore_subtree(tx.as_mut(), &lock, &node, (parent.id, &name), mover).await?;
     let mut restored = reload(tx.as_mut(), ctx.tenant, id).await?;
     restored.touch(s.clock.now());
     tx.tree().update(&restored).await?;
