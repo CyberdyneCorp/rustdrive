@@ -77,6 +77,9 @@ PRODUCT_PERMISSIONS = {
 INSTALL_PERMISSIONS = {
     "drive.operator.read": "Read the installation's operator view (operator organization only)",
 }
+# The permission an operator may move from `admin` to another role, to separate duties (retention
+# R9). Rustdrive's role table does not imply it, so only these grants count.
+MOVABLE_PERMISSION = "drive.admin.legal_hold"
 # Everything the service client's catalog holds.
 PERMISSION_CATALOG = {**PRODUCT_PERMISSIONS, **INSTALL_PERMISSIONS}
 ROLE_PERMISSIONS = {
@@ -319,7 +322,8 @@ def ensure_permissions(cli: Cyberauth, report: Report, service_client_id: str) -
 
     Pyloros cannot update a description, so a key whose description differs is deleted and
     created again. Deleting a key drops it from every role; ensure_role_permissions, which runs
-    next, grants it again.
+    next, grants it again. MOVABLE_PERMISSION keeps its old description instead, since the role it
+    was moved to would lose it.
     """
     listed = cli.run("clients", "permissions", "list", service_client_id)["permissions"]
     existing = {item["key"]: item.get("description") for item in listed}
@@ -327,7 +331,7 @@ def ensure_permissions(cli: Cyberauth, report: Report, service_client_id: str) -
         cli.run("clients", "permissions", "delete", service_client_id, key, "--yes", parse=False)
         report.changed(f"permission {key} on rustdrive-service deleted (not in the product catalog)")
     for key, description in PERMISSION_CATALOG.items():
-        if existing.get(key) == description:
+        if existing.get(key) == description or (key == MOVABLE_PERMISSION and key in existing):
             report.unchanged(f"permission {key} on rustdrive-service")
             continue
         if key in existing:
@@ -336,9 +340,25 @@ def ensure_permissions(cli: Cyberauth, report: Report, service_client_id: str) -
         report.changed(f"permission {key} on rustdrive-service {'recreated' if key in existing else 'created'}")
 
 
+def role_grants(cli: Cyberauth, service_client_id: str, role: str) -> list[str]:
+    return keys(cli.run("clients", "role-permissions", "get", service_client_id, role)["permissions"])
+
+
+def moved_from_admin(cli: Cyberauth, service_client_id: str, admin_grants: list[str]) -> bool:
+    """Whether the operator gave MOVABLE_PERMISSION to another role and took it from `admin`."""
+    if MOVABLE_PERMISSION in admin_grants:
+        return False
+    roles = cli.run("clients", "roles", "list", service_client_id)["roles"]
+    others = [r["role_key"] for r in roles if r["role_key"] != "admin"]
+    return any(MOVABLE_PERMISSION in role_grants(cli, service_client_id, role) for role in others)
+
+
 def ensure_role_permissions(cli: Cyberauth, report: Report, service_client_id: str) -> None:
+    """Makes each product role grant ROLE_PERMISSIONS; a moved MOVABLE_PERMISSION stays moved."""
     for role, want in ROLE_PERMISSIONS.items():
-        granted = keys(cli.run("clients", "role-permissions", "get", service_client_id, role)["permissions"])
+        granted = role_grants(cli, service_client_id, role)
+        if role == "admin" and moved_from_admin(cli, service_client_id, granted):
+            want = [key for key in want if key != MOVABLE_PERMISSION]
         label = f"role {role} grants [{', '.join(want)}]"
         if granted == want:
             report.unchanged(label)

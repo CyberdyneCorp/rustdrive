@@ -75,6 +75,9 @@ abort them with `rustdrive migrate --abort-online-moves`
   `nodes`, `versions`, `blobs` and `tenant_keks`; both hold them, which blocks writes to those
   tables, until they commit, milliseconds later. A run that times out changes nothing: run
   `rustdrive migrate` again.
+- Run `deploy/pyloros/setup.sh` once for the two new permissions. Rustdrive does not give
+  `drive.admin.legal_hold` to administrators by itself: until setup has run, nobody can place a
+  hold ([authz.md](../authz.md#separating-legal-holds-from-administration)).
 - Place holds only once every pod runs the new release. The triggers protect held content from
   older pods too, but those answer a refused deletion with `500` instead of `409 retained`.
 - Going back to the previous release keeps the tables and the triggers: existing holds stay in

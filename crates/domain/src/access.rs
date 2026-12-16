@@ -91,8 +91,9 @@ pub enum Permission {
     /// Read and change retention policies (retention R3). Admins hold it; a drive's organizers do
     /// not, since a policy deletes other people's content.
     AdminRetention,
-    /// Place, list and lift legal holds (retention R9). Admins hold it; it gives no access to
-    /// the held content.
+    /// Place, list and lift legal holds (retention R9). No role implies it: Pyloros grants it, to
+    /// the admin role unless the organization gave it to another. It gives no access to the held
+    /// content.
     AdminLegalHold,
 }
 
@@ -135,7 +136,7 @@ impl Permission {
 }
 
 /// Install-wide permissions (tui-console K11). Deliberately not [`Permission`] variants:
-/// `Permission::ALL`, which the admin role maps to, can never contain them, and a route's
+/// `Permission::ALL`, which the admin role's table is taken from, can never contain them, and a route's
 /// product-permission marker cannot name them.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord, Hash)]
 pub enum InstallPermission {
