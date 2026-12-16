@@ -284,6 +284,8 @@ An upgrade changes no behavior: there are no policies and no holds. A mixed-vers
 
 ## Questions for the owner
 
+The owner accepted every recommended answer on 2026-12-16. Whether release 2 starts is still decided after the spike (task 7.2).
+
 1. **Erasure against preservation (R10).** Recommended: preservation wins in the software, a person lifts it with a reason.
 2. **Release split (R1).** Recommended: policies and legal hold first, WORM second.
 3. **Compliance mode (R12).** Recommended: build it, off until the operator enables it with a maximum.
