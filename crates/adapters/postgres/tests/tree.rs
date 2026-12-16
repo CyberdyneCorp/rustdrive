@@ -480,7 +480,7 @@ async fn emptying_the_trash_with_an_item_trashed_before_its_folder_deletes_both(
 
     let items = tree::empty_trash(&w.services, &alice, drive).await.unwrap();
 
-    assert_eq!(items, 2);
+    assert_eq!((items.items, items.kept), (2, 0));
     assert!(!w.exists(p.id).await && !w.exists(x).await);
     assert_eq!(w.refcount(blob).await, 0);
     assert_eq!(w.events("trash.emptied").await, 1);
@@ -548,7 +548,8 @@ async fn a_shared_drive_member_cannot_delete_or_empty_the_trash() {
     assert_eq!(
         tree::empty_trash(&w.services, &olga, team.id)
             .await
-            .unwrap(),
+            .unwrap()
+            .items,
         1
     );
     assert!(!w.exists(doc.id).await);

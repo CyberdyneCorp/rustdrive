@@ -87,4 +87,12 @@ pub trait LegalHoldRepo: Send {
     /// parent. Holds lifted less than 7 days ago follow too. Returns the holds that gained the
     /// node.
     async fn follow_move(&mut self, departure: Departure<'_>) -> Result<Vec<HoldId>, AppError>;
+
+    /// The nodes among `nodes` that a permanent delete in parts has already taken something from
+    /// (R5): one is being deleted itself, or is a folder below or above a node that is.
+    async fn partly_deleted(
+        &mut self,
+        tenant: TenantId,
+        nodes: &[NodeId],
+    ) -> Result<Vec<NodeId>, AppError>;
 }

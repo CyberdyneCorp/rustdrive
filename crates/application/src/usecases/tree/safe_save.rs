@@ -17,7 +17,10 @@
 //!    annotations, labels, metadata documents, stars, IPFS pins, Arweave archives, version
 //!    labels or keep-forever versions, a WebDAV lock), no one else's lock covers `A` or `B`,
 //!    the caller may write both, and `A`'s content may become `B`'s (an active blob, and one
-//!    stored with a random key when `B` is below a confidential folder).
+//!    stored with a random key when `B` is below a confidential folder);
+//! 4. neither file is kept by a legal hold or a minimum retention (retention R8): the merge
+//!    deletes `A` for good, and nobody asked for that, so a hold lifted less than 7 days ago
+//!    counts too.
 //!
 //! The merge is one transaction: `A`'s current version becomes `B`'s next version, sharing
 //! its blob (one more reference, as a version restore does); `A` is deleted for good, with its
@@ -29,8 +32,8 @@
 use std::time::Duration;
 
 use rustdrive_domain::{
-    Access, BlobState, Event, EventKind, EventSeq, NewEvent, Node, NodeId, NodeKind, NodeName,
-    Scope, TenantId, Timestamp, Version, VersionId,
+    Access, BlobState, Deletion, Event, EventKind, EventSeq, NewEvent, Node, NodeId, NodeKind,
+    NodeName, Scope, TenantId, Timestamp, Version, VersionId,
 };
 
 use super::parts::remove_part;
@@ -38,9 +41,11 @@ use super::{ensure_name_free, lock_node};
 use crate::content::{Charge, reference_version};
 use crate::context::RequestContext;
 use crate::error::{AppError, ErrorCode};
+use crate::ports::DeletionScope;
 use crate::ports::annotation_repo::AnnotationFilter;
 use crate::ports::page::PageRequest;
 use crate::quota::Meter;
+use crate::retention::{DeletionLock, lock_deletions};
 use crate::uow::Tx;
 use crate::usecases::upload::below_confidential_folder;
 use crate::usecases::{Services, locks};
@@ -192,8 +197,9 @@ async fn merge(
     ctx: &RequestContext,
     candidate: &Candidate,
 ) -> Result<bool, AppError> {
+    let lock = lock_deletions(tx, ctx.tenant).await?;
     let (backup, saved) = lock_both(tx, ctx.tenant, candidate).await?;
-    if !still_in_place(candidate, &backup, &saved) {
+    if !still_in_place(candidate, &backup, &saved) || kept(tx, &lock, &backup, &saved).await? {
         return Ok(false);
     }
     let Some(content) = movable_content(tx, &backup, &saved).await? else {
@@ -232,6 +238,24 @@ fn still_in_place(candidate: &Candidate, backup: &Node, saved: &Node) -> bool {
         && backup.name == candidate.backup.name
         && saved.parent == backup.parent
         && saved.name == candidate.name
+}
+
+/// Whether either file must be kept. The database's triggers would not stop the merge of a kept
+/// backup, which loses no row of it, and a reassigned version escapes them; this check is what
+/// keeps the files apart.
+async fn kept(
+    tx: &mut dyn Tx,
+    lock: &DeletionLock,
+    backup: &Node,
+    saved: &Node,
+) -> Result<bool, AppError> {
+    for node in [backup, saved] {
+        let file = DeletionScope::Subtree(node.id);
+        if lock.is_preserved(tx, file, Deletion::Automatic).await? {
+            return Ok(true);
+        }
+    }
+    Ok(false)
 }
 
 /// The saved file's current version, when it may become the backup's: no version of the saved
@@ -551,6 +575,33 @@ mod tests {
         drop(state);
 
         assert!(!merge_now(&save).await);
+    }
+
+    /// P4 (retention R8): whichever file is held, they stay two files and the backup is trashed.
+    /// The merge of a held backup would pass the database's triggers: no row of it goes.
+    #[tokio::test]
+    async fn a_hold_on_either_file_or_their_folder_blocks_the_merge() {
+        use crate::usecases::legal_holds::{HoldOn, PlaceHold, place_hold};
+        for held in [
+            |save: &Save| save.backup.id,
+            |save: &Save| save.saved.id,
+            |save: &Save| save.folder.id,
+        ] {
+            let save = save(false).await;
+            let admin = save.world.admin_ctx("counsel");
+            let cmd = PlaceHold {
+                name: "Case 7".into(),
+                reason: "litigation".into(),
+                targets: vec![HoldOn::Node(held(&save))],
+            };
+            place_hold(&save.world.services, &admin, cmd).await.unwrap();
+
+            assert!(!merge_now(&save).await);
+
+            let saved = stored(&save.world, save.saved.id).await.unwrap();
+            assert_eq!(saved, save.saved);
+            assert_eq!(stored(&save.world, save.backup.id).await, Some(save.backup));
+        }
     }
 
     #[tokio::test]

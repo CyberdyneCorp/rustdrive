@@ -1,13 +1,15 @@
 //! Delete a version that is not the current one.
 
-use rustdrive_domain::{Access, EventKind, NewEvent, Scope};
+use rustdrive_domain::{Access, Deletion, EventKind, NewEvent, Scope};
 
 use super::{VersionRef, ensure_live, load_file, load_version};
 use crate::content::release_versions;
 use crate::context::RequestContext;
 use crate::error::AppError;
+use crate::ports::DeletionScope;
 use crate::ports::tree_repo::DeletedVersion;
 use crate::quota::Meter;
+use crate::retention::{Refusal, RefusedOperation, lock_deletions, recorded};
 use crate::usecases::{Services, access};
 
 /// Deletes a non-current version, releases its blob (reference count -1) and its bytes from
@@ -16,7 +18,8 @@ use crate::usecases::{Services, access};
 /// it can still be deleted here.
 ///
 /// Fails with `not_found` if the caller cannot read the file, `forbidden` without manage
-/// access, and `conflict` for the current version or while the file is in the trash.
+/// access, `conflict` for the current version or while the file is in the trash, and `retained`
+/// (with an audited `retention.refused`) when a legal hold or a minimum retention keeps it.
 pub async fn delete_version(
     s: &Services,
     ctx: &RequestContext,
@@ -24,8 +27,21 @@ pub async fn delete_version(
 ) -> Result<(), AppError> {
     ctx.require_scope(Scope::Write)?;
     access::authorize_node(s, ctx, target.file, Access::Manage).await?;
+    let refusal = Refusal::new(
+        ctx.tenant,
+        Some(&ctx.subject),
+        RefusedOperation::DeleteVersion,
+    )
+    .on(|e| {
+        e.node_id(target.file)
+            .field("version", target.version.to_string())
+    });
+    recorded(s.uow.as_ref(), refusal, delete(s, ctx, target).await).await
+}
 
+async fn delete(s: &Services, ctx: &RequestContext, target: VersionRef) -> Result<(), AppError> {
     let mut tx = s.uow.begin().await?;
+    let lock = lock_deletions(tx.as_mut(), ctx.tenant).await?;
     let node = load_file(tx.as_mut(), ctx.tenant, target.file, true).await?;
     ensure_live(&node)?;
     let version = load_version(tx.as_mut(), &node, target.version).await?;
@@ -34,6 +50,10 @@ pub async fn delete_version(
             "the current version cannot be deleted; restore another version first",
         ));
     }
+    let versions = [version.id];
+    let scope = DeletionScope::Versions(&versions);
+    lock.ensure_deletable(tx.as_mut(), scope, Deletion::Requested)
+        .await?;
     tx.versions().delete(ctx.tenant, version.id).await?;
     let deleted = DeletedVersion {
         blob: version.blob,

@@ -19,6 +19,7 @@ use crate::error::AppError;
 use crate::jobs::SingletonTask;
 use crate::ports::Clock;
 use crate::ports::singleton_lock::SingletonGuard;
+use crate::retention::lock_deletions;
 use crate::uow::UnitOfWork;
 
 /// Deletes stale quarantined uploads, one per transaction, oldest first.
@@ -66,11 +67,12 @@ impl QuarantineSweep {
         if !tx.gate_tenant(tenant, false).await? {
             return Ok(false);
         }
+        let lock = lock_deletions(tx.as_mut(), tenant).await?;
         let node = tx.tree().get_quarantined_for_update(tenant, id).await?;
         let Some(node) = node.filter(|n| n.created_at < cutoff) else {
             return Ok(false);
         };
-        let removed = remove_quarantined(tx.as_mut(), &node).await?;
+        let removed = remove_quarantined(tx.as_mut(), &lock, &node).await?;
         let parent = node.parent.map(|p| p.to_string());
         let event = NewEvent::new(tenant, EventKind::FileQuarantineExpired, None)
             .node(&node)

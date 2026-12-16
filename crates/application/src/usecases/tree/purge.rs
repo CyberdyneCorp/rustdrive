@@ -13,16 +13,17 @@ use std::sync::Arc;
 use std::time::Duration;
 
 use async_trait::async_trait;
-use rustdrive_domain::{Deletion, LevelPolicy, Node, NodeId, TenantId};
+use rustdrive_domain::{LevelPolicy, Node, NodeId, TenantId};
 
 use super::parts::{Deleter, is_own_trash_root};
 use crate::Settings;
 use crate::error::{AppError, ErrorCode};
 use crate::jobs::SingletonTask;
 use crate::ports::singleton_lock::SingletonGuard;
-use crate::ports::{Clock, DeletionScope, ExpiredTrash, TrashRule};
-use crate::retention::metrics::{RefusedPath, record_refusal};
-use crate::retention::{self, AutomaticDeletion};
+use crate::ports::{Clock, ExpiredTrash, TrashRule};
+use crate::retention::{
+    self, AutomaticDeletion, DeletionLock, Refusal, RefusedOperation, lock_deletions,
+};
 use crate::uow::{Tx, UnitOfWork};
 
 /// Deletes expired trash, one trashed item per transaction (a large one in parts), items left
@@ -89,7 +90,8 @@ impl TrashPurge {
 
     /// Deletes one expired or purging item part by part, unless it was restored (or deleted)
     /// in the meantime or the shard no longer holds its tenant `active` (phase 8, T5). Stops
-    /// between two parts when the lock is lost; the item stays purging for the next run.
+    /// between two parts when the lock is lost; the item stays purging for the next run. Fails
+    /// with `retained`, leaving the item as it is, when a hold keeps anything in it (R5).
     /// Returns whether it deleted anything.
     async fn purge_one(
         &self,
@@ -99,7 +101,7 @@ impl TrashPurge {
         guard: &mut dyn SingletonGuard,
     ) -> Result<bool, AppError> {
         let mut purged = false;
-        while let Some((tx, node, reason)) = self.due(tenant, id, rule).await? {
+        while let Some((tx, lock, node, reason)) = self.due(tenant, id, rule).await? {
             let deleter = Deleter {
                 actor: None,
                 levels: self.levels.clone(),
@@ -107,7 +109,7 @@ impl TrashPurge {
                 limit: self.part_nodes,
                 now: self.clock.now(),
             };
-            let part = deleter.commit_part(tx, &node).await?;
+            let part = deleter.commit_part(tx, &lock, &node).await?;
             purged = true;
             if part.done || !guard.still_held().await {
                 break;
@@ -116,21 +118,21 @@ impl TrashPurge {
         Ok(purged)
     }
 
-    /// A gated transaction holding item `id` locked, with the reason to delete it: expired
-    /// (`trash_retention`), or left purging by a stopped delete (`delete_resumed`, also a node
-    /// trashed with its folder that was deleted on its own). `None` when it is not due, an
-    /// expired one is preserved, or its tenant is not `active` here.
+    /// A gated transaction holding the deletion lock and item `id` locked, with the reason to
+    /// delete it: expired (`trash_retention`), or left purging by a stopped delete
+    /// (`delete_resumed`, also a node trashed with its folder that was deleted on its own).
+    /// `None` when it is not due or its tenant is not `active` here.
     async fn due(
         &self,
         tenant: TenantId,
         id: NodeId,
         rule: TrashRule,
-    ) -> Result<Option<(Box<dyn Tx>, Node, &'static str)>, AppError> {
+    ) -> Result<Option<(Box<dyn Tx>, DeletionLock, Node, &'static str)>, AppError> {
         let mut tx = self.uow.begin().await?;
         if !tx.gate_tenant(tenant, false).await? {
             return Ok(None);
         }
-        tx.retention().lock_shared(tenant).await?;
+        let lock = lock_deletions(tx.as_mut(), tenant).await?;
         let Some(node) = tx.tree().get_for_update(tenant, id).await? else {
             return Ok(None);
         };
@@ -138,21 +140,13 @@ impl TrashPurge {
         let expired =
             is_own_trash_root(&node) && tx.retention_due().trash_expired(tenant, id, rule).await?;
         let reason = if expired {
-            let item = DeletionScope::Subtree(id);
-            let retention = tx.retention();
-            if retention
-                .is_preserved(tenant, item, Deletion::Automatic)
-                .await?
-            {
-                return Err(AppError::retained());
-            }
             "trash_retention"
         } else if tx.tree().is_purging(tenant, id).await? {
             "delete_resumed"
         } else {
             return Ok(None);
         };
-        Ok(Some((tx, node, reason)))
+        Ok(Some((tx, lock, node, reason)))
     }
 
     /// Deletes one listed item; `false` when the pass must stop, because the lock is lost. A hold
@@ -169,7 +163,10 @@ impl TrashPurge {
         match self.purge_one(tenant, id, rule, guard).await {
             Ok(_) => Ok(true),
             Err(err) if err.code() == ErrorCode::Retained => {
-                record_refusal(RefusedPath::TrashPurge);
+                Refusal::new(tenant, None, RefusedOperation::PurgeTrash)
+                    .on(|e| e.node_id(id))
+                    .record(self.uow.as_ref())
+                    .await?;
                 tracing::info!(%tenant, node = %id, "trash.purge skipped a preserved item");
                 Ok(true)
             }
@@ -638,6 +635,10 @@ mod tests {
         assert!(stored(&world, item).await.is_some());
         let refused = [("path", "trash.purge")];
         assert_eq!(metrics.value(REFUSALS, &refused), Some(1.0));
+        let refusals = world.uow.events_of(EventKind::RetentionRefused).await;
+        assert_eq!(refusals.len(), 1);
+        assert_eq!(refusals[0].payload["operation"], "trash.purge");
+        assert_eq!(refusals[0].node, Some(item));
     }
 
     #[tokio::test]

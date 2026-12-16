@@ -62,7 +62,7 @@ abort them with `rustdrive migrate --abort-online-moves`
 - The four tables are tenant rows: a tenant move copies them (rule `Copy`) and an online move
   replicates them.
 
-## Retention and legal hold (shard migrations 1400–1407)
+## Retention and legal hold (shard migrations 1400–1408)
 
 | | What changes |
 | --- | --- |
@@ -70,6 +70,7 @@ abort them with `rustdrive migrate --abort-online-moves`
 | 1401 | The functions that say what a hold covers, and the triggers that refuse to delete it: `BEFORE DELETE` on `nodes` and `versions`, `BEFORE UPDATE` on `blobs` (the wrapped key erased) and `tenant_keks` (a key destroyed), and on the hold tables anything but adding rows and lifting a hold once. |
 | 1406 | The functions that say which trash and which versions a policy makes due, and the action `retention.policy` in the check of `confirmation_tokens`. |
 | 1407 | The index `versions_replaced` on `versions` (files with more than one version), for `versions.prune`. |
+| 1408 | The index `nodes_by_current_version` on `nodes`. Deleting a version no longer reads every node of the organization: 500 files of one with 100,000 nodes took about 4 s. |
 
 - An upgrade creates no policy and no hold, so nothing is deleted, kept or refused that was not
   before.
@@ -77,8 +78,8 @@ abort them with `rustdrive migrate --abort-online-moves`
   `nodes`, `versions`, `blobs` and `tenant_keks`; both hold them, which blocks writes to those
   tables, until they commit, milliseconds later. A run that times out changes nothing: run
   `rustdrive migrate` again. 1406 waits at most 10 s for `confirmation_tokens`.
-- 1407 runs outside a transaction (`CREATE INDEX CONCURRENTLY`) and takes no lock that blocks
-  writes to `versions`.
+- 1407 and 1408 run outside a transaction (`CREATE INDEX CONCURRENTLY`) and take no lock that
+  blocks writes to `versions` or `nodes`.
 - A worker has one more singleton, `versions.prune`: raise `database.lock_connections` if it is set
   to exactly the registered singletons plus 4; the default 32 fits.
 - Create policies once every worker runs the new release. An older worker purges the trash by

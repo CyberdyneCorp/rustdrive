@@ -28,8 +28,8 @@ use crate::ports::singleton_lock::SingletonGuard;
 use crate::ports::tree_repo::DeletedVersion;
 use crate::ports::{Clock, PrunableFiles};
 use crate::quota::Meter;
-use crate::retention::metrics::{RefusedPath, record_pruned, record_refusal};
-use crate::retention::{self, AutomaticDeletion};
+use crate::retention::metrics::record_pruned;
+use crate::retention::{self, AutomaticDeletion, Refusal, RefusedOperation, lock_deletions};
 use crate::uow::{Tx, UnitOfWork};
 
 /// Deletes the versions past their policy.
@@ -132,7 +132,10 @@ impl VersionPrune {
                 Ok(deleted) if deleted < usize::from(self.batch) => return Ok(true),
                 Ok(_) => {}
                 Err(err) if err.code() == ErrorCode::Retained => {
-                    record_refusal(RefusedPath::VersionPrune);
+                    Refusal::new(tenant, None, RefusedOperation::PruneVersions)
+                        .on(|e| e.node_id(file))
+                        .record(self.uow.as_ref())
+                        .await?;
                     tracing::info!(%tenant, node = %file, "versions.prune skipped a preserved file");
                     return Ok(true);
                 }
@@ -153,7 +156,8 @@ impl VersionPrune {
         if !tx.gate_tenant(tenant, false).await? {
             return Ok(0);
         }
-        tx.retention().lock_shared(tenant).await?;
+        // `due_versions` leaves out what is kept, so the lock is all this asks of the gate.
+        let _lock = lock_deletions(tx.as_mut(), tenant).await?;
         let Some(node) = tx.tree().get_for_update(tenant, file).await? else {
             return Ok(0);
         };

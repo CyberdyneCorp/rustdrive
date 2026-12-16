@@ -15,18 +15,24 @@
 //! with, is refused from then on, so a half-deleted tree never comes back, and if the delete
 //! stops between two parts (a crash, a lost connection) it stays in the trash and the
 //! `trash.purge` singleton finishes it on its next run, whatever its age.
+//!
+//! Each part asks the deletion gate about the whole subtree first (retention R5): content kept by
+//! a hold refuses the first part, so nothing is deleted, and a hold placed between two parts
+//! stops the delete there, with what is left preserved and still purging.
 
 use rustdrive_domain::{
-    EventKind, LevelPolicy, NewEvent, Node, NodeId, RelationshipOp, SubjectId, TenantId, Timestamp,
-    Trash,
+    Deletion, EventKind, LevelPolicy, NewEvent, Node, NodeId, RelationshipOp, SubjectId, TenantId,
+    Timestamp, Trash,
 };
 
 use super::rescue_trash_roots;
 use crate::content::release_versions;
 use crate::error::AppError;
 use crate::outbox::tuples::{enqueue, parent_of};
+use crate::ports::DeletionScope;
 use crate::ports::tree_repo::DeletedVersion;
 use crate::quota::Meter;
+use crate::retention::{DeletionLock, Mover, lock_deletions};
 use crate::uow::{Tx, UnitOfWork};
 
 /// What one part removed.
@@ -54,20 +60,37 @@ pub(crate) struct Deleter {
 }
 
 impl Deleter {
-    /// Deletes the next part of `top`'s subtree in `tx`, which holds `top` locked, appends the
-    /// part's event and commits. The first part moves the items trashed on their own inside
+    /// A deletion somebody asked for, or the purge's own.
+    fn deletion(&self) -> Deletion {
+        match self.actor {
+            Some(_) => Deletion::Requested,
+            None => Deletion::Automatic,
+        }
+    }
+
+    /// Deletes the next part of `top`'s subtree in `tx`, which holds the deletion `lock` and
+    /// `top` locked, appends the part's event and commits. Fails with `retained`, deleting
+    /// nothing, when anything in the subtree is kept. The first part moves the items trashed on their own inside
     /// `top` to the drive root (decision A13); if it does not finish the delete it marks `top`
     /// purging, trashing it first when it is live.
     pub(crate) async fn commit_part(
         &self,
         mut tx: Box<dyn Tx>,
+        lock: &DeletionLock,
         top: &Node,
     ) -> Result<Part, AppError> {
+        let subtree = DeletionScope::Subtree(top.id);
+        lock.ensure_deletable(tx.as_mut(), subtree, self.deletion())
+            .await?;
         // A later part: `top` is trashed, so nothing inside it was trashed on its own since.
         let resumed = tx.tree().is_purging(top.tenant, top.id).await?;
         if !resumed {
             let nested = tx.tree().trash_roots_within(top.tenant, top.id).await?;
-            rescue_trash_roots(tx.as_mut(), top.tenant, &nested).await?;
+            let mover = Mover {
+                by: self.actor.as_ref(),
+                at: self.now,
+            };
+            rescue_trash_roots(tx.as_mut(), lock, &nested, mover).await?;
         }
         let meter = Meter::new(&self.levels, self.actor.as_ref(), self.now);
         let limit = self.limit.max(1);
@@ -92,6 +115,7 @@ impl Deleter {
 
     /// Deletes trash root `id` (with its subtree) part by part. Returns the nodes removed, or
     /// `None` when `id` is gone or no longer a trash root of its own (restored meanwhile).
+    /// Fails with `retained` when something in it is kept.
     pub(crate) async fn delete_trash_root(
         &self,
         uow: &dyn UnitOfWork,
@@ -99,13 +123,14 @@ impl Deleter {
         id: NodeId,
     ) -> Result<Option<usize>, AppError> {
         let mut tx = uow.begin().await?;
+        let lock = lock_deletions(tx.as_mut(), tenant).await?;
         let Some(node) = tx.tree().get_for_update(tenant, id).await? else {
             return Ok(None);
         };
         if !is_own_trash_root(&node) {
             return Ok(None);
         }
-        let part = self.commit_part(tx, &node).await?;
+        let part = self.commit_part(tx, &lock, &node).await?;
         let rest = if part.done {
             0
         } else {
@@ -125,13 +150,14 @@ impl Deleter {
         let mut removed = 0;
         loop {
             let mut tx = uow.begin().await?;
+            let lock = lock_deletions(tx.as_mut(), tenant).await?;
             let Some(node) = tx.tree().get_for_update(tenant, top).await? else {
                 return Ok(removed);
             };
             if !tx.tree().is_purging(tenant, top).await? {
                 return Ok(removed);
             }
-            let part = self.commit_part(tx, &node).await?;
+            let part = self.commit_part(tx, &lock, &node).await?;
             removed += part.removed;
             if part.done {
                 return Ok(removed);

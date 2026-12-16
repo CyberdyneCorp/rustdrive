@@ -510,6 +510,27 @@ impl LegalHoldRepo for FakeTx {
         }
         Ok(gained)
     }
+
+    async fn partly_deleted(
+        &mut self,
+        tenant: TenantId,
+        nodes: &[NodeId],
+    ) -> Result<Vec<NodeId>, AppError> {
+        let state = self.state();
+        let purging = &state.tree.purging;
+        let partly = |id: &&NodeId| {
+            let Some(node) = state.tree.find(tenant, **id) else {
+                return false;
+            };
+            let place = lineage(state, tenant, node.id);
+            let above = if node.is_folder() { place.len() } else { 1 };
+            place[..above].iter().any(|n| purging.contains(n))
+                || purging
+                    .iter()
+                    .any(|below| lineage(state, tenant, *below).contains(&node.id))
+        };
+        Ok(nodes.iter().filter(partly).copied().collect())
+    }
 }
 
 fn lifted() -> AppError {

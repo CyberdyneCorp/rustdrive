@@ -994,7 +994,7 @@ async fn a_fence_gets_the_gate_while_a_large_trash_is_emptied() {
     let work = tokio::spawn(async move { tree::empty_trash(&s, &caller, drive).await.unwrap() });
     let attempts = fence_during(db.pool(), ctx.tenant, big, &work).await;
 
-    assert_eq!(work.await.unwrap(), 1);
+    assert_eq!(work.await.unwrap().items, 1);
     assert_eq!(
         folders(&db, ctx.tenant).await,
         1,

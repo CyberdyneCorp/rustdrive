@@ -387,3 +387,24 @@ async fn the_triggers_wait_a_bounded_time_for_their_locks() {
         started.elapsed()
     );
 }
+
+/// Regression (1408): deleting a version read every node of the tenant, because no index stood
+/// behind the foreign key of `nodes.current_version_id`. Every key that points at a version has
+/// one, or each deleted version reads the referencing table.
+#[tokio::test]
+async fn deleting_a_version_has_an_index_behind_every_key_that_points_at_it() {
+    let Some(db) = shard_db().await else { return };
+    let without: Vec<String> = sqlx::query_scalar(
+        "SELECT c.conrelid::regclass || '.' || c.conname FROM pg_constraint c
+         WHERE c.contype = 'f' AND c.confrelid = 'versions'::regclass
+           AND NOT EXISTS (
+               SELECT 1 FROM pg_index i
+               WHERE i.indrelid = c.conrelid AND i.indisvalid
+                 AND (i.indkey::int2[])[0:cardinality(c.conkey) - 1] @> c.conkey)
+         ORDER BY 1",
+    )
+    .fetch_all(db.pool())
+    .await
+    .unwrap();
+    assert!(without.is_empty(), "{without:?}");
+}

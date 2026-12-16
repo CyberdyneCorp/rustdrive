@@ -23,4 +23,16 @@ Two cases are not covered by crypto-shredding, and users are told so before they
 - **Anchor-only proofs** keep the plaintext's SHA-256, size and type on Arweave forever. They reveal nothing about the content to someone who does not have the file, but anyone who has it can prove it existed at the anchored time.
 - **Sites published to Arweave** are plaintext and cannot be erased. Sites published to IPFS can be unpublished (Rustdrive unpins them and stops serving them), but copies other nodes fetched may remain.
 
+### Erasure against preservation
+
+A request to erase personal data can meet content that a [legal hold](retention.md) keeps. Rustdrive does not decide which duty prevails. That depends on the case and on the law that applies, and nothing here is legal advice: ask whoever advises the organization.
+
+What the software does is fixed, so that a decision is always a person's:
+
+1. **Preservation wins by default.** Deleting or shredding held content answers 409 `retained` and changes nothing. The answer does not say that there is a hold, so the person who handles the request may have to ask someone with the permission `drive.admin.legal_hold`.
+2. **A person decides.** If erasure prevails, someone with that permission lifts the hold with a reason, which stays in the audit log with their name. Then the content can be deleted or shredded at once: the 7 days that automatic deletion waits after a release do not bind a person.
+3. **Other content is not affected.** Lifting a hold frees everything only it covered. To erase one file and keep the rest, place a new hold on the rest before lifting the old one.
+
+Deleted content can remain in backups of the database and of the object store until those expire. Shredding makes the stored objects unreadable, but a database backup from before it still holds the wrapped keys, so keep backups no longer than needed.
+
 Every archive, anchor, publish and key destruction is recorded in the tenant's audit log ([audit.md](audit.md)).

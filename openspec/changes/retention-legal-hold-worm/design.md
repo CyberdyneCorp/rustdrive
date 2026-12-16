@@ -69,7 +69,7 @@ A change that can delete sooner must carry the token of a preview (`POST /v1/adm
 - **`trash.purge`** reads the trash days that apply to each item from its original place. Preserved items must be excluded **in the query** (`trash_roots_before`, `pg/nodes.rs:994`), with a cursor. Today the tick reads the 100 oldest items and stops when none of them could be purged (`app/usecases/tree/purge.rs:159`), so 100 held items would stop the purge for every tenant on the shard. A trashed folder is deleted as a whole, so it waits for its own period and for that of every folder inside it with a trash rule of its own; otherwise trashing the parent of "Contracts" would undo the policy on it.
 
 ### R5. One gate, enforced by the application and by the database
-`retention::ensure_deletable(tx, tenant, scope)` is called in the transaction of each path in the [table](#deletion-paths). `scope` is a subtree, versions, a blob or the tenant. It fails with `ErrorCode::Retained`.
+The transaction of each path in the [table](#deletion-paths) takes the tenant's deletion lock first (`retention::lock_deletions`), then asks it `ensure_deletable(tx, scope, deletion)`. `scope` is a subtree, versions, a blob or the tenant; `deletion` says whether a person asked or a background job. It fails with `ErrorCode::Retained`. The lock is a value that only the first call returns, so no path can check before it locks.
 
 Behind it, triggers fail closed:
 
@@ -280,7 +280,7 @@ Risk register items touched: "GDPR erasure vs. Arweave/IPFS permanence" (R10 kee
 
 ## Migration Plan
 
-Release 1, shard migrations `1400–1409`: tables with one `tenant_retention` row per tenant; functions and triggers; `version_prune` supporting index, built concurrently. `1410–1419` for release 2: `versions.retain_until` and `retain_mode`, `blobs.store`, `object_version_id`, `locked_until`, `lock_mode`, all nullable or with a constant default, so no table rewrite.
+Release 1, shard migrations `1400–1409`: tables with one `tenant_retention` row per tenant; functions and triggers; `version_prune` supporting index, built concurrently, and one behind `nodes.current_version_id`'s foreign key (1408): deleting a version read every node of the tenant without it. `1410–1419` for release 2: `versions.retain_until` and `retain_mode`, `blobs.store`, `object_version_id`, `locked_until`, `lock_mode`, all nullable or with a constant default, so no table rewrite.
 
 An upgrade changes no behavior: there are no policies and no holds. A mixed-version fleet is safe because the triggers protect held content from older nodes, which report it as an internal error; holds should be placed after every node is upgraded. Rolling back release 1 code keeps the triggers. Release 2 cannot be rolled back once a blob lives only in the locked bucket, as older code cannot read it.
 

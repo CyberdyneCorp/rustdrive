@@ -1,23 +1,30 @@
-//! Retention and legal hold (change `retention-legal-hold-worm`): the settings, the switch of
-//! automatic deletion, the metrics, and the contract suites of the repositories.
+//! Retention and legal hold (change `retention-legal-hold-worm`): the settings, the gate every
+//! deletion passes, the moves that keep their holds, the switch of automatic deletion, the
+//! metrics, and the contract suites of the repositories.
 //!
-//! [`RetentionSettings`] is `retention.*`. [`AutomaticDeletion`] says whether the background jobs
-//! may delete. `contract` (feature `fakes`) is the suite every adapter of
+//! [`RetentionSettings`] is `retention.*`. [`gate`] is asked before content is deleted for good or
+//! made unreadable; [`moves`] is how a subtree changes parent. [`AutomaticDeletion`] says whether
+//! the background jobs may delete. `contract` (feature `fakes`) is the suite every adapter of
 //! [`RetentionRepo`](crate::ports::RetentionRepo) and
-//! [`LegalHoldRepo`](crate::ports::LegalHoldRepo) passes, `contract::due` that
-//! of [`RetentionDue`](crate::ports::RetentionDue). The rules are in
+//! [`LegalHoldRepo`](crate::ports::LegalHoldRepo) passes, `contract::due` that of
+//! [`RetentionDue`](crate::ports::RetentionDue). The rules are in
 //! [`rustdrive_domain::retention`] and [`rustdrive_domain::legal_hold`].
 
 mod automatic;
+#[cfg(any(test, feature = "fakes"))]
+pub mod contract;
+pub mod gate;
 pub mod metrics;
+pub mod moves;
 #[cfg(test)]
 pub(crate) mod testing;
+#[cfg(test)]
+mod tests;
 
 pub(crate) use automatic::allows;
 pub use automatic::{AutomaticDeletion, Stopped};
-
-#[cfg(any(test, feature = "fakes"))]
-pub mod contract;
+pub use gate::{DeletionLock, Refusal, RefusedOperation, lock_deletions, recorded};
+pub use moves::{Mover, move_subtree, restore_subtree};
 
 use std::time::Duration;
 

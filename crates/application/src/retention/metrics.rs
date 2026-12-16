@@ -7,61 +7,16 @@
 use metrics::{counter, describe_counter, describe_gauge, gauge};
 use rustdrive_domain::shard::ShardId;
 
+use super::RefusedOperation;
+
 pub const REFUSALS: &str = "rustdrive_retention_refusals_total";
 pub const PRUNED: &str = "rustdrive_versions_pruned_total";
 pub const ACTIVE_HOLDS: &str = "rustdrive_legal_holds_active";
 pub const PAUSED: &str = "rustdrive_retention_paused";
 pub const CLOCK_SKEW: &str = "rustdrive_retention_clock_skew_seconds";
 
-/// Where a deletion of preserved content was refused: the `path` label of [`REFUSALS`].
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
-pub enum RefusedPath {
-    /// A permanent delete of a node.
-    NodeDelete,
-    /// Emptying the trash, which kept some items.
-    TrashEmpty,
-    /// The delete of a version.
-    VersionDelete,
-    /// The undo of a node whose relationship failed.
-    NodeUndo,
-    /// Shredding one blob.
-    BlobShred,
-    /// Shredding the tenant's keys.
-    TenantShred,
-    /// A hold that landed after the trash purge listed the item.
-    TrashPurge,
-    /// A hold that landed after version pruning listed the file.
-    VersionPrune,
-}
-
-impl RefusedPath {
-    pub const ALL: [RefusedPath; 8] = [
-        RefusedPath::NodeDelete,
-        RefusedPath::TrashEmpty,
-        RefusedPath::VersionDelete,
-        RefusedPath::NodeUndo,
-        RefusedPath::BlobShred,
-        RefusedPath::TenantShred,
-        RefusedPath::TrashPurge,
-        RefusedPath::VersionPrune,
-    ];
-
-    pub const fn as_str(self) -> &'static str {
-        match self {
-            RefusedPath::NodeDelete => "node.delete",
-            RefusedPath::TrashEmpty => "trash.empty",
-            RefusedPath::VersionDelete => "version.delete",
-            RefusedPath::NodeUndo => "creation.undo",
-            RefusedPath::BlobShred => "keys.shred_blob",
-            RefusedPath::TenantShred => "keys.shred_tenant",
-            RefusedPath::TrashPurge => "trash.purge",
-            RefusedPath::VersionPrune => "versions.prune",
-        }
-    }
-}
-
-/// Counts one refused deletion.
-pub fn record_refusal(path: RefusedPath) {
+/// Counts one refused deletion; [`super::Refusal`] does it for each it records.
+pub(super) fn record_refusal(path: RefusedOperation) {
     counter!(REFUSALS, "path" => path.as_str()).increment(1);
 }
 
@@ -106,7 +61,7 @@ pub fn register_worker_metrics() {
         "How far the database's clock is from this worker's, or behind where it was"
     );
     counter!(PRUNED).absolute(0);
-    for path in RefusedPath::ALL {
+    for path in RefusedOperation::ALL {
         counter!(REFUSALS, "path" => path.as_str()).absolute(0);
     }
 }
@@ -132,7 +87,9 @@ mod tests {
         listed.sort_unstable();
         ours.sort_unstable();
         assert_eq!(listed, ours);
-        let paths = RefusedPath::ALL.map(RefusedPath::as_str).join(", ");
+        let paths = RefusedOperation::ALL
+            .map(RefusedOperation::as_str)
+            .join(", ");
         let refusals = entries.iter().find(|e| e.starts_with(REFUSALS)).unwrap();
         assert!(refusals.contains(&format!("path: [{paths}]")), "{refusals}");
     }
