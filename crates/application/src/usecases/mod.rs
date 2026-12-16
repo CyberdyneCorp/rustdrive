@@ -102,6 +102,8 @@ pub struct Settings {
     pub sites: sites::publish::SiteSettings,
     /// The plan table and level policy of storage quotas.
     pub quotas: crate::quota::QuotaSettings,
+    /// Policy delays, the clock guard, the pause and the pruning interval of retention.
+    pub retention: crate::retention::RetentionSettings,
 }
 
 impl Settings {
@@ -131,6 +133,7 @@ impl Default for Settings {
             webhooks: webhooks::WebhookSettings::default(),
             sites: sites::publish::SiteSettings::default(),
             quotas: crate::quota::QuotaSettings::default(),
+            retention: crate::retention::RetentionSettings::default(),
         }
     }
 }

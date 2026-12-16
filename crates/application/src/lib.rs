@@ -20,6 +20,7 @@
 //! - [`trace_context`]: W3C trace context carried into jobs and hook runs (phase 7, S13).
 //! - [`operator`]: the read-only operator API's use cases (tui-console K11–K14).
 //! - [`quota`]: storage accounting, quota refusals and level events (quotas Q8–Q13).
+//! - [`retention`]: retention and legal hold settings.
 
 pub mod audit;
 pub mod auth;
@@ -41,6 +42,7 @@ pub mod publishing;
 pub mod quota;
 #[cfg(any(test, feature = "fakes"))]
 pub mod rebac_contract;
+pub mod retention;
 pub mod tenancy;
 pub mod trace_context;
 pub mod uow;

@@ -119,6 +119,7 @@ pub(crate) fn status_of(code: ErrorCode) -> (StatusCode, WireCode) {
         C::QuotaExceeded => (StatusCode::INSUFFICIENT_STORAGE, WireCode::QuotaExceeded),
         C::ConfirmationInvalid => (StatusCode::CONFLICT, WireCode::ConfirmationInvalid),
         C::SlugTaken => (StatusCode::CONFLICT, WireCode::SlugTaken),
+        C::Retained => (StatusCode::CONFLICT, WireCode::Retained),
         C::TenantMoving => (StatusCode::SERVICE_UNAVAILABLE, WireCode::TenantMoving),
         // A refused transaction the router could not retry elsewhere (phase 8 T5): internal.
         C::ShardUnavailable | C::TenantNotHere => {
@@ -275,6 +276,14 @@ mod tests {
             !res.headers().contains_key(header::WWW_AUTHENTICATE),
             "a link password is not a bearer challenge"
         );
+    }
+
+    /// Retention R6: not 423 (a lock another user releases), not 403 (the caller has access).
+    #[test]
+    fn retained_content_is_a_conflict_that_names_no_hold() {
+        let retained = (StatusCode::CONFLICT, WireCode::Retained);
+        assert_eq!(status_of(ErrorCode::Retained), retained);
+        assert!(!is_failure(&AppError::retained(), StatusCode::CONFLICT));
     }
 
     #[test]

@@ -7,7 +7,7 @@
 //!   `comment_repo`, `webhook_*`, `hook_*_repo`, `egress_settings_repo`, and phase 6's
 //!   `ipfs_pin_repo`, `remote_pinning_settings_repo`, `arweave_archive_repo`, `credits_repo`,
 //!   `confirmation_token_repo`, `anchoring_settings_repo`, `audit_anchor_repo`, `site_repo`,
-//!   `site_snapshot_repo`): methods take `&mut self` and
+//!   `site_snapshot_repo`, `retention_repo`, `legal_hold_repo`): methods take `&mut self` and
 //!   run inside one database transaction, reached through [`crate::uow::Tx`]. Every method
 //!   takes the [`TenantId`] it acts on, except the few cross-tenant work lists of singletons
 //!   and the token lookups of public links, which say so.
@@ -116,6 +116,9 @@ pub mod usage_reports;
 // Quotas group 3: plan sync and reconcile (Q3, Q12, Q17).
 pub mod entitlement_directory;
 pub mod usage_reconcile;
+// Retention and legal hold (change `retention-legal-hold-worm`).
+pub mod legal_hold_repo;
+pub mod retention_repo;
 
 pub use annotation_repo::{AnnotationFilter, AnnotationRepo};
 pub use audit_log::AuditLog;
@@ -212,3 +215,8 @@ pub use usage_reconcile::{
 };
 pub use usage_repo::{Counters, TenantUsage, UsageDelta, UsageOutcome, UsageRepo};
 pub use usage_reports::{DailyUsage, UsageReports, UserSort};
+// Retention and legal hold.
+pub use legal_hold_repo::{Departure, HoldSummary, LegalHoldRepo};
+pub use retention_repo::{
+    DeletionScope, NewPolicyRevision, RetentionRepo, ScopePolicy, TenantRetention,
+};

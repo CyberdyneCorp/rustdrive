@@ -9532,7 +9532,8 @@
           "slug_taken",
           "tenant_moving",
           "shard_unavailable",
-          "quota_exceeded"
+          "quota_exceeded",
+          "retained"
         ]
       },
       "File": {

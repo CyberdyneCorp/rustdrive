@@ -38,6 +38,7 @@ use crate::ports::{
     EgressSettingsRepo, HookBindingRepo, HookComponentRepo, HookRunRepo, WebhookDeliveryRepo,
     WebhookRepo,
 };
+use crate::ports::{LegalHoldRepo, RetentionRepo};
 use crate::ports::{QuotaRepo, UsageRepo, UsageReports, UsageSnapshotRepo};
 
 #[async_trait]
@@ -150,6 +151,12 @@ pub trait Tx: Send {
 
     /// The daily usage snapshots (Q17), written by the `usage.reconcile` singleton.
     fn usage_snapshots(&mut self) -> &mut dyn UsageSnapshotRepo;
+
+    // Retention and legal hold.
+    /// Retention policies, the deletion lock and what is preserved.
+    fn retention(&mut self) -> &mut dyn RetentionRepo;
+    /// Legal holds and their targets.
+    fn legal_holds(&mut self) -> &mut dyn LegalHoldRepo;
 
     /// The adapter's own transaction, for adapter code a use case hands this transaction to
     /// (the Postgres `BlobHolds` of phase 7, S11, queries the phase-6 tables in the GC's claim
