@@ -54,6 +54,7 @@ const download = buildReport(
 );
 assertEqual(download.download_mb_per_s, 600, 'aggregate MB/s');
 assertEqual(download.listing_p99_ms, null, 'no listing in a download run');
+assertEqual(download.upload_p95_ms, null, 'no upload in a download run');
 assertEqual(download.passed, true, 'download run passes');
 assertEqual(Object.keys(download.thresholds), ['download_mb_per_s', 'max_5xx', 'max_failed_checks'], 'checked targets only');
 
@@ -88,6 +89,12 @@ assertEqual(
   { max_5xx: { limit: 5, value: 3, ok: true } },
   'a nonzero 5xx budget',
 );
+
+const uploading = buildReport(
+  data({ upload_duration: { 'p(95)': 12.34567 }, uploads: { count: 3 } }, 1000),
+  { scenario: 'quota_uploads', profile: { name: 'quotas', thresholds: LIMITS }, parts: 1, checked: [] },
+);
+assertEqual([uploading.uploads, uploading.upload_p95_ms], [3, 12.346], 'upload p95 rounded to µs');
 
 // k6 thresholds: the aggregate download target only when one process carries the whole load.
 assertEqual(

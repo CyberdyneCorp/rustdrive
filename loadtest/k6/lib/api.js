@@ -13,6 +13,8 @@ import { tenant } from './tenants.js';
 
 // One folder page, in milliseconds (the "p99 folder listing" target is per page).
 export const listingDuration = new Trend('listing_duration', true);
+// One simple upload from the request to its 201, its commit included, in milliseconds.
+export const uploadDuration = new Trend('upload_duration', true);
 // Plaintext bytes of downloads that arrived whole. Every download started is finished (the
 // executors' gracefulStop, executor.js), so whole files account for every byte sent.
 export const downloadBytes = new Counter('download_bytes');
@@ -122,6 +124,7 @@ export function upload(folderId, name, body) {
   const created = check(res, { 'upload answers 201': (r) => r.status === 201 });
   if (created) {
     uploads.add(1);
+    uploadDuration.add(res.timings.duration);
   }
   return created;
 }

@@ -1,0 +1,14 @@
+{
+  "name": "quotas",
+  "description": "200 concurrent uploads into one organization (quotas task 3.9), run with and without a plan table by loadtest/local/quota-overhead.sh. The p95 of the two is compared; here only errors fail a run.",
+  "thresholds": {
+    "max_5xx": 0,
+    "max_failed_checks": 0
+  },
+  "load": {
+    "quota_uploads": { "vus": 200, "duration": "60s" }
+  },
+  "seed": {
+    "upload_kib": 16
+  }
+}

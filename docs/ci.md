@@ -115,6 +115,8 @@ RUSTDRIVE_TEST_DATABASE_URL=postgres://rustdrive:rustdrive@127.0.0.1:25432/rustd
 cargo test -p rustdrive --test search_perf -- --nocapture
 ```
 
+`quotas` runs the storage-quota gate at its full size and the quota load check. `crates/bin/rustdrive/tests/quotas_gate.rs` uploads 5 GiB into 6 GiB free ([`quotas.yml`](#quotasyml-pull-requests-touching-quotas-and-pushes-to-main) runs the same test with a smaller upload). `loadtest/local/quota-overhead.sh` then has k6 keep 200 uploads in flight into one organization, five times with a plan table and five times without, and fails when the median p95 with quotas is more than 10 % higher ([reference runs](ops/reference-runs/README.md#quota-overhead)). Its reports are the `quota-overhead` artifact.
+
 When a scheduled run fails, the `report-failure` job opens an issue titled "Nightly: a check failed", or comments on it while it is open (or on one still open under the earlier title "Nightly: resumable upload test failed"), so a regression does not depend on who last edited the cron. GitHub disables scheduled workflows after 60 days without repository activity; re-enable `nightly.yml` from the Actions tab if the repository goes quiet.
 
 ## `fuzz.yml` (pull requests touching the parser, daily, and on demand)
@@ -173,6 +175,25 @@ Phase 5's exit gate on served nodes (tasks 1.5 and 7.1), without Pyloros or any 
 | `tests/events/gate.sh` | `serve --role hooks` as its own process with nothing but its `hooks.*` settings, and an `api,worker,s3,dav` node calling it. The `reject-executables` example is uploaded, tested and bound: an ELF file is rejected with the hook's reason through REST (422 `hook_rejected`), S3 `PutObject` with aws-cli (`AccessDenied`) and WebDAV `PUT` (403, the reason as the body), a text file passes through each, the drive holds only the three text files, and the run history shows three rejections and three acceptances. With a change stream open, the node holds exactly one `LISTEN` backend. A webhook then delivers a `file.created` to `tests/events/receiver.py`, which verifies it with the receiver example of [api/webhooks.md](api/webhooks.md#verifying-a-delivery) and answers 204; the delivery log shows it `succeeded`. This node alone turns the egress development overrides on, for the local receiver |
 
 aws-cli comes from `tests/s3/requirements.txt` (pinned with every dependency by hash) and, like the hook component, is built in `.compat/`, outside the `target/` the Rust cache restores.
+
+## `quotas.yml` (pull requests touching quotas, and pushes to `main`)
+
+The exit gate of storage quotas (change `quotas-usage-metering`, task 7.3) on the compose stack's PostgreSQL and RustFS, without Pyloros or any secret. `crates/bin/rustdrive/tests/quotas_gate.rs` (ignored in normal runs) serves an `api,worker` node whose plan table gives `pro` six fifths of the upload's size; the test issuer answers the entitlement listing. It proves that:
+
+- the plan granted to the organization applies;
+- the large upload is accepted and reserved, a second one is refused at creation with 507, and the first one finishes;
+- the 80 % crossing delivers one signed `quota.warning` to an admin's webhook;
+- of two 5 GiB uploads declared into 6 GiB free (no content is sent), the second is refused;
+- while the issuer is down, the plan and its limit stay and uploads that fit go on;
+- the worker's reconcile corrects drift injected into the counter.
+
+A 5 GiB upload is too slow for every pull request, so here the upload is 320 MiB into 384 MiB free, in the gate's proportions; `nightly.yml` uploads the 5 GiB. The gate's other parts have their own jobs: the race near the limit and the counter sweep in `ci.yml`, the WebDAV and S3 refusals in `compat.yml`, the moves of a tenant with usage in `online-move.yml` and the entitlement contract in `pyloros.yml`.
+
+```sh
+RUSTDRIVE_TEST_DATABASE_URL=postgres://rustdrive:rustdrive@127.0.0.1:25432/rustdrive \
+RUSTDRIVE_CONFORMANCE_ENDPOINT=http://127.0.0.1:29000 RUSTDRIVE_QUOTAS_GATE_BYTES=104857600 \
+cargo test -p rustdrive --test quotas_gate -- --ignored --nocapture
+```
 
 ## `gc.yml` (every pull request and push to `main`)
 

@@ -15,7 +15,8 @@
 //! tenants on a shard the configuration does not name (unless `--skip-shard` names it: its
 //! tenants and their routing keys are then left as they are). A placement that changes while
 //! the rebuild runs is left as it is and reported. The commands also open the helpers the other
-//! phase-8 operator commands share ([`open_catalog`], [`open_shards`]).
+//! phase-8 operator commands share ([`open_catalog`], [`open_shards`],
+//! [`tenant_database`]).
 
 mod plan;
 
@@ -28,8 +29,8 @@ use clap::Subcommand;
 use rustdrive_application::ports::IdGen as _;
 use rustdrive_application::ports::id_gen::UuidV7Ids;
 use rustdrive_application::ports::tenant_directory::TenantDirectory as _;
-use rustdrive_domain::TenantId;
 use rustdrive_domain::shard::{Placement, Shard, ShardId};
+use rustdrive_domain::{OrgId, TenantId};
 use rustdrive_postgres::catalog::admin::{CatalogAdmin, CatalogRebuild, PlacementChange};
 use rustdrive_postgres::catalog::{CatalogDb, PgTenantDirectory};
 use rustdrive_postgres::shard_admin::ShardAdmin;
@@ -39,6 +40,7 @@ use uuid::Uuid;
 
 use self::plan::{Plan, ShardScan};
 use crate::config::Config;
+use crate::wiring;
 
 /// Connections per pool of a one-shot operator command.
 const ADMIN_POOL: u32 = 2;
@@ -105,6 +107,38 @@ pub(super) fn open_shard(id: ShardId, url: &str) -> anyhow::Result<OpenShard> {
     })?;
     let admin = ShardAdmin::new(&db);
     Ok(OpenShard { id, db, admin })
+}
+
+/// The URL of the database holding `org`'s tenant: the only one, or with several shards the one
+/// the catalog places it on.
+pub(super) async fn tenant_database_url(config: &Config, org: &str) -> anyhow::Result<String> {
+    let mut shards = config.database.shard_connections()?;
+    if shards.len() <= 1 {
+        let url = config.database_url();
+        return url
+            .map(str::to_owned)
+            .ok_or_else(|| anyhow!("database.url is not set"));
+    }
+    let catalog = wiring::postgres::catalog(config)?;
+    let placement = PgTenantDirectory::new(&catalog, Arc::new(UuidV7Ids))
+        .by_org(&OrgId::new(org))
+        .await?
+        .ok_or_else(|| anyhow!("no tenant for organization `{org}`"))?;
+    let shard = shards.remove(&placement.shard).ok_or_else(|| {
+        anyhow!(
+            "organization `{org}` is placed on shard {}, which is not configured",
+            placement.shard
+        )
+    })?;
+    Ok(shard.url.expose_secret().to_owned())
+}
+
+/// A small pool on the database holding `org`'s tenant ([`tenant_database_url`]).
+pub(super) async fn tenant_database(config: &Config, org: &str) -> anyhow::Result<Database> {
+    Ok(Database::connect_lazy(&DbSettings {
+        url: tenant_database_url(config, org).await?,
+        max_connections: ADMIN_POOL,
+    })?)
 }
 
 /// The catalog: `database.catalog.url`, else shard `s0`'s database.

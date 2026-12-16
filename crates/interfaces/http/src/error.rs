@@ -138,9 +138,15 @@ fn challenge(code: ErrorCode) -> Option<HeaderValue> {
     }
 }
 
-/// Whether the failure is the server's (logged as an error with its source).
+/// Whether the failure is the server's (logged as an error with its source). A storage quota
+/// refusal is the caller's, whatever its 507 says: a full organization would otherwise log an
+/// error for each upload it tries.
 fn is_failure(err: &AppError, status: StatusCode) -> bool {
-    status.is_server_error() && err.code() != ErrorCode::NotImplemented
+    let refused = matches!(
+        err.code(),
+        ErrorCode::NotImplemented | ErrorCode::QuotaExceeded
+    );
+    status.is_server_error() && !refused
 }
 
 // One `tracing` macro per function: clippy counts each expansion's branches.
@@ -228,6 +234,14 @@ mod tests {
             counted,
             ["rustdrive_quota_refusals_total{interface=\"api\",scope=\"tenant\"} 1"]
         );
+    }
+
+    #[test]
+    fn a_quota_refusal_is_not_logged_as_a_server_failure() {
+        let full = StatusCode::INSUFFICIENT_STORAGE;
+        assert!(!is_failure(&AppError::quota_exceeded_anonymous(), full));
+        let down = StatusCode::SERVICE_UNAVAILABLE;
+        assert!(is_failure(&AppError::unavailable("down"), down));
     }
 
     #[test]

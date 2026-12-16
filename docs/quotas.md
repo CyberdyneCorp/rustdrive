@@ -197,6 +197,11 @@ enforced.
 `rustdrive admin usage reconcile --tenant <org> [--dry-run]` reconciles one tenant now and
 prints the drift per scope (with `--dry-run`, only prints it).
 
+A tenant's counters, plan, caps and snapshots live on its shard and move with it
+([tenant moves](ops/sharding/moves.md)): the destination enforces the same limits from the same
+figures after the cut-over. The plan sync and the reconcile leave a tenant alone on a shard that
+is importing it, has fenced it or no longer holds it.
+
 ## Daily snapshots
 
 On its first visit of a tenant after 00:00 UTC, the reconcile writes the day that ended: the
@@ -240,9 +245,10 @@ Trashed files and old versions count. To free space, empty the trash or delete v
 ## Operator commands
 
 The commands need no running server. `usage snapshots` reads every configured shard, like
-`admin report`, and fails rather than export a partial range when one does not answer; the
-others act on the database of the first configured shard, like `admin credits`. An unknown
-organization exits non-zero.
+`admin report`, and fails rather than export a partial range when one does not answer. The
+others act on the shard that holds the tenant (with several shards, where the catalog places
+it). While a move fences the tenant, `plan`, `override`, `sync` and `reconcile` change nothing
+and exit non-zero: run them again once the move ended. An unknown organization exits non-zero.
 
 | Command | Does |
 | --- | --- |

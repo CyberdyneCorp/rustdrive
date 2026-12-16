@@ -2,8 +2,7 @@
 //! task 3.6): reconcile one tenant's counters now (or only print the drift with `--dry-run`),
 //! and export daily usage snapshots, with physical bytes, as a table or CSV.
 //!
-//! `reconcile` acts through the database of the first configured shard, like `admin credits`;
-//! `snapshots` reads every configured shard, like `admin report`, and fails when one does not
+//! `reconcile` acts through the database of the shard that holds the tenant; `snapshots` reads every configured shard, like `admin report`, and fails when one does not
 //! answer rather than export a partial range.
 
 use std::fmt::Write as _;
@@ -21,7 +20,7 @@ use rustdrive_postgres::PgUsageReconcileReader;
 use time::Date;
 use time::macros::format_description;
 
-use super::catalog::open_shards;
+use super::catalog::{open_shards, tenant_database};
 use super::quota::{at, bytes};
 use crate::config::Config;
 use crate::wiring;
@@ -77,7 +76,7 @@ pub async fn run(config: &Config, command: UsageCommand) -> anyhow::Result<()> {
 }
 
 async fn reconcile(config: &Config, args: &ReconcileArgs) -> anyhow::Result<()> {
-    let db = wiring::postgres::database(config)?;
+    let db = tenant_database(config, &args.tenant).await?;
     let uow = wiring::postgres::unit_of_work(&db);
     let org = OrgId::new(&args.tenant);
     let tenant = match quota::tenant(&*uow, &org).await {

@@ -1,6 +1,9 @@
 //! What `rustdrive admin quota ...` and `rustdrive admin usage snapshots` do (quotas Q4, Q7,
 //! Q17). Operators act through the database, as `operator:cli` in the audit log; no REST
-//! endpoint changes a plan or an override. An unknown organization is `not_found`.
+//! endpoint changes a plan or an override. An unknown organization is `not_found`. A command
+//! that writes passes the shard's tenant gate, as the worker's singletons do: while a move
+//! fences the tenant, or on a shard that does not hold it, it is `tenant_moving` and changes
+//! nothing (a write after the fence would be lost at the cut-over).
 
 use rustdrive_domain::{
     EventKind, JobId, NewEvent, OrgId, PlanName, PlanStatus, SubjectId, TenantId, Timestamp,
@@ -35,6 +38,17 @@ async fn tenant_of(tx: &mut dyn Tx, org: &OrgId) -> Result<TenantId, AppError> {
     Ok(tenant.ok_or_else(AppError::not_found)?.id)
 }
 
+/// The tenant of `org`, which `tx` may then write: `tenant_moving` unless this shard holds it
+/// `active`. A move's fence waits for `tx` to end.
+async fn writable_tenant(tx: &mut dyn Tx, org: &OrgId) -> Result<TenantId, AppError> {
+    let tenant = tenant_of(tx, org).await?;
+    if tx.gate_tenant(tenant, false).await? {
+        Ok(tenant)
+    } else {
+        Err(AppError::tenant_moving())
+    }
+}
+
 /// Records (or clears) `org`'s plan and resolves it at once, as the next sync would: the
 /// tenant is on the plan (or the fallback plan, when it expired or is not configured) when
 /// this returns. Audited as `quota.plan_changed` with `actor`, whether or not it moved.
@@ -46,7 +60,7 @@ pub async fn record_plan(
     now: Timestamp,
 ) -> Result<TenantQuota, AppError> {
     let mut tx = uow.begin().await?;
-    let tenant = tenant_of(tx.as_mut(), org).await?;
+    let tenant = writable_tenant(tx.as_mut(), org).await?;
     let current = tx.quotas().get(tenant).await?;
     let record = recorded.map(|r| (&r.plan, r.expires_at));
     tx.quotas()
@@ -99,7 +113,7 @@ pub async fn set_override(
         return Err(AppError::invalid("the override is too large"));
     }
     let mut tx = uow.begin().await?;
-    let tenant = tenant_of(tx.as_mut(), org).await?;
+    let tenant = writable_tenant(tx.as_mut(), org).await?;
     let before = tx.quotas().get(tenant).await?;
     let value = change.bytes.map(|bytes| (bytes, reason));
     tx.quotas().set_override(tenant, value, actor, now).await?;
@@ -138,7 +152,7 @@ pub async fn request_sync(
     now: Timestamp,
 ) -> Result<JobId, AppError> {
     let mut tx = uow.begin().await?;
-    let tenant = tenant_of(tx.as_mut(), org).await?;
+    let tenant = writable_tenant(tx.as_mut(), org).await?;
     let queued = tx.jobs().enqueue(&plan_sync_job(job, tenant, now)).await?;
     tx.commit().await?;
     Ok(queued)

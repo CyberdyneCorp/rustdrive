@@ -1,0 +1,79 @@
+name: Storage quotas
+
+# The exit gate of storage quotas (openspec change quotas-usage-metering, task 7.3), against the
+# compose stack's PostgreSQL and RustFS: crates/bin/rustdrive/tests/quotas_gate.rs serves an
+# `api,worker` node with a plan table and the test issuer in place of Pyloros, so no secret is
+# needed. Five parts of six of the plan are uploaded resumably and a second such upload is
+# refused at creation with 507, the 80 % warning reaches an admin's webhook signed, two 5 GiB
+# sessions are declared into 6 GiB free, a Pyloros outage keeps the cached plan, and the worker
+# corrects injected drift.
+#
+# Here the upload is 320 MiB into 384 MiB free, the same proportions as the gate's 5 GiB into
+# 6 GiB, which nightly.yml (job `quotas`) uploads in full. The 5 GiB declarations are real: they
+# send no content.
+#
+# The gate's other parts: the race near the limit and the counter sweep in ci.yml's workspace
+# tests, the WebDAV and S3 refusals in compat.yml, the moves in online-move.yml, and the Pyloros
+# entitlement contract in pyloros.yml (with PYLOROS_READ_TOKEN).
+
+on:
+  pull_request:
+    paths: &paths
+      - crates/domain/src/quota.rs
+      - crates/application/src/quota/**
+      - crates/application/src/content/accounting.rs
+      - crates/application/src/usecases/upload/**
+      - crates/application/src/usecases/usage/**
+      - crates/application/src/usecases/webhooks/**
+      - crates/adapters/auth-pyloros/src/entitlements.rs
+      - crates/adapters/postgres/src/quotas.rs
+      - crates/adapters/postgres/src/usage.rs
+      - crates/adapters/postgres/src/usage_reconcile.rs
+      - crates/bin/rustdrive/src/admin/quota.rs
+      - crates/bin/rustdrive/src/config/quotas.rs
+      - crates/bin/rustdrive/src/wiring/quotas.rs
+      - crates/bin/rustdrive/tests/quotas_gate.rs
+      - crates/bin/rustdrive/tests/support/**
+      - crates/interfaces/http/src/routes/uploads.rs
+      - crates/interfaces/http/src/routes/usage.rs
+      - deploy/compose.yaml
+      - .github/workflows/quotas.yml
+  push:
+    branches: [main]
+    paths: *paths
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+concurrency:
+  group: quotas-${{ github.ref }}
+  cancel-in-progress: true
+
+env:
+  CARGO_TERM_COLOR: always
+  CARGO_INCREMENTAL: "0"
+  RUST_BACKTRACE: "1"
+
+jobs:
+  gate:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 45
+    env:
+      # One RustFS node, as in web.yml.
+      COMPOSE_PROFILES: single
+      RUSTDRIVE_TEST_DATABASE_URL: postgres://rustdrive:rustdrive@127.0.0.1:25432/rustdrive
+      RUSTDRIVE_CONFORMANCE_ENDPOINT: http://127.0.0.1:29000
+      RUSTDRIVE_QUOTAS_GATE_BYTES: "335544320"
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+      - uses: ./.github/actions/setup-rust
+      - name: Start PostgreSQL and RustFS
+        run: docker compose -f deploy/compose.yaml up -d --wait postgres rustfs-single
+      - name: The quotas exit gate, 320 MiB into 384 MiB (task 7.3)
+        run: >-
+          cargo test --locked -p rustdrive --test quotas_gate --
+          --ignored --exact the_quotas_exit_gate --nocapture
+      - name: Stack logs
+        if: failure()
+        run: docker compose -f deploy/compose.yaml logs --tail 200 postgres rustfs-single
