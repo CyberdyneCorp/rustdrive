@@ -1,6 +1,7 @@
 //! Shared by the legal-hold tests over PostgreSQL (`deletion_paths.rs`, `hold_races.rs`): the use
 //! cases over one fresh shard, with fakes for everything outside the database, and a held folder
-//! with content to look after. Needs `moves_support` in the same test binary.
+//! with content to look after. Needs `moves_support` and
+//! `usage_support` in the same test binary.
 #![allow(dead_code, reason = "each test binary uses a part of this module")]
 
 use std::collections::BTreeSet;
@@ -63,7 +64,11 @@ pub struct Held {
 
 /// `None` without a database.
 pub async fn stack() -> Option<Stack> {
-    let db = shard_db().await?;
+    Some(stack_on(shard_db().await?).await)
+}
+
+/// The stack over a migrated shard.
+pub async fn stack_on(db: TestDb) -> Stack {
     let kms = Arc::new(FakeKms);
     // A hold is lifted at the database's time, so the other clock starts there.
     let clock = Arc::new(FakeClock::default());
@@ -94,7 +99,7 @@ pub async fn stack() -> Option<Stack> {
     counsel.permissions.insert(Permission::AdminLegalHold);
     let drives = drives::list_drives(&services, &alice).await.unwrap();
     let drive = &drives[0].drive;
-    Some(Stack {
+    Stack {
         drive: drive.id,
         root: drive.root,
         services,
@@ -104,7 +109,7 @@ pub async fn stack() -> Option<Stack> {
         alice,
         counsel,
         db,
-    })
+    }
 }
 
 async fn sign_in(s: &Services, who: &str) -> RequestContext {
@@ -178,10 +183,18 @@ impl Stack {
     }
 
     pub async fn hold(&self, on: NodeId) -> HoldChange {
+        self.hold_on(HoldOn::Node(on)).await
+    }
+
+    pub async fn hold_user(&self, who: &str) -> HoldChange {
+        self.hold_on(HoldOn::User(SubjectId::new(who))).await
+    }
+
+    async fn hold_on(&self, on: HoldOn) -> HoldChange {
         let cmd = PlaceHold {
             name: "Case 7".into(),
             reason: "litigation".into(),
-            targets: vec![HoldOn::Node(on)],
+            targets: vec![on],
         };
         place_hold(&self.services, &self.counsel, cmd)
             .await
@@ -256,12 +269,15 @@ impl Stack {
         self.assert_counted(what).await;
     }
 
-    /// Every blob's reference count is the number of versions that use it.
+    /// Every blob's reference count is the number of versions that use it, and the usage
+    /// counters are the sums they count.
     pub async fn assert_counted(&self, what: &str) {
         let off = "SELECT count(*) FROM blobs b WHERE b.refcount <>
                    (SELECT count(*) FROM versions v
                     WHERE v.tenant_id = b.tenant_id AND v.blob_id = b.id)";
         assert_eq!(self.number(off).await, 0, "{what}: reference counts");
+        let drift = crate::usage_support::drift(&self.db.url).await;
+        assert_eq!(drift, Vec::<String>::new(), "{what}: usage");
     }
 
     /// Everything a deletion changes, as one text: the rows of the tree, versions, blobs, keys,
@@ -296,5 +312,65 @@ impl Stack {
              AND payload->>'operation' = '{operation}'"
         ))
         .await
+    }
+
+    pub async fn execute(&self, sql: String) {
+        sqlx::raw_sql(sqlx::AssertSqlSafe(sql))
+            .execute(self.db.pool())
+            .await
+            .unwrap();
+    }
+
+    /// A folder of alice's named `name` with `folders` folders of `files` files each, every file
+    /// with a version and a blob of its own (one byte, never stored), counted in her usage.
+    /// Returns it and how many nodes it has, itself included.
+    pub async fn big_folder(&self, name: &str, folders: i64, files: i64) -> (NodeId, i64) {
+        let top = self.folder(self.root, name).await;
+        let below = |kind: &str, parents: &str, count: i64| {
+            format!(
+                "INSERT INTO nodes (tenant_id, id, drive_id, parent_id, kind, name, path, depth,
+                                    created_by)
+                 SELECT tenant_id, child, drive_id, id, '{kind}', 'n' || i,
+                        path || text2ltree(replace(child::text, '-', '')), depth + 1, 'alice'
+                 FROM (SELECT p.*, gen_random_uuid() AS child, i
+                       FROM nodes p CROSS JOIN generate_series(1, {count}) i
+                       WHERE {parents}) seeded;"
+            )
+        };
+        let seed = [
+            below("folder", &format!("p.id = '{top}'"), folders),
+            below("file", &format!("p.parent_id = '{top}'"), files),
+            format!(
+                "INSERT INTO blobs (tenant_id, id, object_key, size, refcount, wrapped_dek,
+                                    kek_version, cipher, segment_size)
+                 SELECT n.tenant_id, n.id, 'seeded/' || n.id, 1, 1, '\\x00', 1,
+                        'xchacha20poly1305', 65536
+                 FROM nodes n JOIN nodes f ON f.id = n.parent_id
+                 WHERE f.parent_id = '{top}' AND n.kind = 'file';
+                 INSERT INTO versions (tenant_id, id, node_id, number, blob_id, size, mime_type,
+                                       created_by)
+                 SELECT n.tenant_id, n.id, n.id, 1, n.id, 1, 'text/plain', 'alice'
+                 FROM nodes n JOIN nodes f ON f.id = n.parent_id
+                 WHERE f.parent_id = '{top}' AND n.kind = 'file';
+                 UPDATE nodes n SET current_version_id = n.id, size = 1
+                 FROM nodes f WHERE f.id = n.parent_id AND f.parent_id = '{top}';"
+            ),
+        ];
+        self.execute(seed.concat()).await;
+        let mut tx = self.db.pool().begin().await.unwrap();
+        let tenant = self.tenant().as_uuid();
+        crate::usage_support::count_seeded(&mut tx, tenant, "alice", folders * files).await;
+        tx.commit().await.unwrap();
+        self.execute("ANALYZE nodes; ANALYZE versions; ANALYZE blobs;".into())
+            .await;
+        (top, 1 + folders * (1 + files))
+    }
+
+    /// How many nodes `top` has, itself included.
+    pub async fn nodes_left(&self, top: NodeId) -> i64 {
+        let sql = format!(
+            "SELECT count(*) FROM nodes n JOIN nodes t ON t.id = '{top}' WHERE n.path <@ t.path"
+        );
+        self.number(&sql).await
     }
 }

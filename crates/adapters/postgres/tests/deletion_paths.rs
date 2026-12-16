@@ -9,6 +9,7 @@
 
 mod holds_support;
 mod moves_support;
+mod usage_support;
 
 use std::future::Future;
 use std::sync::Arc;
