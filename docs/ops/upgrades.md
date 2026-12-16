@@ -91,6 +91,10 @@ abort them with `rustdrive migrate --abort-online-moves`
   older pods too, but those answer a refused deletion with `500` instead of `409 retained`.
 - Going back to the previous release keeps the tables and the triggers: existing holds stay in
   force.
+- Three answers change for API clients. Emptying the trash (`DELETE /v1/trash`) is `200` with
+  `{"deleted", "kept"}` instead of `204` without a body. S3 refuses `x-amz-object-lock-*` headers
+  on writes, and version IDs other than `null` and the governance bypass on deletes, with `501`
+  instead of ignoring them ([s3.md](../s3.md#differences-from-amazon-s3)).
 - The triggers bind the API role `rustdrive_api`, which cannot disable them. They do not bind
   someone who connects as the owner of the tables and disables them.
 - The four tables are tenant rows: a tenant move copies them (rule `Copy`) and an online move

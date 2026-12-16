@@ -146,5 +146,3 @@ DELETE /v1/files/{fileId}
 | `POST /v1/admin/keys/shred` | **409** `retained` |
 | `DELETE /v1/trash?driveId=` | **200** `{"deleted": 8, "kept": 2}`: the rest is deleted |
 | `POST /v1/files/{fileId}/trash`, moves, edits, uploads | Work as always |
-
-Up to the release before this one, `DELETE /v1/trash` answered **204** without a body.

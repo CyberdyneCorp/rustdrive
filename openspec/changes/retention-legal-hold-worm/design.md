@@ -92,7 +92,7 @@ They pass when the shard's residency for the tenant is `departed` or `importing`
 *Alternatives:* application check only (a new path silently bypasses it); triggers only (poor errors, and a batch fails on its first held row).
 
 ### R6. Refusal is `409 retained` and does not reveal the hold [Owner]
-**Recommended:** `409` with code `retained` and the text "this content is kept by your organization's retention rules". It names no hold. Only holders of `drive.admin.legal_hold` see holds; a hold's existence is often confidential. For WORM retention the date is shown, since it is not secret.
+**Recommended:** `409` with code `retained` and the text "this content is kept by your organization's retention rules". It names no hold. Only holders of `drive.admin.legal_hold` see holds; a hold's existence is often confidential. That includes the audit log: a reader with `drive.admin.audit` alone gets the `legal_hold.*` entries as `restricted`, with their sequence, hashes and time only, so the recheck (R18) needs an export made with both permissions. For WORM retention the date is shown, since it is not secret.
 Not `423 locked`: clients read that as a lock another user will soon release. Not `403`: the caller has the access.
 *Alternative:* show a "held" mark to readers of the file.
 
