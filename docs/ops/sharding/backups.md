@@ -137,6 +137,9 @@ Policies changed after the restore point are back to their older rules. Compare 
 export (`retention.policy_changed`) and set them again before step 5: an older, shorter period may
 otherwise delete what the newer one kept.
 
+`crates/bin/rustdrive/tests/retention_restore.rs` follows this section on served nodes in CI: a
+database restored to before a hold was placed, extended and lifted, with 40 days gone by since.
+
 ## Restoring the catalog
 
 When the catalog is lost or corrupt, restore its newest backup, then rebuild what changed since:

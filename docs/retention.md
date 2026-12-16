@@ -226,6 +226,10 @@ Organizations without holds pay for one extra row read per deleted item; the mea
 
 ## Tests
 
+The exit gate runs in `ci.yml`'s `test` job ([ci.md](ci.md#named-test-steps)), but for the online move, which needs logical replication and runs in `online-move.yml`.
+
 - `cargo test -p rustdrive-application retention::` and `usecases::legal_holds` (fakes): each refusal changes nothing and is audited; holds follow moves, restores, rescued items and undone moves; permissions, limits and overlapping holds.
 - `cargo test -p rustdrive-http --test retention`: the routes, who may call them, and that no view, change or refusal shows a hold.
-- With `RUSTDRIVE_TEST_DATABASE_URL`: `cargo test -p rustdrive-postgres --test retention` (coverage, triggers), `--test deletion_paths` (every deletion path) and `--test hold_races` (holds placed while a 10,000-node delete or a shred runs).
+- With `RUSTDRIVE_TEST_DATABASE_URL`: `cargo test -p rustdrive-postgres --test retention` (coverage, triggers), `--test deletion_paths` (every deletion path) and `--test hold_races` (holds placed while a 10,000-node delete or a shred runs), and `--test retention_upgrade` (an upgraded installation without policies or holds purges and deletes as before).
+- `cargo test -p rustdrive --test tenant_move_online retention::`: policies, active and lifted holds and held trash through a fenced move and, with the logical pair, an online one.
+- With `RUSTDRIVE_CONFORMANCE_ENDPOINT` too: `cargo test -p rustdrive --test retention_gate` (a held file through every deletion over REST, S3 and WebDAV and by the node's own jobs) and `--test retention_restore` (the [restore drill](ops/sharding/backups.md#legal-holds-after-a-restore)).
