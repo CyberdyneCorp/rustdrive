@@ -193,4 +193,59 @@ describe('UploadQueueVM', () => {
 			expect(await service.stored()).toEqual([]);
 		});
 	});
+
+	describe('a file a storage limit refuses', () => {
+		const GIB = 1024 ** 3;
+		const refusal = (scope: string) =>
+			JSON.stringify({
+				title: 'Storage quota exceeded',
+				status: 507,
+				code: 'quota_exceeded',
+				scope,
+				limitBytes: 10 * GIB,
+				usedBytes: 9 * GIB,
+				requiredBytes: 2 * GIB
+			});
+
+		it('is marked failed with the scope and figures, without a retry, until the user resumes it', async () => {
+			const { service, queue, uploaded } = setup();
+			queue.add([file('big.iso')], 'f');
+			const [entry] = queue.entries;
+			const response = new Response(refusal('user'), { status: 507, headers: { 'content-type': 'application/problem+json' } });
+
+			service.started[0]!.events.onError(await apiErrorFromResponse(response));
+
+			expect(entry!.status).toBe('failed');
+			expect(entry!.quota).toEqual({ scope: 'user', limitBytes: 10 * GIB, usedBytes: 9 * GIB, requiredBytes: 2 * GIB });
+			expect(entry!.error).toMatchObject({ status: 507, code: 'quota_exceeded', retryable: false });
+			expect(service.started).toHaveLength(1);
+			expect(uploaded).toEqual([]);
+
+			queue.resume(entry!);
+			expect(entry!.quota).toBeNull();
+		});
+
+		it('sends the tus creation once when the server answers 507', async () => {
+			const server = new FakeTusServer();
+			server.intercept = (req) =>
+				req.method === 'POST'
+					? { status: 507, headers: { 'Content-Type': 'application/problem+json' }, body: refusal('tenant') }
+					: undefined;
+			const service = new TusUploadService({
+				apiBaseUrl: 'https://api.example.com',
+				tokens: { accessToken: async () => 'token' },
+				urlStorage: new UploadUrlStorage(new MemoryStorage()),
+				retryDelays: [0, 0, 0],
+				transport: { httpStack: server, fileReader: blobFileReader }
+			});
+			const queue = new UploadQueueVM(service);
+
+			queue.add([file('big.iso', 1024)], 'f');
+			const [entry] = queue.entries;
+
+			await expect.poll(() => entry!.status).toBe('failed');
+			expect(entry!.quota?.scope).toBe('tenant');
+			expect(server.requests.filter((r) => r.method === 'POST')).toHaveLength(1);
+		});
+	});
 });

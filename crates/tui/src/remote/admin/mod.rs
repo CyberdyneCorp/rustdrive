@@ -24,7 +24,8 @@ use self::types::{
     AccessKey, Anchoring, AuditEntry, BindingChange, BucketAlias, CreatedKey, CreatedWebhook,
     Credits, Delivery, Egress, Exported, Group, HookBinding, HookComponent, HookRun, HookSample,
     HookTest, Job, JobQuery, JobsHealth, KeyStatus, KeysHealth, Member, NewAccessKey, Page,
-    Pinning, PinningForm, Rotation, Shred, Site, Verdict, Webhook, WebhookForm,
+    Pinning, PinningForm, Rotation, Shred, Site, UsageOverview, UserUsage, Verdict, Webhook,
+    WebhookForm,
 };
 use super::{RemoteResult, unsupported};
 
@@ -202,6 +203,28 @@ pub trait AdminRemote: Send + Sync {
     // Sites.
     async fn list_sites(&self, _page: Option<String>) -> RemoteResult<Page<Site>> {
         unsupported("list_sites")
+    }
+
+    // Storage usage (`drive.admin.quotas`; a cap change also `rustdrive:write`).
+    /// `GET /v1/admin/usage`.
+    async fn usage_overview(&self) -> RemoteResult<UsageOverview> {
+        unsupported("usage_overview")
+    }
+    /// `GET /v1/admin/usage/users`, most used first.
+    async fn list_user_usage(&self, _page: Option<String>) -> RemoteResult<Page<UserUsage>> {
+        unsupported("list_user_usage")
+    }
+    /// `PUT /v1/admin/usage/users/{subject}/cap`: the user's row with the new cap.
+    async fn set_cap(&self, _subject: String, _bytes: u64) -> RemoteResult<UserUsage> {
+        unsupported("set_cap")
+    }
+    /// `DELETE /v1/admin/usage/users/{subject}/cap`.
+    async fn clear_cap(&self, _subject: String) -> RemoteResult<()> {
+        unsupported("clear_cap")
+    }
+    /// `POST /v1/admin/usage/refresh-plan`: queues a plan sync of the organization.
+    async fn refresh_plan(&self) -> RemoteResult<()> {
+        unsupported("refresh_plan")
     }
 }
 

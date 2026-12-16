@@ -3,7 +3,7 @@ termite snapshot v1 160x48
 | ◆ rustdrive  console                                                                                                                   admin   ◐ dark   ? help |
 | 1 Home  2 Files  3 Activity  4 Admin                                                                                                                           |
 |━━━━━━━━━━━━━━━━━━━━━━━━━━━━━╸━━━━━━━╺━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━|
-|                   │ Jobs  Keys  Groups  Audit  Egress  Webhooks  Hooks  Credits  IPFS  Buckets  Access keys  Sites    [ ] switch                               |
+|                   │ Jobs  Keys  Groups  Audit  Egress  Webhooks  Hooks  Credits  IPFS  Buckets  Access keys  Sites  Usage    [ ] switch                        |
 | SECTIONS          │ Credits  read-only · pays for Arweave uploads                                                                                              |
 |                   │                                                                                                                                            |
 |  1 Home           │ Balance  2.4500 AR   (2450000000000 winston)                                                                                               |
@@ -24,7 +24,7 @@ termite snapshot v1 160x48
 |     Buckets       │ 1 of 7                                                                                                                                     |
 |     Access keys   │                                                                                                                                            |
 |     Sites         │                                                                                                                                            |
-|                   │                                                                                                                                            |
+|     Usage         │                                                                                                                                            |
 |                   │                                                                                                                                            |
 |                   │                                                                                                                                            |
 |                   │                                                                                                                                            |
@@ -52,7 +52,7 @@ termite snapshot v1 160x48
 |ABBBBBBBBBBBCCCCCCCCCAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAADDDDDDDEEEEEEEEEEEEEEEEEA|
 |FFFFFFFFFFFFFFFFFFFFFFFFFFFFFGGGGGGGGGHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHH|
 |IIIIIIIIIIIIIIIIIIIIIIIIIIIIIIJJJJJJJIIIIIIIIIIIIIIIIIIIIIIIIIIIIIIIIIIIIIIIIIIIIIIIIIIIIIIIIIIIIIIIIIIIIIIIIIIIIIIIIIIIIIIIIIIIIIIIIIIIIIIIIIIIIIIIIIIIIIIIIIII|
-|AAAAAAAAAAAAAAAAAAAKHFFFFHHFFFFHHFFFFFFHHFFFFFHHFFFFFFHHFFFFFFFFHHFFFFFHLDDDDDDDLHFFFFHHFFFFFFFHHFFFFFFFFFFFHHFFFFFHHFFFFFFFFFFFFHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHH|
+|AAAAAAAAAAAAAAAAAAAKHFFFFHHFFFFHHFFFFFFHHFFFFFHHFFFFFFHHFFFFFFFFHHFFFFFHLDDDDDDDLHFFFFHHFFFFFFFHHFFFFFFFFFFFHHFFFFFHHFFFFFHHFFFFFFFFFFFFHHHHHHHHHHHHHHHHHHHHHHHH|
 |ACCCCCCCCAAAAAAAAAAKHMMMMMMMFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHH|
 |AAAAAAAAAAAAAAAAAAAKHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHH|
 |AANNNNNNAAAAAAAAAAAKHFFFFFFFFFOOOOOOOOOFFFFFFFFFFFFFFFFFFFFFFFFFFHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHH|
@@ -73,7 +73,7 @@ termite snapshot v1 160x48
 |ABBBBNNNNNNNAAAAAAAKHFFFFFFHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHH|
 |ABBBBNNNNNNNNNNNAAAKHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHH|
 |ABBBBNNNNNAAAAAAAAAKHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHH|
-|AAAAAAAAAAAAAAAAAAAKHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHH|
+|ABBBBNNNNNAAAAAAAAAKHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHH|
 |AAAAAAAAAAAAAAAAAAAKHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHH|
 |AAAAAAAAAAAAAAAAAAAKHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHH|
 |AAAAAAAAAAAAAAAAAAAKHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHH|

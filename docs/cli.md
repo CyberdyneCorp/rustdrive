@@ -504,9 +504,46 @@ $ rustdrive audit verify  # exit 4
 rustdrive: Forbidden: this operation needs the `rustdrive:admin` scope
 ```
 
+## Storage usage
+
+`usage` prints your stored and pending bytes against your cap, and the organization's against its limit, from `GET /v1/usage` ([storage usage](api/usage.md)). Bytes are logical: every stored version at its uploaded size, trash included; pending bytes are unfinished resumable uploads. A percentage shows only where there is a limit; on a terminal the figures are a panel, yellow from the first warning level (80 % by default) and red at the limit. Every member may run it; it needs a session (exit 3 without one).
+
+```console
+$ rustdrive usage
+you:          4.0 GiB of 10.0 GiB (40 %), 1.0 GiB pending
+organization: 30.0 GiB of 100.0 GiB (30 %)
+plan:         pro
+enforced:     yes
+$ rustdrive --json usage
+{
+  "tenant": {
+    "usedBytes": 32212254720,
+    "pendingBytes": 0,
+    "limitBytes": null,
+    "level": 0,
+    "plan": null
+  },
+  "caller": {
+    "usedBytes": 4294967296,
+    "pendingBytes": 1073741824,
+    "capBytes": null,
+    "level": 0
+  },
+  "enforced": true
+}
+```
+
+A write the organization's limit or your cap has no room for (`cp`, `sync`, a server-side copy) is refused with HTTP 507 and exits 7, naming whose limit it is and the free space; nothing was stored, and deleting files (then emptying the trash) frees space. A resumable upload is refused when it is created, before any byte is sent, and is not retried:
+
+```text
+rustdrive: storage quota exceeded: the organization's storage is full: 1.0 GiB free of 100.0 GiB, 2.0 GiB needed
+```
+
+With `--json` the server's problem+json is printed on stderr as it came (`code` `quota_exceeded`, `scope` `tenant` or `user`, `limitBytes`, `usedBytes`, `requiredBytes`) with `"exitCode": 7`. See [storage quotas](quotas.md).
+
 ## Colors and styling
 
-On a terminal the CLI draws its human output with Termite, the toolkit of `rustdrive tui`: `ls -l` and the share, link and file-request lists are tables with a bold header row, while `ls` without `-l` stays one name per line with folders colored; `whoami` and a new link or file request are panels; status words are colored (green for `granted`, `verified`, `active`, `open`; yellow for `expiring` (within a week), `trashed`, a dry run; red for `revoked`, `expired`, `closed`, `deleted`, `FAILED` and errors). Folders are bold blue, IDs and times dim, sizes human-readable and right-aligned (`ls -l`), and `meta get` prints its JSON in color. Uploads with `cp` and `sync` show Termite's progress bar on stderr, redrawn at most ten times a second and cleared when the transfer ends. For example, `rustdrive ls -l drive:/docs` on a terminal shows (without its colors):
+On a terminal the CLI draws its human output with Termite, the toolkit of `rustdrive tui`: `ls -l` and the share, link and file-request lists are tables with a bold header row, while `ls` without `-l` stays one name per line with folders colored; `whoami`, `usage` and a new link or file request are panels; status words are colored (green for `granted`, `verified`, `active`, `open`; yellow for `expiring` (within a week), `trashed`, a dry run; red for `revoked`, `expired`, `closed`, `deleted`, `FAILED` and errors). Folders are bold blue, IDs and times dim, sizes human-readable and right-aligned (`ls -l`), and `meta get` prints its JSON in color. Uploads with `cp` and `sync` show Termite's progress bar on stderr, redrawn at most ten times a second and cleared when the transfer ends. For example, `rustdrive ls -l drive:/docs` on a terminal shows (without its colors):
 
 ```text
 TYPE     SIZE  MODIFIED              ID                                    NAME
@@ -540,6 +577,7 @@ Every command maps its outcome through one table (`crates/cli/src/exit.rs`). The
 | 4 | Permission denied: HTTP 403 |
 | 5 | Gone: HTTP 410, such as an expired change-feed cursor; `changes --resync` recovers |
 | 6 | Verification failed: `audit verify` found a broken chain |
+| 7 | Storage quota exceeded: HTTP 507, the organization's limit or your cap has no room for the write |
 
 ## Local state
 

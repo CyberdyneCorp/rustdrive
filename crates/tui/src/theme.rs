@@ -259,6 +259,7 @@ pub fn stylesheet(theme: Theme) -> String {
     .tile {{ width: 1fr; }}
     .home-middle {{ height: 1fr; }}
     .home-recent {{ height: 1fr; }}
+    .home-storage {{ height: 6; }}
     .home-alerts {{ height: auto; }}
     .spark-label {{ width: 5; }}
     .locked {{ border: round {warning}; padding: 1 2; margin: 1 2; height: auto; }}

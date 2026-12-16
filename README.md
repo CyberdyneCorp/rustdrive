@@ -201,6 +201,8 @@ The web app follows the system's light or dark theme:
 | Search with the filter language | Trash |
 | ![Webhooks](docs/images/web-admin.png) | ![Published sites](docs/images/web-sites.png) |
 | Webhooks administration | Published sites |
+| ![Storage usage and warning](docs/images/web-usage.png) | ![Admin usage](docs/images/web-admin-usage.png) |
+| Storage usage in the sidebar, with the warning banner from 80 % | Admin → Usage: plan, last 30 days, users and their caps |
 
 <img src="docs/images/web-mobile.png" alt="Navigation drawer on a phone" width="260">
 
@@ -212,6 +214,8 @@ The `rustdrive` CLI renders tables, panels and a progress bar with [Termite](htt
 
 ![Sharing, links and whoami from the CLI](docs/images/cli-sharing.png)
 
+![Storage usage from the CLI](docs/images/cli-usage.png)
+
 The operator commands of the same binary print plain text:
 
 ![Admin commands](docs/images/cli-admin.png)
@@ -221,9 +225,11 @@ The operator commands of the same binary print plain text:
 | | |
 | --- | --- |
 | ![TUI Home, dark theme](docs/images/tui-home-dark.png) | ![TUI Home, light theme](docs/images/tui-home-light.png) |
-| Home: transfers, jobs, keys, the install and alerts (dark) | The same Home in the light theme |
+| Home: transfers, storage, jobs, keys, the install and alerts (dark) | The same Home in the light theme |
 | ![TUI Admin Jobs](docs/images/tui-admin-jobs.png) | ![TUI Operator Moves](docs/images/tui-operator-moves.png) |
 | Admin → Jobs with states and last errors | Operator → Moves with each move's step track |
+
+![TUI Admin Usage: the plan, the users and their caps](docs/images/tui-admin-usage.png)
 
 ![TUI Home, high-contrast theme](docs/images/tui-high-contrast.png)
 

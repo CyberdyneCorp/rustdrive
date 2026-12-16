@@ -192,9 +192,11 @@ fn reachable(caps: rustdrive_tui::caps::Capabilities) -> BTreeSet<String> {
 fn a_member_who_manages_webhooks_is_not_offered_the_admin_role_screens() {
     let member = reachable(webhook_member());
     assert!(member.contains("Webhooks"), "{member:?}");
-    for screen in ["Egress", "Credits", "IPFS", "Buckets", "Jobs", "Keys"] {
+    for screen in [
+        "Egress", "Credits", "IPFS", "Buckets", "Jobs", "Keys", "Usage",
+    ] {
         assert!(!member.contains(screen), "{screen} offered: {member:?}");
     }
     let everything = reachable(admin());
-    assert_eq!(everything.len(), 12, "{everything:?}");
+    assert_eq!(everything.len(), 13, "{everything:?}");
 }

@@ -452,3 +452,33 @@ pub struct Site {
     pub url: String,
     pub published_at: OffsetDateTime,
 }
+
+// Storage usage (`drive.admin.quotas`).
+
+/// `GET /v1/admin/usage`: the organization's figures with the plan's state. The plan and the
+/// override are read-only here: operators set them.
+#[derive(Debug, Clone, Default, PartialEq, Eq)]
+pub struct UsageOverview {
+    pub usage: crate::remote::StorageUsage,
+    /// `entitled`, `operator`, `fallback`, `unknown_plan` or `unauthorized`.
+    pub plan_status: String,
+    pub expires_at: Option<OffsetDateTime>,
+    /// The last successful plan sync; `None`: never.
+    pub synced_at: Option<OffsetDateTime>,
+    pub sync_error: Option<String>,
+    pub override_bytes: Option<u64>,
+    pub override_reason: Option<String>,
+    /// `None`: never reconciled, and nothing is refused until then.
+    pub reconciled_at: Option<OffsetDateTime>,
+}
+
+/// One user's figures and cap.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct UserUsage {
+    pub subject: String,
+    pub used: u64,
+    pub pending: u64,
+    /// `None`: no cap.
+    pub cap: Option<u64>,
+    pub level: u8,
+}

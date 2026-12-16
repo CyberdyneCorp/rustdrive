@@ -1,0 +1,71 @@
+termite snapshot v1 80x24
+-- text
+| ◆ rustdrive  console                                           ◐ dark   ? help |
+| 1 Home  2 Files  3 Activity  4 Admin                                           |
+|╸━━━━━━╺━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━|
+| ╭  Storage  ─────────────╮╭  Throughput · 5 min  ──╮╭  Activity  ────────────╮ |
+| │ 30.0 GiB stored · pla… ││ ↑ 0 B/s       ↓ 0 B/s  ││ 0 events · 60 min      │ |
+| │ no limit               ││ up   ▁▁▁▁▁▁▁▁▁▁▁▁▁▁▁▁▁ ││ ▁▁▁▁▁▁▁▁▁▁▁▁▁▁▁▁▁▁▁▁▁▁ │ |
+| │                        ││ down ▁▁▁▁▁▁▁▁▁▁▁▁▁▁▁▁▁ ││                        │ |
+| │                        ││                        ││                        │ |
+| ╰────────────────────────╯╰────────────────────────╯╰────────────────────────╯ |
+| ╭  Alerts  ──────────────────────────────────────────────────────────────────╮ |
+| │ ✓ All clear.                                                               │ |
+| ╰────────────────────────────────────────────────────────────────────────────╯ |
+| ╭  Recent files  ────────────────────────────────────────────────────────────╮ |
+| │ ■ whiteboard.jpg               900.0 KiB  2026-01-10 00:00                 │ |
+| │ ■ offsite-2026.png               1.7 MiB  2026-01-09 00:00                 │ |
+| │ ■ notes.txt                        312 B  2026-01-08 00:00                 │ |
+| │ ■ plan.md                        5.0 KiB  2026-01-07 00:00                 │ |
+| │ ■ budget.xlsx                   47.0 KiB  2026-01-06 00:00                 │ |
+| │ ■ README.md                      2.0 KiB  2026-01-05 00:00                 │ |
+| │                                                                            │ |
+| │                                                                            │ |
+| ╰────────────────────────────────────────────────────────────────────────────╯ |
+|                                                                                |
+| j down   k up   g g top   G bottom   l open   q quit   Esc back                |
+-- styles
+|ABBBBBBBBBBBCCCCCCCCCAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAADDDDDDDDDDDDDDDA|
+|EEEEEEEEFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFGGGGGGGGGGGGGGGGGGGGGGGGGGGGGGGGGGGGGGGGGG|
+|HIIIIIIHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHH|
+|GJKKKKKKKKKKKJJJJJJJJJJJJJJJKKKKKKKKKKKKKKKKKKKKKKJJJJKKKKKKKKKKKKJJJJJJJJJJJJJG|
+|GJLKKKKKKKKMMMMMMMMMMMMMNLJJLOONNNNNNNNNNNNPPNNNNNLLJJLKMMMMMMMMMMMMMMMMLLLLLLJG|
+|GJLMMMMMMMMLLLLLLLLLLLLLLLJJLMMMMMQQQQQQQQQQQQQQQQQLJJLQQQQQQQQQQQQQQQQQQQQQQLJG|
+|GJLLLLLLLLLLLLLLLLLLLLLLLLJJLMMMMMRRRRRRRRRRRRRRRRRLJJLLLLLLLLLLLLLLLLLLLLLLLLJG|
+|GJLLLLLLLLLLLLLLLLLLLLLLLLJJLLLLLLLLLLLLLLLLLLLLLLLLJJLLLLLLLLLLLLLLLLLLLLLLLLJG|
+|GJJJJJJJJJJJJJJJJJJJJJJJJJJJJJJJJJJJJJJJJJJJJJJJJJJJJJJJJJJJJJJJJJJJJJJJJJJJJJJG|
+|GJKKKKKKKKKKJJJJJJJJJJJJJJJJJJJJJJJJJJJJJJJJJJJJJJJJJJJJJJJJJJJJJJJJJJJJJJJJJJJG|
+|GJLSSMMMMMMMMMMLLLLLLLLLLLLLLLLLLLLLLLLLLLLLLLLLLLLLLLLLLLLLLLLLLLLLLLLLLLLLLLJG|
+|GJJJJJJJJJJJJJJJJJJJJJJJJJJJJJJJJJJJJJJJJJJJJJJJJJJJJJJJJJJJJJJJJJJJJJJJJJJJJJJG|
+|GJKKKKKKKKKKKKKKKKJJJJJJJJJJJJJJJJJJJJJJJJJJJJJJJJJJJJJJJJJJJJJJJJJJJJJJJJJJJJJG|
+|GJLSSNNNNNNNNNNNNNNNNNNNNNNNNNNNNMMMMMMMMMMMMMMMMMMMMMMMMMMMMLLLLLLLLLLLLLLLLLJG|
+|GJLSSNNNNNNNNNNNNNNNNNNNNNNNNNNNNMMMMMMMMMMMMMMMMMMMMMMMMMMMMLLLLLLLLLLLLLLLLLJG|
+|GJLRRNNNNNNNNNNNNNNNNNNNNNNNNNNNNMMMMMMMMMMMMMMMMMMMMMMMMMMMMLLLLLLLLLLLLLLLLLJG|
+|GJLRRNNNNNNNNNNNNNNNNNNNNNNNNNNNNMMMMMMMMMMMMMMMMMMMMMMMMMMMMLLLLLLLLLLLLLLLLLJG|
+|GJLMMNNNNNNNNNNNNNNNNNNNNNNNNNNNNMMMMMMMMMMMMMMMMMMMMMMMMMMMMLLLLLLLLLLLLLLLLLJG|
+|GJLRRNNNNNNNNNNNNNNNNNNNNNNNNNNNNMMMMMMMMMMMMMMMMMMMMMMMMMMMMLLLLLLLLLLLLLLLLLJG|
+|GJLLLLLLLLLLLLLLLLLLLLLLLLLLLLLLLLLLLLLLLLLLLLLLLLLLLLLLLLLLLLLLLLLLLLLLLLLLLLJG|
+|GJLLLLLLLLLLLLLLLLLLLLLLLLLLLLLLLLLLLLLLLLLLLLLLLLLLLLLLLLLLLLLLLLLLLLLLLLLLLLJG|
+|GJJJJJJJJJJJJJJJJJJJJJJJJJJJJJJJJJJJJJJJJJJJJJJJJJJJJJJJJJJJJJJJJJJJJJJJJJJJJJJG|
+|GGGGGGGGGGGGGGGGGGGGGGGGGGGGGGGGGGGGGGGGGGGGGGGGGGGGGGGGGGGGGGGGGGGGGGGGGGGGGGGG|
+|ABDDDDDDDDBDDDDDDBBBDDDDDDDBDDDDDDDDDDBDDDDDDDDBDDDDDDDDBBBDDDDDDDDAAAAAAAAAAAAA|
+-- legend
+A fg=default bg=#12141c
+B fg=#8f97fb bg=#12141c bold
+C fg=#9ba2b4 bg=#12141c bold
+D fg=#9ba2b4 bg=#12141c
+E fg=cyan bg=idx(4) bold
+F fg=#9ba2b4 bg=#0e1016
+G fg=default bg=#0e1016
+H fg=idx(8) bg=#0e1016
+I fg=cyan bg=#0e1016
+J fg=#2b3040 bg=#161922
+K fg=#e6e8ef bg=#161922 bold
+L fg=default bg=#161922
+M fg=#9ba2b4 bg=#161922
+N fg=#e6e8ef bg=#161922
+O fg=#8f97fb bg=#161922 bold
+P fg=#6ea2ff bg=#161922 bold
+Q fg=#8f97fb bg=#161922
+R fg=#6ea2ff bg=#161922
+S fg=#57d38a bg=#161922

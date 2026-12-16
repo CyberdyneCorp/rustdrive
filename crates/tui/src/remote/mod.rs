@@ -13,6 +13,7 @@ pub mod fake;
 pub mod feed;
 pub mod http;
 pub mod operator;
+pub mod usage;
 
 use std::collections::BTreeSet;
 use std::fmt;
@@ -27,6 +28,7 @@ pub use self::admin::AdminRemote;
 pub use self::drive::DriveRemote;
 pub use self::feed::FeedRemote;
 pub use self::operator::OperatorRemote;
+pub use self::usage::{QuotaRefusal, QuotaScope, StorageUsage, UsageFigure};
 
 pub type RemoteResult<T> = Result<T, RemoteError>;
 
@@ -265,6 +267,9 @@ pub enum RemoteError {
     Protocol { message: String },
     /// The local disk failed: a directory or file could not be read or written.
     Local { message: String },
+    /// 507 `quota_exceeded`: the organization's limit or the caller's cap has no room for the
+    /// write. Nothing was stored; retrying cannot help until usage changes.
+    QuotaExceeded(QuotaRefusal),
 }
 
 impl fmt::Display for RemoteError {
@@ -285,6 +290,7 @@ impl fmt::Display for RemoteError {
             Self::Unreachable { message } => write!(f, "server unreachable: {message}"),
             Self::Protocol { message } => write!(f, "unexpected server answer: {message}"),
             Self::Local { message } => write!(f, "local disk: {message}"),
+            Self::QuotaExceeded(refusal) => refusal.fmt(f),
         }
     }
 }
@@ -302,6 +308,9 @@ fn write_retry(f: &mut fmt::Formatter<'_>, retry_after: Option<Duration>) -> fmt
 impl From<rustdrive_client::Error> for RemoteError {
     fn from(error: rustdrive_client::Error) -> Self {
         if let Some(problem) = error.problem() {
+            if problem.code == ErrorCode::QuotaExceeded {
+                return Self::QuotaExceeded(refusal(problem));
+            }
             let message = problem
                 .detail
                 .clone()
@@ -325,6 +334,21 @@ impl From<rustdrive_client::Error> for RemoteError {
                 message: error.to_string(),
             },
         }
+    }
+}
+
+/// The scope and free space of a `quota_exceeded` problem.
+fn refusal(problem: &rustdrive_client::types::Problem) -> QuotaRefusal {
+    use rustdrive_client::types::problem::QuotaScope as Wire;
+    QuotaRefusal {
+        scope: problem.scope.map(|scope| match scope {
+            Wire::Tenant => QuotaScope::Tenant,
+            Wire::User => QuotaScope::User,
+        }),
+        free: problem
+            .limit_bytes
+            .zip(problem.used_bytes)
+            .map(|(limit, used)| limit.saturating_sub(used)),
     }
 }
 
@@ -651,6 +675,31 @@ mod tests {
             RemoteError::from(rustdrive_client::Error::PageTokenRepeated),
             RemoteError::Protocol { .. }
         ));
+    }
+
+    #[test]
+    fn a_quota_refusal_keeps_the_scope_and_the_free_space() {
+        let mut error = problem(ErrorCode::QuotaExceeded, 507, Some("full"));
+        if let rustdrive_client::Error::Api(api) = &mut error {
+            api.problem.scope = Some(rustdrive_client::types::problem::QuotaScope::User);
+            api.problem.limit_bytes = Some(10 << 30);
+            api.problem.used_bytes = Some(9 << 30);
+            api.problem.required_bytes = Some(2 << 30);
+        }
+        let mapped = RemoteError::from(error);
+        assert_eq!(
+            mapped,
+            RemoteError::QuotaExceeded(QuotaRefusal {
+                scope: Some(QuotaScope::User),
+                free: Some(1 << 30),
+            })
+        );
+        assert_eq!(
+            mapped.to_string(),
+            "quota exceeded (your cap): 1.0 GiB free"
+        );
+        let anonymous = RemoteError::from(problem(ErrorCode::QuotaExceeded, 507, None));
+        assert_eq!(anonymous.to_string(), "quota exceeded");
     }
 
     #[test]

@@ -8,8 +8,11 @@ use super::{FakeAdmin, at};
 use crate::remote::admin::types::{
     AccessKey, Anchor, Anchoring, AuditEntry, BucketAlias, Delivery, Group, HookBinding,
     HookComponent, HookRun, Job, JobState, KeyKind, KeyStatus, LedgerEntry, Member, Pinning,
-    Rotation, RotationState, Site, Webhook,
+    Rotation, RotationState, Site, UsageOverview, UserUsage, Webhook,
 };
+use crate::remote::{StorageUsage, UsageFigure};
+
+const GIB: u64 = 1 << 30;
 
 /// The demo tenant.
 pub const TENANT: Uuid = Uuid::from_u128(0x7e0a_0000_0000_4000_8000_0000_0000_00aa);
@@ -34,6 +37,46 @@ pub fn fill(admin: &mut FakeAdmin) {
         updated_by: Some("dana".into()),
     };
     publishing(admin);
+    admin.plan = UsageOverview {
+        plan_status: "operator".into(),
+        synced_at: Some(at(9 * 60 + 45)),
+        reconciled_at: Some(at(6 * 60)),
+        ..UsageOverview::default()
+    };
+    let users = [
+        ("dana", 31 * GIB, 0, None, 0),
+        ("bob", 17 * GIB, 2 * GIB, Some(20 * GIB), 80),
+        ("carol", 10 * GIB, 0, Some(10 * GIB), 100),
+        ("demo-user", 4 * GIB, 0, None, 0),
+    ];
+    admin.user_usage = users
+        .into_iter()
+        .map(|(subject, used, pending, cap, level)| UserUsage {
+            subject: subject.into(),
+            used,
+            pending,
+            cap,
+            level,
+        })
+        .collect();
+}
+
+/// The demo tenant's storage: the sum of its users, under the `pro` plan's 100 GiB.
+pub fn usage() -> StorageUsage {
+    StorageUsage {
+        tenant: UsageFigure {
+            used: 62 * GIB,
+            pending: 2 * GIB,
+            limit: Some(100 * GIB),
+            level: 0,
+        },
+        caller: UsageFigure {
+            used: 4 * GIB,
+            ..UsageFigure::default()
+        },
+        plan: Some("pro".into()),
+        enforced: true,
+    }
 }
 
 pub fn job(id: Uuid, kind: &str, state: JobState, last_error: Option<&str>) -> Job {

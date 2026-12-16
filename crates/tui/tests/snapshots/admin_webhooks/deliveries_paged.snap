@@ -3,7 +3,7 @@ termite snapshot v1 120x30
 | ◆ rustdrive  console                                                                           admin   ◐ dark   ? help |
 | 1 Home  2 Files  3 Activity  4 Admin                                                                                   |
 |━━━━━━━━━━━━━━━━━━━━━━━━━━━━━╸━━━━━━━╺━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━|
-|                   │ Jobs  Keys  Groups  Audit  Egress  Webhooks  Hooks  Credits  IPFS  Buckets  Access keys  Sites    [|
+|                   │ Jobs  Keys  Groups  Audit  Egress  Webhooks  Hooks  Credits  IPFS  Buckets  Access keys  Sites  Usa|
 | SECTIONS          │ Webhooks  3 subscriptions · deliveries paused: older pages loaded (r refreshes) · Tab switches tab |
 |                   │ les                                                                                                |
 |  1 Home           │                                                                                                    |
@@ -24,7 +24,7 @@ termite snapshot v1 120x30
 |     Buckets       │ 01-01 05:14  file.updated           ✖ failed           1    500   server error #46                 |
 |     Access keys   │ 50 of 63                                                                                           |
 |     Sites         │                                                                                                    |
-|                   │                                                                                                    |
+|     Usage         │                                                                                                    |
 |                   │                                                                                                    |
 |                   │                                                                                                    |
 |                   │                                                                                                    |
@@ -55,7 +55,7 @@ termite snapshot v1 120x30
 |ABBBBNNNNNNNAAAAAAAKHWWWWWWWWWWWQQXXXXXXXXXXXXQQQQQQQQQQQYYYYYYYYQQQQQQQQQQQXQQQQXXXQQQWWWWWWWWWWWWWWWWQQQQQQQQQQQQQQQHH|
 |ABBBBNNNNNNNNNNNAAAKHFFFFFFFFHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHH|
 |ABBBBNNNNNAAAAAAAAAKHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHH|
-|AAAAAAAAAAAAAAAAAAAKHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHH|
+|ABBBBNNNNNAAAAAAAAAKHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHH|
 |AAAAAAAAAAAAAAAAAAAKHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHH|
 |AAAAAAAAAAAAAAAAAAAKHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHH|
 |AAAAAAAAAAAAAAAAAAAKHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHH|

@@ -22,6 +22,7 @@ use rustdrive_client::types::egress::EgressAllowlist;
 use rustdrive_client::types::hooks::{TestHookQuery, UpdateHookBindingRequest, UploadHookQuery};
 use rustdrive_client::types::sharing::CreateGroupRequest;
 use rustdrive_client::types::storage::PutRemotePinning;
+use rustdrive_client::types::usage::{ListUserUsageQuery, PutCapRequest};
 use rustdrive_client::types::webhooks::{
     CreateWebhookRequest, ReplayWebhookQuery, UpdateWebhookRequest, WebhookFilter,
 };
@@ -33,7 +34,8 @@ use super::types::{
     AccessKey, Anchoring, AuditEntry, BindingChange, BucketAlias, CreatedKey, CreatedWebhook,
     Credits, Delivery, Egress, Exported, Group, HookBinding, HookComponent, HookRun, HookSample,
     HookTest, Job, JobQuery, JobsHealth, KeyStatus, KeysHealth, Member, NewAccessKey, Page,
-    Pinning, PinningForm, Rotation, Shred, Site, Verdict, Webhook, WebhookForm,
+    Pinning, PinningForm, Rotation, Shred, Site, UsageOverview, UserUsage, Verdict, Webhook,
+    WebhookForm,
 };
 use super::{AdminRemote, local};
 use crate::remote::RemoteResult;
@@ -437,6 +439,43 @@ impl AdminRemote for HttpRemote {
     async fn list_sites(&self, token: Option<String>) -> RemoteResult<Page<Site>> {
         let list = self.client().await?.list_sites(&page(token)).await?;
         Ok(mapped(list.sites, list.next_page_token, convert::site))
+    }
+
+    async fn usage_overview(&self) -> RemoteResult<UsageOverview> {
+        let usage = self.client().await?.get_admin_usage().await?;
+        Ok(convert::usage_overview(usage))
+    }
+
+    async fn list_user_usage(&self, token: Option<String>) -> RemoteResult<Page<UserUsage>> {
+        let query = ListUserUsageQuery {
+            sort: None,
+            page_size: Some(PAGE_SIZE),
+            page_token: token,
+        };
+        let list = self.client().await?.list_user_usage(&query).await?;
+        Ok(mapped(
+            list.users,
+            list.next_page_token,
+            convert::user_usage,
+        ))
+    }
+
+    async fn set_cap(&self, subject: String, bytes: u64) -> RemoteResult<UserUsage> {
+        let request = PutCapRequest { cap_bytes: bytes };
+        let user = self
+            .client()
+            .await?
+            .put_user_cap(&subject, &request)
+            .await?;
+        Ok(convert::user_usage(user))
+    }
+
+    async fn clear_cap(&self, subject: String) -> RemoteResult<()> {
+        Ok(self.client().await?.delete_user_cap(&subject).await?)
+    }
+
+    async fn refresh_plan(&self) -> RemoteResult<()> {
+        Ok(self.client().await?.refresh_plan().await?)
     }
 }
 

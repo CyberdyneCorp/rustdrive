@@ -14,6 +14,7 @@ mod files;
 mod search;
 mod sharing;
 mod transfers;
+mod usage;
 
 use std::collections::HashMap;
 use std::path::{Path, PathBuf};
@@ -27,13 +28,14 @@ pub use self::auth::{FAKE_TOKEN, FAKE_USER_CODE};
 pub use self::files::LOCAL_HOME;
 pub use self::sharing::FAKE_ORIGIN;
 pub use self::transfers::CHUNK;
+pub(crate) use self::usage::level_of;
 use super::admin::fake::{self as admin_area, AdminCall, FakeAdmin};
 use super::operator::fake::{self as operator_area, FakeOperator, OperatorCall};
 use super::{
     ActivityBatch, AnnotationRow, AuditReport, Caller, CreatedFileRequest, CreatedLink, DeviceCode,
     DriveRemote, EntryKind, FeedRemote, FileDetails, FileRequestRow, Grant, LocalFolder,
     NewFileRequest, NewGrant, NewLink, RemoteEntry, RemoteError, RemoteFolder, RemoteResult,
-    SearchHit, SearchPage, ShareLink, Step, Transfer, Upload,
+    SearchHit, SearchPage, ShareLink, Step, StorageUsage, Transfer, Upload,
 };
 
 /// 2026-01-01T00:00:00Z: entries are dated from here, one day apart, so frames are stable.
@@ -59,6 +61,8 @@ pub enum Call {
     CancelDownload(PathBuf),
     LoadQueue,
     SaveQueue,
+    // Storage usage (`fake/usage.rs`).
+    Usage,
     // Content (`fake/content.rs`).
     FileDetails(Uuid),
     ReadText(Uuid),
@@ -109,6 +113,8 @@ pub(crate) struct Inner {
     feed: feed::FakeFeed,
     /// The report audit verification returns; `None` passes.
     audit: Option<AuditReport>,
+    /// What `usage` answers; `None`: not found. The admin area's overview shows it too.
+    pub(crate) usage: Option<StorageUsage>,
     pub(crate) admin: FakeAdmin,
     pub(crate) operator: FakeOperator,
 }
@@ -287,6 +293,10 @@ impl DriveRemote for FakeRemote {
 
     async fn me(&self) -> RemoteResult<Caller> {
         self.caller()
+    }
+
+    async fn usage(&self) -> RemoteResult<StorageUsage> {
+        self.read_usage()
     }
 
     async fn start_upload(&self, source: &Path, folder: Uuid, name: &str) -> RemoteResult<Upload> {

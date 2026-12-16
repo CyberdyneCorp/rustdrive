@@ -49,6 +49,7 @@ pub fn admin() -> Capabilities {
             "drive.webhooks.manage",
             "drive.admin.hooks",
             "drive.site.publish",
+            "drive.admin.quotas",
         ]),
         roles: set(&["admin"]),
         scopes: set(&["rustdrive:read", "rustdrive:write", "rustdrive:admin"]),

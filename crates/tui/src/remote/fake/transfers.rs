@@ -88,6 +88,9 @@ impl FakeRemote {
             let offset = inner.transfers.uploads.get(&id).map_or(0, |u| u.offset);
             return Ok(Upload { id, offset });
         }
+        if let Some(refused) = super::usage::refusal(&inner, size) {
+            return Err(refused);
+        }
         let id = inner.id();
         inner.transfers.resumable.insert(key, id);
         inner.transfers.uploads.insert(
@@ -237,6 +240,7 @@ fn finish_upload(inner: &mut Inner, upload: Uuid) {
     inner.transfers.resumable.retain(|_, id| *id != upload);
     let entry = inner.entry(&done.name, EntryKind::File, done.size);
     inner.attach(done.folder, entry, true);
+    super::usage::charge(inner, done.size);
 }
 
 fn already_exists(dest: &Path) -> RemoteError {

@@ -145,4 +145,17 @@ describe('pickedFromInput', () => {
 			{ file: loose, folders: [] }
 		]);
 	});
+
+	it('names the storage limit that refused a file and the free space', () => {
+		const service = new FakeUploadService();
+		const queue = new UploadQueueVM(service);
+		queue.add([new File([new Uint8Array(10)], 'big.iso')], 'f');
+		const body = { scope: 'tenant', limitBytes: 100 * 1024 ** 3, usedBytes: 99 * 1024 ** 3, requiredBytes: 2 * 1024 ** 3 };
+		service.started[0]!.events.onError(new ApiError({ status: 507, title: 'Storage quota exceeded', code: 'quota_exceeded' }, undefined, body));
+		render(UploadQueue, { queue });
+
+		const row = screen.getByTestId('upload-entry');
+		expect(row.textContent).toContain('Failed: storage quota exceeded');
+		expect(screen.getByTestId('upload-quota').textContent).toBe("The organization's storage is full: 1.0 GB free.");
+	});
 });

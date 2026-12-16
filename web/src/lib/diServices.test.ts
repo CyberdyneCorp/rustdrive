@@ -37,7 +37,9 @@ describe('loadServices', () => {
 			() => app.hooks.bindings(),
 			() => app.storage.storage('f'),
 			() => app.credits.get(),
-			() => app.sites.list()
+			() => app.sites.list(),
+			() => app.usage.usage(),
+			() => app.usage.users()
 		];
 		// Every area is mapped to the API: without a session each call fails on the
 		// token, before any request.

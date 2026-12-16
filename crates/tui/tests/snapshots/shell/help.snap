@@ -9,7 +9,7 @@ termite snapshot v1 160x48
 |  1 Home           │    notes.│  G, End              Go to the last row                                                          │                              |
 |  2 Files          │    photo.│  l, Enter, Right     Open the selected row                                                       │                              |
 |   › Browser       │          │  h, Left, Backspace  Go to the parent folder                                                     │                              |
-|     Transfers     │          │  Tab                 Switch pane                                                                 │                              |
+|     Transfers     │ Storage: │  Tab                 Switch pane                                                                 │                              |
 |  3 Activity       │          │  r                   Refresh                                                                     │                              |
 |                   │          │  p                   Preview                                                                     │                              |
 |                   │          │  s                   Share                                                                       │                              |
@@ -58,7 +58,7 @@ termite snapshot v1 160x48
 |AASSSSSSAAAAAAAAAAAMGRRRRRRRRRHLLIIIIIIIIIIIIIIIIIIIIPPPPPPPPPPPPPPPPPPLLLLLLLLLLLLLLLLLLLLLLLLLLLLLLLLLLLLLLLLLLLLLLLLLLLLLLLLLLHGGGGGGGGGGGGGGGGGGGGGGGGGGGGGG|
 |ANOOOOOOONNNNNNNNNAMGRRRRRRRRRHLLIIIIIIIIIIIIIIIIIIIIPPPPPPPPPPPPPPPPPPPPPLLLLLLLLLLLLLLLLLLLLLLLLLLLLLLLLLLLLLLLLLLLLLLLLLLLLLLLHGGGGGGGGGGGGGGGGGGGGGGGGGGGGGG|
 |ABBBBTTTTTTTAAAAAAAMGGGGGGGGGGHLLIIIIIIIIIIIIIIIIIIIIPPPPPPPPPPPPPPPPPPPPPPPLLLLLLLLLLLLLLLLLLLLLLLLLLLLLLLLLLLLLLLLLLLLLLLLLLLLLHGGGGGGGGGGGGGGGGGGGGGGGGGGGGGG|
-|ABBBBSSSSSSSSSAAAAAMGGGGGGGGGGHLLIIIIIIIIIIIIIIIIIIIIPPPPPPPPPPPLLLLLLLLLLLLLLLLLLLLLLLLLLLLLLLLLLLLLLLLLLLLLLLLLLLLLLLLLLLLLLLLLHGGGGGGGGGGGGGGGGGGGGGGGGGGGGGG|
+|ABBBBSSSSSSSSSAAAAAMGRRRRRRRRRHLLIIIIIIIIIIIIIIIIIIIIPPPPPPPPPPPLLLLLLLLLLLLLLLLLLLLLLLLLLLLLLLLLLLLLLLLLLLLLLLLLLLLLLLLLLLLLLLLLHGGGGGGGGGGGGGGGGGGGGGGGGGGGGGG|
 |AASSSSSSSSSSAAAAAAAMGGGGGGGGGGHLLIIIIIIIIIIIIIIIIIIIIPPPPPPPLLLLLLLLLLLLLLLLLLLLLLLLLLLLLLLLLLLLLLLLLLLLLLLLLLLLLLLLLLLLLLLLLLLLLHGGGGGGGGGGGGGGGGGGGGGGGGGGGGGG|
 |AAAAAAAAAAAAAAAAAAAMGGGGGGGGGGHLLIIIIIIIIIIIIIIIIIIIIPPPPPPPLLLLLLLLLLLLLLLLLLLLLLLLLLLLLLLLLLLLLLLLLLLLLLLLLLLLLLLLLLLLLLLLLLLLLHGGGGGGGGGGGGGGGGGGGGGGGGGGGGGG|
 |AAAAAAAAAAAAAAAAAAAMGGGGGGGGGGHLLIIIIIIIIIIIIIIIIIIIIPPPPPLLLLLLLLLLLLLLLLLLLLLLLLLLLLLLLLLLLLLLLLLLLLLLLLLLLLLLLLLLLLLLLLLLLLLLLHGGGGGGGGGGGGGGGGGGGGGGGGGGGGGG|

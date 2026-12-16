@@ -79,6 +79,9 @@ pub enum ClientCommand {
     /// Audit-log commands.
     #[command(subcommand)]
     Audit(AuditCommand),
+    /// Show your storage usage and the organization's: used and pending bytes, limits and
+    /// levels.
+    Usage,
 }
 
 impl ClientCommand {
@@ -99,6 +102,7 @@ impl ClientCommand {
             Self::Changes(_) => "changes",
             Self::Sync(_) => "sync",
             Self::Audit(AuditCommand::Verify(_)) => "audit verify",
+            Self::Usage => "usage",
         }
     }
 }
