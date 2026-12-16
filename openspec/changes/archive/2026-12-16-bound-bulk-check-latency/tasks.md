@@ -16,4 +16,4 @@
 
 - [x] 3.1 `search_perf` and `listing_perf` on a local live Pyloros stay within their budgets
 - [x] 3.2 `cargo fmt`, `cargo clippy -D warnings`, the tests of the changed crates and `openspec validate --all --strict` pass
-- [ ] 3.3 The `contract` job of `pyloros.yml` passes, with the broad caller's cold pages under 500 ms in its log
+- [x] 3.3 The `contract` job of `pyloros.yml` passes, with the broad caller's cold pages under 500 ms in its log
