@@ -81,7 +81,7 @@ async fn a_hold_placed_while_a_large_delete_runs_keeps_everything_that_is_left()
         let refused = deleting.await.unwrap().unwrap_err();
         assert_eq!(refused.code(), ErrorCode::Retained, "{refused:?}");
         let left = s.nodes_left(big).await;
-        println!("round {round}: {left} of {total} nodes kept");
+        eprintln!("round {round}: {left} of {total} nodes kept");
         assert!((1..total).contains(&left), "{left} of {total}");
         assert_eq!(placed.partly_deleted, vec![HoldTarget::Folder(big)]);
         s.clock.advance(Duration::from_hours(365 * 24));
@@ -183,7 +183,7 @@ async fn a_hold_placed_while_a_shred_runs_keeps_what_is_readable() {
         assert_eq!(readable(&s, &file).await, at_the_answer);
         s.lift(placed.hold.hold.id).await;
     }
-    println!("{kept} shreds refused, {gone} before the hold");
+    eprintln!("{kept} shreds refused, {gone} before the hold");
     assert_eq!(kept + gone, 40);
 }
 

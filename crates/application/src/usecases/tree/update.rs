@@ -110,10 +110,7 @@ where
     };
 
     let mut tx = s.uow.begin().await?;
-    let lock = match edit.parent {
-        Some(_) => Some(lock_deletions(tx.as_mut(), ctx.tenant).await?),
-        None => None,
-    };
+    let lock = lock_for(tx.as_mut(), ctx, &edit).await?;
     let node = lock_node(tx.as_mut(), ctx.tenant, cmd.id).await?;
     if source.is_some_and(|checked| node.parent != checked) {
         return Err(AppError::conflict(
@@ -139,6 +136,18 @@ where
     };
     s.relationships.deliver(ctx.tenant, &pending, &undo).await?;
     Ok(result)
+}
+
+/// The deletion lock, taken before any node's, when the edit may move the node.
+async fn lock_for(
+    tx: &mut dyn Tx,
+    ctx: &RequestContext,
+    edit: &Edit,
+) -> Result<Option<DeletionLock>, AppError> {
+    match edit.parent {
+        Some(_) => Ok(Some(lock_deletions(tx, ctx.tenant).await?)),
+        None => Ok(None),
+    }
 }
 
 /// A move needs `write` on the node (checked by the caller), on the folder it is in and on

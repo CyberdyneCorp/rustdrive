@@ -131,6 +131,16 @@ fn table() -> Vec<Row> {
 
 /// Runs the row's case; `None` when it has none.
 async fn run(id: &str, s: &Stack, held: &Held) -> Option<Outcome> {
+    if let Some(outcome) = run_on_files(id, s, held).await {
+        return Some(outcome);
+    }
+    if let Some(outcome) = run_on_keys_and_objects(id, s, held).await {
+        return Some(outcome);
+    }
+    run_on_rows(id, s, held).await
+}
+
+async fn run_on_files(id: &str, s: &Stack, held: &Held) -> Option<Outcome> {
     Some(match id {
         "P1" => trash(s, held).await,
         "P2" => s3_delete(s, held).await,
@@ -145,21 +155,33 @@ async fn run(id: &str, s: &Stack, held: &Held) -> Option<Outcome> {
         "P12" => stale_quarantine(s, held).await,
         "P13" => undone_creation(s, held).await,
         "P14" => undone_request_upload(s, held).await,
+        _ => return None,
+    })
+}
+
+async fn run_on_keys_and_objects(id: &str, s: &Stack, held: &Held) -> Option<Outcome> {
+    Some(match id {
         "P15" => shredded_blob(s, held).await,
-        "P16" => shredded_tenant(s, held).await,
+        "P16" => shredded_tenant(s).await,
         "P17" => rotation(s, held).await,
-        "P18" => collected_blob(s, held).await,
-        "P19" => orphaned_object(s, held).await,
+        "P18" => collected_blob(s).await,
+        "P19" => orphaned_object(s).await,
         "P20" => discarded_staging(s, held).await,
         "P21" => rejected_request_upload(s, held).await,
         "P22" => expired_upload(s, held).await,
-        "P23" => multipart(s, held).await,
+        "P23" => multipart(s).await,
+        _ => return None,
+    })
+}
+
+async fn run_on_rows(id: &str, s: &Stack, held: &Held) -> Option<Outcome> {
+    Some(match id {
         "P24" => departed_purge().await,
         "P25" => repeated_copy().await,
         "P26" => access_rows(s, held).await,
         "P27" => unpinned(s, held).await,
         "P28" => annotations(s, held).await,
-        "P29" => event_purge(s, held).await,
+        "P29" => event_purge(s).await,
         "P30" => tenant_rows(s, held).await,
         _ => return None,
     })
@@ -473,12 +495,12 @@ async fn undone_request_upload(s: &Stack, held: &Held) -> Outcome {
 
 async fn shredded_blob(s: &Stack, held: &Held) -> Outcome {
     let twin = s.upload(s.root, "twin.txt", VERSIONS[0]).await.unwrap();
-    let shared = format!(
+    let blobs = format!(
         "SELECT count(DISTINCT blob_id) FROM versions
          WHERE node_id = '{}' OR (node_id = '{}' AND number = 1)",
         twin.id, held.file
     );
-    assert_eq!(s.number(&shared).await, 1, "one blob for both files");
+    assert_eq!(s.number(&blobs).await, 1, "one blob for both files");
     let version = twin.current_version.unwrap();
     let manager = KeyManager::from_services(&s.services);
     let actor = SubjectId::new("keys");
@@ -486,7 +508,7 @@ async fn shredded_blob(s: &Stack, held: &Held) -> Outcome {
     refused(s, "keys.shred_blob", shred).await
 }
 
-async fn shredded_tenant(s: &Stack, _: &Held) -> Outcome {
+async fn shredded_tenant(s: &Stack) -> Outcome {
     let confirm = s.tenant();
     let manager = KeyManager::from_services(&s.services);
     let actor = SubjectId::new("keys");
@@ -534,7 +556,7 @@ fn gc(s: &Stack) -> GcDeps {
     }
 }
 
-async fn collected_blob(s: &Stack, _: &Held) -> Outcome {
+async fn collected_blob(s: &Stack) -> Outcome {
     let free = free_file(s, "free.txt").await;
     delete_node(&s.services, &s.alice, free.id).await.unwrap();
     let objects = s.store.keys().len();
@@ -543,7 +565,7 @@ async fn collected_blob(s: &Stack, _: &Held) -> Outcome {
     Outcome::Allow
 }
 
-async fn orphaned_object(s: &Stack, _: &Held) -> Outcome {
+async fn orphaned_object(s: &Stack) -> Outcome {
     let named: String = sqlx::query_scalar("SELECT object_key FROM blobs LIMIT 1")
         .fetch_one(s.db.pool())
         .await
@@ -628,12 +650,12 @@ async fn parts(s: &Stack, key: &str) -> CompleteMultipart {
         upload,
         parts: vec![RequestedPart {
             number: 1,
-            etag: stored.etag.to_string(),
+            etag: stored.etag,
         }],
     }
 }
 
-async fn multipart(s: &Stack, _: &Held) -> Outcome {
+async fn multipart(s: &Stack) -> Outcome {
     let (alice, objects) = (principal(s), s.store.keys());
     let aborted = parts(s, "held/aborted").await;
     abort_multipart(&s.services, &alice, &aborted.upload)
@@ -790,7 +812,7 @@ async fn annotations(s: &Stack, held: &Held) -> Outcome {
 }
 
 /// The events go; what the hold is stays in the audit log.
-async fn event_purge(s: &Stack, _: &Held) -> Outcome {
+async fn event_purge(s: &Stack) -> Outcome {
     chain(&s.db).await;
     s.clock.advance(60 * DAY);
     let (uow, clock) = (s.services.uow.clone(), s.clock.clone());

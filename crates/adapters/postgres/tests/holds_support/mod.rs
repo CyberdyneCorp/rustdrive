@@ -325,6 +325,43 @@ impl Stack {
     /// with a version and a blob of its own (one byte, never stored), counted in her usage.
     /// Returns it and how many nodes it has, itself included.
     pub async fn big_folder(&self, name: &str, folders: i64, files: i64) -> (NodeId, i64) {
+        let seeded = self.seed_tree(name, folders, (files, "file")).await;
+        let top = seeded.0;
+        let its_files = format!(
+            "FROM nodes n JOIN nodes f ON f.id = n.parent_id
+             WHERE f.parent_id = '{top}' AND n.kind = 'file'"
+        );
+        self.execute(format!(
+            "INSERT INTO blobs (tenant_id, id, object_key, size, refcount, wrapped_dek,
+                                kek_version, cipher, segment_size)
+             SELECT n.tenant_id, n.id, 'seeded/' || n.id, 1, 1, '\\x00', 1,
+                    'xchacha20poly1305', 65536 {its_files};
+             INSERT INTO versions (tenant_id, id, node_id, number, blob_id, size, mime_type,
+                                   created_by)
+             SELECT n.tenant_id, n.id, n.id, 1, n.id, 1, 'text/plain', 'alice' {its_files};
+             UPDATE nodes SET current_version_id = id, size = 1
+             WHERE id IN (SELECT n.id {its_files});
+             ANALYZE versions; ANALYZE blobs;"
+        ))
+        .await;
+        let mut tx = self.db.pool().begin().await.unwrap();
+        let tenant = self.tenant().as_uuid();
+        crate::usage_support::count_seeded(&mut tx, tenant, "alice", folders * files).await;
+        tx.commit().await.unwrap();
+        seeded
+    }
+
+    /// Like [`Self::big_folder`] with empty folders for files.
+    pub async fn big_tree(&self, name: &str, folders: i64, leaves: i64) -> (NodeId, i64) {
+        self.seed_tree(name, folders, (leaves, "folder")).await
+    }
+
+    async fn seed_tree(
+        &self,
+        name: &str,
+        folders: i64,
+        (leaves, kind): (i64, &str),
+    ) -> (NodeId, i64) {
         let top = self.folder(self.root, name).await;
         let below = |kind: &str, parents: &str, count: i64| {
             format!(
@@ -337,33 +374,12 @@ impl Stack {
                        WHERE {parents}) seeded;"
             )
         };
-        let seed = [
-            below("folder", &format!("p.id = '{top}'"), folders),
-            below("file", &format!("p.parent_id = '{top}'"), files),
-            format!(
-                "INSERT INTO blobs (tenant_id, id, object_key, size, refcount, wrapped_dek,
-                                    kek_version, cipher, segment_size)
-                 SELECT n.tenant_id, n.id, 'seeded/' || n.id, 1, 1, '\\x00', 1,
-                        'xchacha20poly1305', 65536
-                 FROM nodes n JOIN nodes f ON f.id = n.parent_id
-                 WHERE f.parent_id = '{top}' AND n.kind = 'file';
-                 INSERT INTO versions (tenant_id, id, node_id, number, blob_id, size, mime_type,
-                                       created_by)
-                 SELECT n.tenant_id, n.id, n.id, 1, n.id, 1, 'text/plain', 'alice'
-                 FROM nodes n JOIN nodes f ON f.id = n.parent_id
-                 WHERE f.parent_id = '{top}' AND n.kind = 'file';
-                 UPDATE nodes n SET current_version_id = n.id, size = 1
-                 FROM nodes f WHERE f.id = n.parent_id AND f.parent_id = '{top}';"
-            ),
-        ];
-        self.execute(seed.concat()).await;
-        let mut tx = self.db.pool().begin().await.unwrap();
-        let tenant = self.tenant().as_uuid();
-        crate::usage_support::count_seeded(&mut tx, tenant, "alice", folders * files).await;
-        tx.commit().await.unwrap();
-        self.execute("ANALYZE nodes; ANALYZE versions; ANALYZE blobs;".into())
-            .await;
-        (top, 1 + folders * (1 + files))
+        let parents = format!("p.id = '{top}'");
+        self.execute(below("folder", &parents, folders)).await;
+        let parents = format!("p.parent_id = '{top}'");
+        self.execute(below(kind, &parents, leaves)).await;
+        self.execute("ANALYZE nodes".into()).await;
+        (top, 1 + folders * (1 + leaves))
     }
 
     /// How many nodes `top` has, itself included.

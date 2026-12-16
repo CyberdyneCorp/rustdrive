@@ -1,6 +1,8 @@
 //! Trash and restore.
 
-use rustdrive_domain::{Access, DomainError, EventKind, NewEvent, Node, NodeId, Scope, Trash};
+use rustdrive_domain::{
+    Access, DomainError, EventKind, NewEvent, Node, NodeId, Scope, Timestamp, Trash,
+};
 
 use super::{NodeView, drive_root, free_name, lock_node, reload, view};
 use crate::context::RequestContext;
@@ -8,7 +10,7 @@ use crate::error::AppError;
 use crate::outbox::tuples::{enqueue, reparent};
 use crate::outbox::undo::Retrash;
 use crate::ports::OutboxId;
-use crate::retention::{Mover, lock_deletions, restore_subtree};
+use crate::retention::{DeletionLock, Mover, lock_deletions, restore_subtree};
 use crate::uow::Tx;
 use crate::usecases::{Services, access, locks};
 
@@ -77,15 +79,7 @@ pub async fn restore_node(
     }
     let parent = restore_parent(tx.as_mut(), &node).await?;
     locks::ensure_writable(tx.as_mut(), ctx, parent.id, s.clock.now()).await?;
-    let name = free_name(tx.as_mut(), ctx.tenant, parent.id, &node.name, node.kind).await?;
-    let mover = Mover {
-        by: Some(&ctx.subject),
-        at: s.clock.now(),
-    };
-    restore_subtree(tx.as_mut(), &lock, &node, (parent.id, &name), mover).await?;
-    let mut restored = reload(tx.as_mut(), ctx.tenant, id).await?;
-    restored.touch(s.clock.now());
-    tx.tree().update(&restored).await?;
+    let restored = put_back(tx.as_mut(), ctx, &lock, (&node, parent.id), s.clock.now()).await?;
     let event = NewEvent::new(
         ctx.tenant,
         EventKind::FileRestored,
@@ -107,6 +101,27 @@ pub async fn restore_node(
     };
     s.relationships.deliver(ctx.tenant, &pending, &undo).await?;
     Ok(result)
+}
+
+/// Takes `node` out of the trash to `parent`, under its name or the next free one there, with
+/// the legal holds it leaves; returns it as restored.
+async fn put_back(
+    tx: &mut dyn Tx,
+    ctx: &RequestContext,
+    lock: &DeletionLock,
+    (node, parent): (&Node, NodeId),
+    at: Timestamp,
+) -> Result<Node, AppError> {
+    let name = free_name(tx, ctx.tenant, parent, &node.name, node.kind).await?;
+    let mover = Mover {
+        by: Some(&ctx.subject),
+        at,
+    };
+    restore_subtree(tx, lock, node, (parent, &name), mover).await?;
+    let mut restored = reload(tx, ctx.tenant, node.id).await?;
+    restored.touch(at);
+    tx.tree().update(&restored).await?;
+    Ok(restored)
 }
 
 /// Enqueues the `parent` relationship change of a node restored somewhere other than `old`.

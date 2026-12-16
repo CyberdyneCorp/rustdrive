@@ -144,9 +144,9 @@ impl Env {
     async fn derived(&self, hold: HoldId) -> Vec<HoldTarget> {
         let mut tx = self.world.uow.begin().await.unwrap();
         let page = PageRequest::first(50);
-        let held = tx.legal_holds().targets(self.world.tenant(), hold, &page);
-        let held = held.await.unwrap();
-        let derived = held.items.into_iter().filter(|t| t.derived);
+        let targets = tx.legal_holds().targets(self.world.tenant(), hold, &page);
+        let targets = targets.await.unwrap();
+        let derived = targets.items.into_iter().filter(|t| t.derived);
         derived.map(|t| t.target).collect()
     }
 }
@@ -313,8 +313,8 @@ async fn undoing_a_creation_keeps_a_held_node() {
 async fn shredding_a_blob_a_kept_version_shares_changes_nothing() {
     let env = Env::new().await;
     let (_, free) = env.file(&env.root, "free.txt", b"same").await;
-    let (held, _) = env.file(&env.root, "held.txt", b"same").await;
-    let hold = env.hold(held.id).await;
+    let (kept, _) = env.file(&env.root, "held.txt", b"same").await;
+    let hold = env.hold(kept.id).await;
     let admin = env.world.admin_ctx("keys");
     let shred = || {
         let target = ShredTarget::Blob { version: free };
@@ -332,8 +332,8 @@ async fn shredding_a_blob_a_kept_version_shares_changes_nothing() {
 #[tokio::test]
 async fn shredding_the_tenant_under_a_hold_changes_no_key() {
     let env = Env::new().await;
-    let (held, _) = env.file(&env.root, "held.txt", b"held").await;
-    let hold = env.hold(held.id).await;
+    let (kept, _) = env.file(&env.root, "held.txt", b"held").await;
+    let hold = env.hold(kept.id).await;
     let confirm = env.world.tenant();
     let target = ShredTarget::Tenant { confirm };
     let admin = env.world.admin_ctx("keys");
@@ -355,11 +355,11 @@ async fn shredding_the_tenant_under_a_hold_changes_no_key() {
 #[tokio::test]
 async fn a_hold_follows_a_move_out_and_not_one_within() {
     let env = Env::new().await;
-    let held = env.folder(&env.root, "held").await;
-    let inside = env.folder(&held, "inside").await;
+    let kept = env.folder(&env.root, "held").await;
+    let inside = env.folder(&kept, "inside").await;
     let out = env.folder(&env.root, "out").await;
-    let (file, _) = env.file(&held, "f.txt", b"f").await;
-    let hold = env.hold(held.id).await;
+    let (file, _) = env.file(&kept, "f.txt", b"f").await;
+    let hold = env.hold(kept.id).await;
 
     env.move_to(file.id, inside.id).await;
     assert_eq!(env.derived(hold).await, vec![], "still below the folder");
@@ -384,10 +384,10 @@ async fn a_hold_follows_a_move_out_and_not_one_within() {
 #[tokio::test]
 async fn a_hold_follows_a_restore_to_the_drive_root() {
     let env = Env::new().await;
-    let held = env.folder(&env.root, "held").await;
-    let (file, _) = env.file(&held, "f.txt", b"f").await;
-    let (back, _) = env.file(&held, "back.txt", b"back").await;
-    let hold = env.hold(held.id).await;
+    let kept = env.folder(&env.root, "held").await;
+    let (file, _) = env.file(&kept, "f.txt", b"f").await;
+    let (back, _) = env.file(&kept, "back.txt", b"back").await;
+    let hold = env.hold(kept.id).await;
     let alice = env.world.ctx("alice");
     env.trash(back.id).await;
     restore_node(&env.world.services, &alice, back.id)
@@ -396,7 +396,7 @@ async fn a_hold_follows_a_restore_to_the_drive_root() {
     assert_eq!(env.derived(hold).await, vec![], "restored where it was");
 
     env.trash(file.id).await;
-    env.trash(held.id).await;
+    env.trash(kept.id).await;
     let restored = restore_node(&env.world.services, &alice, file.id)
         .await
         .unwrap();
@@ -412,15 +412,15 @@ async fn a_hold_follows_a_restore_to_the_drive_root() {
 #[tokio::test]
 async fn a_hold_follows_a_nested_trash_item_to_the_drive_root() {
     let env = Env::new().await;
-    let held = env.folder(&env.root, "held").await;
-    let (file, _) = env.file(&held, "f.txt", b"f").await;
-    let hold = env.hold(held.id).await;
+    let kept = env.folder(&env.root, "held").await;
+    let (file, _) = env.file(&kept, "f.txt", b"f").await;
+    let hold = env.hold(kept.id).await;
     env.trash(file.id).await;
     env.world.clock.advance(60 * DAY);
-    env.refused("node.delete", env.delete(held.id)).await;
+    env.refused("node.delete", env.delete(kept.id)).await;
     env.lift(hold).await;
 
-    env.delete(held.id).await.unwrap();
+    env.delete(kept.id).await.unwrap();
 
     assert_eq!(env.derived(hold).await, vec![HoldTarget::File(file.id)]);
     let rescued = stored(&env.world, file.id).await.unwrap();
@@ -437,14 +437,14 @@ async fn a_hold_follows_a_nested_trash_item_to_the_drive_root() {
 #[tokio::test]
 async fn a_hold_follows_the_undo_of_a_move() {
     let env = Env::new().await;
-    let held = env.folder(&env.root, "held").await;
+    let kept = env.folder(&env.root, "held").await;
     let free = env.folder(&env.root, "free").await;
-    let (leaves, _) = env.file(&held, "leaves.txt", b"1").await;
+    let (leaves, _) = env.file(&kept, "leaves.txt", b"1").await;
     let (enters, _) = env.file(&free, "enters.txt", b"2").await;
-    let hold = env.hold(held.id).await;
+    let hold = env.hold(kept.id).await;
     for (node, to, expected) in [
         (&leaves, &free, vec![leaves.id]),
-        (&enters, &held, vec![leaves.id, enters.id]),
+        (&enters, &kept, vec![leaves.id, enters.id]),
     ] {
         env.move_to(node.id, to.id).await;
         let undo = MoveBack {

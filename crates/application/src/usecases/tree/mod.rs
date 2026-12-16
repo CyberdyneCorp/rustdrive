@@ -215,11 +215,11 @@ async fn rescue_trash_roots(
     for node in roots {
         move_subtree(tx, lock, node, drive_root, mover).await?;
         if let Some(old) = node.parent {
-            let moved = Node {
+            let rescued = Node {
                 parent: Some(drive_root),
                 ..node.clone()
             };
-            enqueue(tx, reparent(&moved, old)?).await?;
+            enqueue(tx, reparent(&rescued, old)?).await?;
         }
     }
     Ok(())
