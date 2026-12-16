@@ -1,6 +1,7 @@
 //! The dispatcher, the delivery job and the retention singleton over the fakes (tasks 3.3,
 //! 3.4, 3.9). They run with either authorization backend (`RUSTDRIVE_TEST_AUTHZ`).
 
+mod confidential;
 mod deliver;
 mod dispatch;
 mod failure_run;

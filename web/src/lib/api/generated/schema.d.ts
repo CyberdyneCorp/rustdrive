@@ -2160,6 +2160,10 @@ export interface components {
         };
         /** @description One entry of the tenant's hash-chained audit log. */
         AuditEntry: {
+            /**
+             * @description `restricted` for an entry the caller may read nothing of but its place in the chain:
+             *     those about legal holds need `drive.admin.legal_hold`.
+             */
             action: string;
             actor?: string | null;
             /** Format: date-time */

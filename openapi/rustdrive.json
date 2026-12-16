@@ -9118,7 +9118,8 @@
         ],
         "properties": {
           "action": {
-            "type": "string"
+            "type": "string",
+            "description": "`restricted` for an entry the caller may read nothing of but its place in the chain:\nthose about legal holds need `drive.admin.legal_hold`."
           },
           "actor": {
             "type": [

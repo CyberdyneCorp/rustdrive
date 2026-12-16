@@ -203,6 +203,8 @@ Each audit endpoint needs the `rustdrive:admin` scope and the `drive.admin.audit
 | `GET /v1/admin/audit/anchoring?pageSize=&pageToken=` | The anchoring setting and one page of the tenant's anchors, newest first (needs the admin role too) |
 | `PUT /v1/admin/audit/anchoring` with `{"enabled": true, "intervalMinutes": 60}` | Changes the setting (needs the admin role too); audited as `audit.anchoring_updated` |
 
+Legal holds are confidential ([retention](retention.md#who-learns-about-a-hold)). A caller without `drive.admin.legal_hold` gets the entries about them, in the list and in the export, with `action: "restricted"`, no actor, no target and an empty payload; `seq`, the hashes and `at` stay, so the chain's links can still be followed. Verifying checks every entry for every caller. For a copy that can restore lost holds, export with the permission ([recheck after a restore](ops/sharding/backups.md#legal-holds-after-a-restore)).
+
 Verify and export write `admin.audit_verified` and `admin.audit_exported` entries themselves.
 
 ### Periodic verification

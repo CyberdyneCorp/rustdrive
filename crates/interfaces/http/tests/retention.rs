@@ -554,3 +554,139 @@ async fn emptying_the_trash_says_how_many_items_were_kept() {
     assert_eq!(status, StatusCode::OK, "{body}");
     assert_eq!(body, json!({"deleted": 1, "kept": 1}));
 }
+
+// --- Confidentiality (R6) ---
+
+impl Env {
+    async fn cursor(&self) -> String {
+        let (_, body) = self.get("/v1/changes/start-cursor", ALICE).await;
+        body["cursor"].as_str().unwrap().to_owned()
+    }
+
+    /// Everything the file's owner reads about it and its drive.
+    async fn owners_view(&self) -> Vec<Value> {
+        let (file, drive, root) = (self.file.id, self.root.drive, self.root.id);
+        let mut view = Vec::new();
+        for path in [
+            format!("/v1/files/{file}"),
+            format!("/v1/files/{file}?fields=id,name,etag,labels,metadata"),
+            format!("/v1/files/{file}/versions"),
+            format!("/v1/files/{file}/versions/{}", self.first.id),
+            format!("/v1/files/{file}/storage"),
+            format!("/v1/files/{file}/permissions"),
+            format!("/v1/files?parentId={root}"),
+            "/v1/files?q=name%20%3D%20%22a.txt%22".into(),
+            format!("/v1/drives/{drive}"),
+            format!("/v1/trash?driveId={drive}"),
+            "/v1/usage".into(),
+            "/v1/me".into(),
+        ] {
+            let (status, body) = self.get(&path, ALICE).await;
+            assert_eq!(status, StatusCode::OK, "{path}: {body}");
+            view.push(body);
+        }
+        view
+    }
+
+    async fn release(&self, hold: &str) {
+        let body = json!({"reason": "settled", "confirmName": "Case 7"});
+        let path = format!("{HOLDS}/{hold}/release");
+        let (status, _) = self.post(&path, COUNSEL, body).await;
+        assert_eq!(status, StatusCode::OK);
+    }
+}
+
+/// Placing, extending and lifting a hold changes nothing its subject can read, and neither
+/// does being refused.
+#[tokio::test]
+async fn a_hold_shows_in_no_view_and_no_change_of_its_content() {
+    let env = env().await;
+    let before = env.owners_view().await;
+    let cursor = env.cursor().await;
+
+    let hold = env.hold("Case 7").await;
+    assert_eq!(env.owners_view().await, before, "placed");
+    let more = json!({"targets": [{"user": "alice"}, {"driveId": env.root.drive.as_uuid()}]});
+    env.post(&format!("{HOLDS}/{hold}/targets"), COUNSEL, more)
+        .await;
+    let file = format!("/v1/files/{}", env.file.id);
+    let (status, _) = env.delete(&file, ALICE).await;
+    assert_eq!(status, StatusCode::CONFLICT);
+    assert_eq!(env.owners_view().await, before, "extended and refused");
+    env.release(&hold).await;
+    assert_eq!(env.owners_view().await, before, "lifted");
+
+    // Not even for the person who may see holds: the feed is not where they are.
+    for token in [ALICE, COUNSEL] {
+        let path = format!("/v1/changes?cursor={cursor}");
+        let (status, page) = env.get(&path, token).await;
+        assert_eq!(status, StatusCode::OK, "{page}");
+        assert_eq!(page["changes"], json!([]));
+    }
+}
+
+/// A move out of a held folder adds a target to the hold; the answer and the change say only
+/// what any move says.
+#[tokio::test]
+async fn moving_out_of_a_held_folder_says_nothing_of_the_hold() {
+    let env = env().await;
+    let folder =
+        |name: &str| json!({"kind": "folder", "parentId": env.root.id.as_uuid(), "name": name});
+    let (_, source) = env.post("/v1/files", ALICE, folder("held")).await;
+    let (_, free) = env.post("/v1/files", ALICE, folder("free")).await;
+    let file = format!("/v1/files/{}", env.file.id);
+    let mut answers = Vec::new();
+    for name in ["Case 7", ""] {
+        let into = json!({"parentId": source["id"]});
+        env.call(Method::PATCH, &file, ALICE, Some(into)).await;
+        let hold = if name.is_empty() {
+            None
+        } else {
+            let body =
+                json!({"name": name, "reason": "suit", "targets": [{"nodeId": source["id"]}]});
+            let (status, placed) = env.post(HOLDS, COUNSEL, body).await;
+            assert_eq!(status, StatusCode::CREATED);
+            Some(placed["hold"]["id"].as_str().unwrap().to_owned())
+        };
+        let cursor = env.cursor().await;
+        let out = json!({"parentId": free["id"]});
+        let (status, mut moved) = env.call(Method::PATCH, &file, ALICE, Some(out)).await;
+        assert_eq!(status, StatusCode::OK, "{moved}");
+        let path = format!("/v1/changes?cursor={cursor}");
+        let (_, page) = env.get(&path, ALICE).await;
+        let mut changes = page["changes"].clone();
+        for answer in [&mut moved, &mut changes[0]] {
+            for changing in ["etag", "modifiedAt", "at", "seq", "id"] {
+                answer.as_object_mut().unwrap().remove(changing);
+            }
+        }
+        answers.push((moved, changes));
+        if let Some(hold) = hold {
+            let (_, placed) = env.get(&format!("{HOLDS}/{hold}"), COUNSEL).await;
+            assert_eq!(placed["derivedTargets"], 1);
+            env.release(&hold).await;
+        }
+    }
+    assert_eq!(answers[0], answers[1], "held or not");
+    assert_eq!(answers[0].1.as_array().unwrap().len(), 1);
+}
+
+/// A subscription cannot ask for the hidden kinds, so no webhook ever carries them.
+#[tokio::test]
+async fn hidden_kinds_cannot_be_subscribed_to() {
+    let env = env().await;
+    for kind in [
+        "legal_hold.placed",
+        "legal_hold.changed",
+        "legal_hold.released",
+        "retention.refused",
+        "retention.policy_changed",
+    ] {
+        let webhook = json!({
+            "targetUrl": "https://hooks.example.com/rd",
+            "filter": {"kinds": [kind]},
+        });
+        let (status, body) = env.post("/v1/webhooks", COUNSEL, webhook).await;
+        assert_eq!(status, StatusCode::BAD_REQUEST, "{kind}: {body}");
+    }
+}

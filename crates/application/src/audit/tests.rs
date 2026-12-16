@@ -5,7 +5,9 @@ use std::time::Duration;
 
 use async_trait::async_trait;
 use ed25519_dalek::{Signer, SigningKey};
-use rustdrive_domain::{Event, EventKind, EventSeq, NewEvent, SubjectId, TenantId, Timestamp};
+use rustdrive_domain::{
+    Event, EventKind, EventSeq, NewEvent, Permission, SubjectId, TenantId, Timestamp,
+};
 use uuid::Uuid;
 
 use super::admin;
@@ -518,4 +520,54 @@ async fn admins_list_export_and_verify_their_tenant() {
     assert_eq!(verified.len(), 1);
     assert!(verified[0].audited);
     assert_eq!(world.uow.events_of(EventKind::AuditExported).await.len(), 1);
+}
+
+/// Retention R6: who may read the audit log but no holds sees that an entry is there, and that
+/// the chain is intact, not what it says.
+#[tokio::test]
+async fn hold_entries_are_restricted_without_the_hold_permission() {
+    let world = FakeWorld::new();
+    let kinds = [
+        EventKind::TrashEmptied,
+        EventKind::LegalHoldPlaced,
+        EventKind::LegalHoldChanged,
+        EventKind::LegalHoldReleased,
+    ];
+    for (seq, kind) in (1..).zip(kinds) {
+        let actor = Some(SubjectId::new("counsel"));
+        let new = NewEvent::new(world.tenant(), kind, actor).field("name", "Case 7");
+        let stored = Event::stored(EventSeq(seq), NOW, new);
+        world.audit.push_event(stored);
+    }
+    let w = AuditWriter::new(
+        world.audit.clone(),
+        Arc::new(FakeSingletonLock::default()),
+        world.kms.clone(),
+        world.clock.clone(),
+        settings(1000),
+    );
+    w.tick().await.unwrap();
+    let counsel = world.admin_ctx("counsel");
+    let mut auditor = world.admin_ctx("root");
+    auditor.permissions.remove(&Permission::AdminLegalHold);
+    let page = PageRequest::first(10);
+    let s = &world.services;
+
+    let full = admin::list(s, &counsel, 1, &page).await.unwrap().items;
+    let seen = admin::list(s, &auditor, 1, &page).await.unwrap().items;
+    let mut export = admin::export(s, &auditor, 1).await.unwrap();
+    assert_eq!(export.next_page().await.unwrap().unwrap(), seen);
+
+    assert_eq!(full[1].action, "legal_hold.placed");
+    assert_eq!(full[1].payload["name"], "Case 7");
+    assert_eq!(seen[0], full[0], "other entries are whole");
+    for (entry, whole) in seen.iter().zip(&full).skip(1) {
+        assert_eq!(entry.action, admin::RESTRICTED);
+        assert_eq!((&entry.actor, &entry.target), (&None, &None));
+        assert_eq!(entry.payload.len(), 0);
+        assert_eq!((entry.seq, entry.at), (whole.seq, whole.at));
+        assert_eq!(entry.prev_hash, whole.prev_hash);
+        assert_eq!(entry.entry_hash, whole.entry_hash);
+    }
+    assert!(admin::verify(s, &auditor, 1).await.unwrap().ok());
 }

@@ -36,7 +36,7 @@ Release 1 is groups 1 to 6, release 2 groups 7 to 9. **Wave A:** group 1, alone.
 ## 4. REST, protocols and operator commands
 
 - [x] 4.1 REST routes of R20, `409 retained`, OpenAPI and the Rust client; verify route tests for 200, 403, 404 across tenants and 409, the authz matrix, the isolation sweep and the client coverage test
-- [ ] 4.2 Confidentiality: verify that the feed, SSE, webhooks, file views and refusals show no hold to a caller without the permission
+- [x] 4.2 Confidentiality: verify that the feed, SSE, webhooks, file views and refusals show no hold to a caller without the permission
 - [ ] 4.3 S3: `501` for lock headers, the bypass header and version IDs, `AccessDenied` for `retained`; verify interface tests that nothing is written or trashed, `versionId=null` still works, and the aws-cli, rclone, mc and boto3 compatibility runs pass
 - [ ] 4.4 WebDAV: `retained` to `403`, no safe-save merge of preserved files; verify router tests and litmus
 - [ ] 4.5 `rustdrive admin retention status|recheck` and `admin hold list`; verify command tests, including a recheck that reports a hold missing from the database
