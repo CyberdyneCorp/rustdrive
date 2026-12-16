@@ -44,6 +44,8 @@ pub mod operator;
 // Quotas: the plan sync and the reconcile.
 pub mod quotas;
 
+pub mod retention;
+
 use std::sync::Arc;
 
 use rustdrive_application::Services;

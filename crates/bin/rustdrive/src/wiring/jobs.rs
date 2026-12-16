@@ -3,7 +3,7 @@
 //!
 //! Streams that add a job kind or a singleton task register it in [`register`], one line each:
 //! `registry.register(Arc::new(PurgeHandler::new(..)), 1)?;` or
-//! `registry.register_singleton(Arc::new(TrashPurge::new(..)))?;`. The second argument is the
+//! `registry.register_singleton(Arc::new(LockSweep::new(..)))?;`. The second argument is the
 //! kind's default cluster-wide cap on running jobs; `jobs.kinds.<kind>` in the configuration
 //! overrides it and the kind's maximum attempts (`jobs.max_attempts` by default).
 
@@ -14,9 +14,9 @@ use rustdrive_application::jobs::metrics::{self, QueueGauges};
 use rustdrive_application::jobs::{Backoff, JobRegistry, JobRunner, KindOverrides, WorkerSettings};
 use rustdrive_application::ports::clock::SystemClock;
 use rustdrive_application::ports::{BlobStore, Clock, SingletonLock};
+use rustdrive_application::retention::AutomaticDeletion;
 use rustdrive_application::usecases::changes::purge::EventPurge;
 use rustdrive_application::usecases::keys::RotationJob;
-use rustdrive_application::usecases::tree::TrashPurge;
 use rustdrive_application::usecases::upload::UploadExpiry;
 // Phase 4a.
 use rustdrive_application::usecases::dav_locks::LockSweep;
@@ -32,14 +32,16 @@ use crate::worker::LoopSettings;
 
 /// Every job kind and singleton task this build runs on the shard `db`, with the configured
 /// limits; the ports that live in the catalog use the process's pool `catalog`
-/// (`NodeShards::catalog_db`), so a worker opens one catalog pool whatever it serves.
+/// (`NodeShards::catalog_db`), so a worker opens one catalog pool whatever it serves. The jobs
+/// that delete for good on their own ask `automatic` first ([`super::retention::automatic`]).
 pub fn registry(
     config: &Config,
     db: &Database,
     catalog: &CatalogDb,
+    automatic: &Arc<AutomaticDeletion>,
 ) -> anyhow::Result<JobRegistry> {
     let mut registry = JobRegistry::with_max_attempts(config.jobs.max_attempts)?;
-    register(&mut registry, config, db, catalog)?;
+    register(&mut registry, config, db, catalog, automatic)?;
     apply_overrides(&mut registry, &config.jobs)?;
     Ok(registry)
 }
@@ -50,16 +52,10 @@ fn register(
     config: &Config,
     db: &Database,
     catalog: &CatalogDb,
+    automatic: &Arc<AutomaticDeletion>,
 ) -> anyhow::Result<()> {
     let settings = config.app_settings();
-    registry.register_singleton(Arc::new(
-        TrashPurge::new(
-            super::postgres::unit_of_work(db),
-            Arc::new(SystemClock),
-            settings.trash_retention,
-        )
-        .with_levels(settings.quotas.levels.clone()),
-    ))?;
+    super::retention::register(registry, config, db, automatic)?;
     let uow = super::postgres::unit_of_work(db);
     let blobs: Arc<dyn BlobStore> = Arc::new(super::blob::blob_store(config)?);
     let clock: Arc<dyn Clock> = Arc::new(SystemClock);
@@ -98,7 +94,7 @@ fn register(
     super::sites::register(registry, config, db)?;
     super::anchoring::register(registry, config, db)?;
     // Phase 7: each stream fills its own wiring file.
-    super::blob_gc::register(registry, config, db)?;
+    super::blob_gc::register(registry, config, db, automatic)?;
     super::audit_verify::register(registry, config, db)?;
     // Quotas (change quotas-usage-metering, group 3).
     super::quotas::register(registry, config, db)?;
@@ -119,11 +115,16 @@ fn apply_overrides(registry: &mut JobRegistry, jobs: &JobsConfig) -> anyhow::Res
     Ok(())
 }
 
-pub fn runner(config: &Config, db: &Database, catalog: &CatalogDb) -> anyhow::Result<JobRunner> {
+pub fn runner(
+    config: &Config,
+    db: &Database,
+    catalog: &CatalogDb,
+    automatic: &Arc<AutomaticDeletion>,
+) -> anyhow::Result<JobRunner> {
     Ok(JobRunner::new(
         super::postgres::unit_of_work(db),
         Arc::new(SystemClock),
-        Arc::new(registry(config, db, catalog)?),
+        Arc::new(registry(config, db, catalog, automatic)?),
         WorkerSettings {
             worker_id: worker_id(),
             lease: Duration::from_secs(config.jobs.lease_seconds.max(1)),
@@ -262,6 +263,7 @@ fn worker_id() -> String {
 mod tests {
     use super::*;
     use crate::wiring::postgres::{ExpectedIdentity, NodeShards};
+    use rustdrive_application::usecases::tree::TrashPurge;
     use rustdrive_application::usecases::virus_scan::QuarantineSweep;
 
     /// A worker's config: the worker role needs the `blob.*` settings (upload expiry cleans
@@ -273,6 +275,16 @@ mod tests {
         config.blob.access_key_id = Some("test".into());
         config.blob.secret_access_key = Some("test".to_owned().into());
         config
+    }
+
+    /// The registry of `db`, with a switch of its own.
+    fn registry(
+        config: &Config,
+        db: &Database,
+        catalog: &CatalogDb,
+    ) -> anyhow::Result<JobRegistry> {
+        let automatic = crate::wiring::retention::automatic(config, db);
+        super::registry(config, db, catalog, &automatic)
     }
 
     #[tokio::test]
@@ -340,14 +352,13 @@ mod tests {
             "audit.anchor_scan",
             "quotas.plan_sync",
             "usage.reconcile",
+            "versions.prune",
             "confirmations.purge",
             "rebac.outbox_relay",
         ] {
             assert!(names.contains(&name), "{name}: {names:?}");
         }
-        // `versions.prune` (retention R4) is sized for before it is registered.
-        let pruning = usize::from(!names.contains(&"versions.prune"));
-        let needed = u32::try_from(names.len() + pruning + LOCK_HEADROOM).unwrap();
+        let needed = u32::try_from(names.len() + LOCK_HEADROOM).unwrap();
         assert!(
             config.database.lock_connections >= needed,
             "{} singletons + {LOCK_HEADROOM} > {}",
@@ -651,6 +662,34 @@ mod tests {
         let names: Vec<&str> = registry.singletons().iter().map(|t| t.name()).collect();
         assert!(names.contains(&TrashPurge::NAME), "{names:?}");
         assert!(names.contains(&QuarantineSweep::NAME), "{names:?}");
+    }
+
+    /// Every job that deletes for good on its own got the switch, with the configured pause
+    /// (retention R17, R18): one built without it would ignore `retention.paused`.
+    #[tokio::test]
+    async fn the_deleting_singletons_share_the_configured_switch() {
+        use rustdrive_application::content::gc::{BlobGc, BlobReconcile};
+        use rustdrive_application::usecases::versions::VersionPrune;
+
+        let db = Database::connect_lazy(&rustdrive_postgres::DbSettings {
+            url: "postgres://localhost/unused".into(),
+            max_connections: 1,
+        })
+        .unwrap();
+        let mut config = worker_config();
+        config.retention.paused = true;
+        let registry = registry(&config, &db, &CatalogDb::within(&db)).unwrap();
+        for name in [
+            TrashPurge::NAME,
+            VersionPrune::NAME,
+            BlobGc::NAME,
+            BlobReconcile::NAME,
+        ] {
+            let mut tasks = registry.singletons().iter();
+            let task = format!("{:?}", tasks.find(|t| t.name() == name).unwrap());
+            assert!(task.contains("automatic: Some("), "{name}");
+            assert!(task.contains("paused: true"), "{name}");
+        }
     }
 
     #[tokio::test]

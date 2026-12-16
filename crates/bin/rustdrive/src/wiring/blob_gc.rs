@@ -13,6 +13,7 @@ use rustdrive_application::content::gc::{
 };
 use rustdrive_application::jobs::JobRegistry;
 use rustdrive_application::ports::clock::SystemClock;
+use rustdrive_application::retention::AutomaticDeletion;
 use rustdrive_postgres::{Database, PgBlobHolds};
 
 use crate::config::gc::GcMode as ConfiguredMode;
@@ -20,8 +21,13 @@ use crate::config::{Config, GcConfig};
 
 /// Registers `blob.gc` (every 5 minutes: claims unreferenced blobs past their grace period
 /// and deletes them) and `blob.reconcile` (every 6 hours: compares the store with the
-/// rows), and exposes their metrics at zero.
-pub fn register(registry: &mut JobRegistry, config: &Config, db: &Database) -> anyhow::Result<()> {
+/// rows), and exposes their metrics at zero. Both run dry while `automatic` is stopped.
+pub fn register(
+    registry: &mut JobRegistry,
+    config: &Config,
+    db: &Database,
+    automatic: &Arc<AutomaticDeletion>,
+) -> anyhow::Result<()> {
     let deps = GcDeps {
         uow: super::postgres::unit_of_work(db),
         store: Arc::new(super::blob::blob_store(config)?),
@@ -30,8 +36,12 @@ pub fn register(registry: &mut JobRegistry, config: &Config, db: &Database) -> a
         settings: settings(&config.gc)?,
     };
     register_metrics();
-    registry.register_singleton(Arc::new(BlobGc::new(deps.clone())))?;
-    registry.register_singleton(Arc::new(BlobReconcile::new(deps)))?;
+    registry.register_singleton(Arc::new(
+        BlobGc::new(deps.clone()).with_automatic(automatic.clone()),
+    ))?;
+    registry.register_singleton(Arc::new(
+        BlobReconcile::new(deps).with_automatic(automatic.clone()),
+    ))?;
     Ok(())
 }
 

@@ -486,7 +486,10 @@ fn shard_runtime(
     catalog: &CatalogDb,
     moves: &wiring::moves::WorkerMoves,
 ) -> anyhow::Result<(ShardRuntime, Database)> {
-    let runner = wiring::jobs::runner(config, &shard.db, catalog)?.with_shard(shard.id().clone());
+    let automatic = wiring::retention::automatic(config, &shard.db);
+    let runner = wiring::jobs::runner(config, &shard.db, catalog, &automatic)?
+        .with_shard(shard.id().clone());
+    wiring::retention::export_metrics(automatic);
     let runner = Arc::new(runner);
     let purge = moves.departed_purge(shard.id());
     let janitor = moves.replication_janitor(shard.id());
