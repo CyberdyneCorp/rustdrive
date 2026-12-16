@@ -21,6 +21,8 @@ wire_enum! {
         ArweaveArchive => "arweave.archive",
         /// `POST /v1/folders/{folderId}/site`: plaintext made public.
         SitePublish => "site.publish",
+        /// A retention policy change that can delete content sooner (retention R3).
+        RetentionPolicy => "retention.policy",
     }
 }
 
@@ -31,7 +33,7 @@ pub struct ConfirmationToken {
     pub tenant: TenantId,
     pub actor: SubjectId,
     pub action: ConfirmationAction,
-    /// The file or folder the action targets.
+    /// The file or folder the action targets; the tenant for its own retention policy.
     pub target: Uuid,
     /// SHA-256 of the canonical JSON of the request parameters and the previewed figures.
     pub params_hash: [u8; 32],
