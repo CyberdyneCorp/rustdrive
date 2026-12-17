@@ -1,0 +1,40 @@
+{
+  "db_name": "PostgreSQL",
+  "query": "SELECT active_holds, has_retention FROM tenant_retention\n             WHERE tenant_id = $1 FOR UPDATE",
+  "describe": {
+    "columns": [
+      {
+        "ordinal": 0,
+        "name": "active_holds",
+        "type_info": "Int8",
+        "origin": {
+          "Table": {
+            "table": "tenant_retention",
+            "name": "active_holds"
+          }
+        }
+      },
+      {
+        "ordinal": 1,
+        "name": "has_retention",
+        "type_info": "Bool",
+        "origin": {
+          "Table": {
+            "table": "tenant_retention",
+            "name": "has_retention"
+          }
+        }
+      }
+    ],
+    "parameters": {
+      "Left": [
+        "Uuid"
+      ]
+    },
+    "nullable": [
+      false,
+      false
+    ]
+  },
+  "hash": "e890a7634a813bcd2f2bc88cc263aaa23ba7d2e8a876e426e8774e3ab56d180b"
+}

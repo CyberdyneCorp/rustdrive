@@ -403,6 +403,15 @@ impl Tx for PgTx {
         self
     }
 
+    // Retention and legal hold.
+    fn retention(&mut self) -> &mut dyn rustdrive_application::ports::RetentionRepo {
+        self
+    }
+
+    fn legal_holds(&mut self) -> &mut dyn rustdrive_application::ports::LegalHoldRepo {
+        self
+    }
+
     fn ipfs_pins(&mut self) -> &mut dyn rustdrive_application::ports::IpfsPinRepo {
         self
     }

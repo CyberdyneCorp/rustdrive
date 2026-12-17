@@ -93,6 +93,8 @@ mod site_snapshot_repo;
 // Quotas and usage metering.
 mod usage_repo;
 mod usage_reports;
+// Retention and legal hold.
+mod retention_repo;
 
 use std::collections::{BTreeMap, BTreeSet};
 use std::sync::Arc;
@@ -174,6 +176,7 @@ pub use ipfs::FakeIpfs;
 pub use ipfs_pin_repo::IpfsPinTable;
 pub use remote_pinning::{FakeRemotePinning, RemoteCall};
 pub use remote_pinning_settings_repo::RemotePinningTable;
+pub use retention_repo::{RetentionTable, StoredRevision};
 pub use site_repo::SiteTable;
 pub use site_snapshot_repo::SiteSnapshotTable;
 pub use usage_repo::{QuotaRow, UsageTable, UserRow};
@@ -244,6 +247,8 @@ pub struct FakeState {
     // Quotas and usage metering.
     pub usage: UsageTable,
     pub usage_reports: UsageReportTable,
+    // Retention and legal hold.
+    pub retention: RetentionTable,
     // Phase 8.
     /// Tenants the fake shard does not hold as `active` (every other tenant is `active`).
     pub residency: BTreeMap<TenantId, FakeResidency>,
@@ -521,6 +526,14 @@ impl Tx for FakeTx {
     }
 
     fn usage_snapshots(&mut self) -> &mut dyn crate::ports::UsageSnapshotRepo {
+        self
+    }
+
+    fn retention(&mut self) -> &mut dyn crate::ports::RetentionRepo {
+        self
+    }
+
+    fn legal_holds(&mut self) -> &mut dyn crate::ports::LegalHoldRepo {
         self
     }
 

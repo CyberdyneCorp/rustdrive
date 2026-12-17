@@ -19,7 +19,7 @@ Create a DNS A record for each, pointing at the Coolify server.
 
 All of them can share a parent domain with other applications, a CyberdyneAuth included. CyberdyneAuth names its cookies `access_token`, `refresh_token` and `csrf`, and its `COOKIE_DOMAIN` may cover the Pyloros hosts, so Pyloros needs names of its own. Its Coolify compose file sets them (`pyloros_access`, `pyloros_refresh`, `pyloros_csrf`).
 
-> **Use Pyloros 0.2.0 or later.** Version 0.1.0 ignores those names: a browser signed in to both services then gets 401 or 403 from Pyloros.
+> **Use Pyloros 0.3.0 or later.** Version 0.1.0 ignores those names: a browser signed in to both services then gets 401 or 403 from Pyloros. Version 0.2.0 has no page for entering a device code, which `rustdrive login` needs.
 
 The Pyloros API host is the token issuer. Changing it later means registering every client again.
 
@@ -28,7 +28,7 @@ The Pyloros API host is the token issuer. Changing it later means registering ev
 Follow `docs/deploy-coolify.md` in the Pyloros repository. For Rustdrive, check these as well:
 
 1. `COOKIE_DOMAIN` is the closest parent of the two Pyloros hosts, for example `.pyloros.example.com`, so its cookies reach no other application.
-2. `OAUTH_DEVICE_GRANT_ENABLED=true`, which `rustdrive login` and the TUI need. They also need the page where the user enters the code (`PYLOROS_DEVICE_UI_PATH`). The Pyloros image has none, and without it that page answers 503. The web app, S3 and WebDAV don't use it.
+2. `OAUTH_DEVICE_GRANT_ENABLED=true`, which `rustdrive login` and the TUI need. The page where the user enters the code is built in since 0.3.0. The web app, S3 and WebDAV don't use it.
 3. SMTP works. The first administrator is confirmed by email.
 
 Then register and verify the first administrator as that guide shows. **Leave MFA off until step 3 is done**: the setup script signs in with a password only. Check:
@@ -133,7 +133,7 @@ The warning "the catalog has no installation ID yet" in the `server` log is harm
 1. Open `https://drive.example.com`, sign in and upload a file. Download it again.
 2. Share it with a second user, and open it as that user.
 3. In Settings → Access keys, create an app password. In Finder, press ⌘K and connect to `https://dav.drive.example.com/dav/` ([WebDAV](../webdav.md)).
-4. If Pyloros has a device page (step 2), run `rustdrive login --server https://api.drive.example.com`.
+4. Run `rustdrive login --server https://api.drive.example.com`.
 
 | Symptom | Cause |
 | --- | --- |
@@ -141,7 +141,7 @@ The warning "the catalog has no installation ID yet" in the `server` log is harm
 | Pyloros says "no login URL is configured" | `OIDC_LOGIN_URL` is unset in Pyloros |
 | Sign-in returns to the app, then fails with a CORS error | The `cyberauth origins create` command was skipped |
 | Pyloros answers 401 or 403 in one browser only | The cookie clash of step 1: check the Pyloros version and its cookie names |
-| `rustdrive login` shows a link that answers 503 | Pyloros has no device page (step 2) |
+| `rustdrive login` shows a link that answers 503 | Pyloros is older than 0.3.0 and has no device page |
 | Signed in, but no drives | The user has no primary organization or no role |
 | Every file request answers 503 | The service client's ID or secret is wrong |
 | WebDAV answers 403 | The request did not come through the proxy over HTTPS |

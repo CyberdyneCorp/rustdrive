@@ -117,6 +117,21 @@ class Digest(unittest.TestCase):
         self.assertNotEqual(rebac.digest(variant), rebac.digest(self.model))
 
 
+class FakeRoles:
+    """The `clients roles` and `clients role-permissions` commands over a dictionary."""
+
+    def __init__(self, grants: dict[str, list[str]]) -> None:
+        self.grants = grants
+
+    def run(self, _clients: str, group: str, action: str, _client: str, *args: str) -> dict:
+        if group == "roles":
+            return {"roles": [{"role_key": role} for role in self.grants]}
+        role = args[0]
+        if action == "set":
+            self.grants[role] = args[2].split(",") if args[1] == "--permission" else []
+        return {"permissions": [{"key": key} for key in self.grants[role]]}
+
+
 class RoleCatalog(unittest.TestCase):
     def test_admin_holds_every_product_permission(self) -> None:
         self.assertEqual(setup.ROLE_PERMISSIONS["admin"], sorted(setup.PRODUCT_PERMISSIONS))
@@ -133,11 +148,41 @@ class RoleCatalog(unittest.TestCase):
                 "drive.admin.groups",
                 "drive.admin.jobs",
                 "drive.admin.keys",
+                "drive.admin.legal_hold",
                 "drive.admin.metadata_schemas",
                 "drive.admin.quotas",
+                "drive.admin.retention",
                 "drive.create_shared",
             ],
         )
+
+    def test_setup_gives_admin_the_legal_hold_permission_by_default(self) -> None:
+        cli = FakeRoles({"admin": [], "member": [], "guest": [], "operator": []})
+        setup.ensure_role_permissions(cli, setup.Report(), "svc")
+        self.assertEqual(cli.grants["admin"], sorted(setup.PRODUCT_PERMISSIONS))
+        second = setup.Report()
+        setup.ensure_role_permissions(cli, second, "svc")
+        self.assertEqual(second.changes, [])
+
+    def test_setup_keeps_a_legal_hold_permission_moved_to_another_role(self) -> None:
+        hold = setup.MOVABLE_PERMISSION
+        admin = [key for key in sorted(setup.PRODUCT_PERMISSIONS) if key != hold]
+        cli = FakeRoles({"admin": admin[:-1], "member": [], "guest": [], "operator": [], "legal": [hold]})
+        setup.ensure_role_permissions(cli, setup.Report(), "svc")
+        self.assertEqual(cli.grants["admin"], admin)  # repaired, without the moved permission
+        self.assertEqual(cli.grants["legal"], [hold])
+
+    def test_setup_never_recreates_the_legal_hold_permission(self) -> None:
+        cli = mock.Mock()
+        listed = [{"key": k, "description": d} for k, d in setup.PERMISSION_CATALOG.items()]
+        for item in listed:
+            if item["key"] == setup.MOVABLE_PERMISSION:
+                item["description"] = "an older text"
+        cli.run.return_value = {"permissions": listed}
+        report = setup.Report()
+        setup.ensure_permissions(cli, report, "svc")
+        self.assertEqual(report.changes, [])
+        self.assertEqual(cli.run.call_count, 1)  # the listing only
 
     def test_roles_grant_only_catalog_permissions_in_sorted_order(self) -> None:
         self.assertEqual(set(setup.ROLE_PERMISSIONS), set(setup.ROLES))

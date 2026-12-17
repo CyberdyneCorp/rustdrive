@@ -5,10 +5,28 @@ use std::collections::BTreeSet;
 
 use rustdrive_domain::{Permission, Role};
 
+/// Every permission but `drive.admin.legal_hold`: that one counts only when Pyloros grants it, so
+/// an organization can take it from its administrators (retention R9).
+const ADMIN: [Permission; Permission::ALL.len() - 1] = [
+    Permission::CreateSharedDrive,
+    Permission::AdminAudit,
+    Permission::AdminKeys,
+    Permission::AdminJobs,
+    Permission::AdminGroups,
+    Permission::AdminMetadataSchemas,
+    Permission::ManageWebhooks,
+    Permission::AdminHooks,
+    Permission::PinIpfs,
+    Permission::ArweaveUpload,
+    Permission::PublishSite,
+    Permission::AdminQuotas,
+    Permission::AdminRetention,
+];
+
 /// Permissions every holder of `role` gets.
 pub fn role_permissions(role: Role) -> &'static [Permission] {
     match role {
-        Role::Admin => &Permission::ALL,
+        Role::Admin => &ADMIN,
         Role::Member => &[Permission::CreateSharedDrive],
         Role::Guest => &[],
     }
@@ -27,11 +45,10 @@ mod tests {
     use super::*;
 
     #[test]
-    fn admins_hold_every_permission_and_guests_none() {
-        assert_eq!(
-            permissions_for(&[Role::Admin]),
-            Permission::ALL.into_iter().collect()
-        );
+    fn admins_hold_every_permission_but_legal_hold_and_guests_none() {
+        let mut expected: BTreeSet<Permission> = Permission::ALL.into_iter().collect();
+        expected.remove(&Permission::AdminLegalHold);
+        assert_eq!(permissions_for(&[Role::Admin]), expected);
         assert!(permissions_for(&[Role::Guest]).is_empty());
     }
 

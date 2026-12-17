@@ -79,10 +79,13 @@ pub enum ErrorCode {
     /// The operation would take the tenant's stored plus reserved bytes over its limit, or the
     /// acting user's over their cap (507, quotas Q16). Nothing was stored.
     QuotaExceeded,
+    /// A legal hold or a minimum retention keeps the content (409, retention R6). Nothing was
+    /// deleted. The answer never names a hold.
+    Retained,
 }
 
 impl ErrorCode {
-    pub const ALL: [ErrorCode; 45] = [
+    pub const ALL: [ErrorCode; 46] = [
         ErrorCode::InvalidRequest,
         ErrorCode::Unauthenticated,
         ErrorCode::InsufficientScope,
@@ -128,6 +131,7 @@ impl ErrorCode {
         ErrorCode::ShardUnavailable,
         ErrorCode::TenantNotHere,
         ErrorCode::QuotaExceeded,
+        ErrorCode::Retained,
     ];
 
     pub fn as_str(self) -> &'static str {
@@ -177,6 +181,7 @@ impl ErrorCode {
             ErrorCode::ShardUnavailable => "shard_unavailable",
             ErrorCode::TenantNotHere => "tenant_not_here",
             ErrorCode::QuotaExceeded => "quota_exceeded",
+            ErrorCode::Retained => "retained",
         }
     }
 }
@@ -481,6 +486,15 @@ impl AppError {
         }
     }
 
+    /// 409 `retained`: the organization must keep the content (retention R6). The text is the
+    /// same whatever keeps it, so it never reveals a legal hold.
+    pub fn retained() -> Self {
+        Self::new(
+            ErrorCode::Retained,
+            "this content is kept by your organization's retention rules",
+        )
+    }
+
     /// 409 `confirmation_invalid`: the token was used, expired, or confirms another request
     /// (phase 6 C8). The detail never says which, so a token cannot be probed.
     pub fn confirmation_invalid() -> Self {
@@ -576,7 +590,9 @@ impl From<DomainError> for AppError {
             | DomainError::InvalidArweaveId
             | DomainError::InvalidAnchoringInterval { .. }
             | DomainError::InvalidSiteSlug(_)
-            | DomainError::InvalidSitePath(_) => ErrorCode::InvalidRequest,
+            | DomainError::InvalidSitePath(_)
+            | DomainError::InvalidRetentionPolicy(_)
+            | DomainError::InvalidLegalHold(_) => ErrorCode::InvalidRequest,
         };
         let detail = match &err {
             // The node ID is the caller's own; still, keep details generic.
@@ -833,6 +849,22 @@ mod tests {
         assert_eq!(AppError::slug_taken().code().as_str(), "slug_taken");
         let e: AppError = DomainError::InvalidSiteSlug("this slug is reserved").into();
         assert_eq!(e.code(), ErrorCode::InvalidRequest);
+    }
+
+    #[test]
+    fn a_retention_refusal_has_its_code_and_reveals_no_hold() {
+        let e = AppError::retained();
+        assert_eq!(e.code(), ErrorCode::Retained);
+        assert_eq!(e.code().as_str(), "retained");
+        assert_eq!(e.code().client_facing(), ErrorCode::Retained);
+        assert!(!e.detail().contains("hold"), "{}", e.detail());
+        assert!(e.extra().is_none() && e.retry_after().is_none());
+        for err in [
+            DomainError::InvalidRetentionPolicy("x"),
+            DomainError::InvalidLegalHold("x"),
+        ] {
+            assert_eq!(AppError::from(err).code(), ErrorCode::InvalidRequest);
+        }
     }
 
     #[test]

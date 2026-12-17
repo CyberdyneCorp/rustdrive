@@ -202,10 +202,18 @@ async fn a_second_org_is_selected_with_the_tenant_header() {
     let second = whoami_as(&h, "multi", Some(ORG_B)).await;
     assert_ne!(primary["tenant"], second["tenant"]);
     assert_eq!(second["roles"], json!(["admin"]), "org_roles of org B");
-    assert_eq!(
-        second["permissions"].as_array().unwrap().len(),
-        Permission::ALL.len()
-    );
+    // The role table's: legal holds count only when the token grants them (retention R9).
+    let mut implied: Vec<&str> = Permission::ALL.iter().map(|p| p.as_str()).collect();
+    implied.retain(|p| *p != Permission::AdminLegalHold.as_str());
+    let mut listed: Vec<&str> = second["permissions"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .map(|p| p.as_str().unwrap())
+        .collect();
+    implied.sort_unstable();
+    listed.sort_unstable();
+    assert_eq!(listed, implied);
 }
 
 #[tokio::test]

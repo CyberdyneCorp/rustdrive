@@ -345,7 +345,9 @@ mod tests {
         ] {
             assert!(names.contains(&name), "{name}: {names:?}");
         }
-        let needed = u32::try_from(names.len() + LOCK_HEADROOM).unwrap();
+        // `versions.prune` (retention R4) is sized for before it is registered.
+        let pruning = usize::from(!names.contains(&"versions.prune"));
+        let needed = u32::try_from(names.len() + pruning + LOCK_HEADROOM).unwrap();
         assert!(
             config.database.lock_connections >= needed,
             "{} singletons + {LOCK_HEADROOM} > {}",

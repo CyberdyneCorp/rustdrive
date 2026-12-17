@@ -32,8 +32,14 @@ Every query of the `AuthzPort` and of every repository is scoped to the caller's
 | `drive.storage.arweave_upload` | Archive a file's encrypted blob, or an anchor-only proof, to Arweave, charged to tenant credits (`/v1/files/{fileId}/arweave`, phase 6); also needs `write` access to the file | yes | no | no |
 | `drive.site.publish` | Publish, republish and unpublish a folder as a public website, the one way plaintext leaves Rustdrive (`/v1/folders/{folderId}/site`, phase 6); also needs `manage` access to the folder | yes | no | no |
 | `drive.admin.quotas` | Set and clear per-user storage caps, refresh the tenant's plan and read every user's usage (the tenant's limit itself is set only by operators) ([quotas.md](quotas.md)); also needs the `rustdrive:admin` scope | yes | no | no |
+| `drive.admin.retention` | Read and change retention policies: how long trash and old versions are kept, for the tenant, a drive or a folder. A drive's organizers do not get it, because a policy deletes other people's content; also needs the `rustdrive:admin` scope | yes | no | no |
+| `drive.admin.legal_hold` | Place, list and lift legal holds. It gives no access to the held content. It counts only when Pyloros grants it: `setup.py` gives it to the `admin` role, and an operator can move it to a role of its own ([below](#separating-legal-holds-from-administration)); also needs the `rustdrive:admin` scope | by default | no | no |
 
 A token's `org_permissions` can grant any of them on top of the table. A caller without the permission gets **403** `forbidden` and an `authz.denied` event (below).
+
+### Separating legal holds from administration
+
+`drive.admin.legal_hold` is the one permission the `admin` role does not imply in Rustdrive. To take it from administrators, create a role on the `rustdrive-service` client in Pyloros, grant it `drive.admin.legal_hold`, then remove the permission from `admin`. Do not use `member` or `guest`: `setup.py` resets what those grant. Later runs of `setup.py` keep the separation while some other role grants the permission; if no role does, they give it back to `admin`. Roles belong to the client, so the separation applies to every organization of the installation. A change counts from the user's next access token. Access keys and app passwords never carry the permission.
 
 ## Install permissions
 

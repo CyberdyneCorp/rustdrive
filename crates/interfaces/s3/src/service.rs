@@ -213,7 +213,8 @@ pub fn s3_error(err: &AppError) -> S3Error {
         C::NotFound | C::Quarantined | C::ContentDestroyed => S3ErrorCode::NoSuchKey,
         C::Unauthenticated | C::PasswordRequired => S3ErrorCode::InvalidAccessKeyId,
         // A rejecting upload hook's reason is the message (decision C13 of phase 5).
-        C::Forbidden | C::InsufficientScope | C::MissingOrg | C::HookRejected => {
+        // S3 answers `AccessDenied` for a locked object too (retention R20).
+        C::Forbidden | C::InsufficientScope | C::MissingOrg | C::HookRejected | C::Retained => {
             S3ErrorCode::AccessDenied
         }
         C::PreconditionFailed => S3ErrorCode::PreconditionFailed,
@@ -444,6 +445,7 @@ mod tests {
         let cases = [
             (AppError::not_found(), S3ErrorCode::NoSuchKey),
             (AppError::forbidden("no"), S3ErrorCode::AccessDenied),
+            (AppError::retained(), S3ErrorCode::AccessDenied),
             (
                 AppError::new(ErrorCode::Unavailable, "authz down"),
                 S3ErrorCode::ServiceUnavailable,

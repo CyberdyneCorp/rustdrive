@@ -207,8 +207,14 @@ mod tests {
     fn permissions_follow_the_role_table() {
         let grant = body(r#"{"org_roles":{"o1":["admin"]}}"#).grant_in("o1");
         assert_eq!(
-            grant.permissions.len(),
-            rustdrive_domain::Permission::ALL.len()
+            grant.permissions,
+            rustdrive_application::auth::roles::permissions_for(&[Role::Admin])
+        );
+        assert!(
+            !grant
+                .permissions
+                .contains(&rustdrive_domain::Permission::AdminLegalHold),
+            "a credential never places or lifts holds"
         );
     }
 }

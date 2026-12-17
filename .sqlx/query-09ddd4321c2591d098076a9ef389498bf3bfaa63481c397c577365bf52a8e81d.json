@@ -1,0 +1,32 @@
+{
+  "db_name": "PostgreSQL",
+  "query": "WITH place AS (\n                   SELECT n.id, n.kind, replace(n.id::text, '-', '') AS label,\n                          string_to_array(n.path::text, '.') AS above,\n                          string_to_array(p.path::text, '.') AS entered\n                   FROM nodes n\n                   JOIN nodes p ON p.tenant_id = n.tenant_id AND p.id = $3\n                   WHERE n.tenant_id = $1 AND n.id = $2\n               ), named AS (\n                   SELECT t.hold_id, replace(t.node_id::text, '-', '') AS label\n                   FROM legal_hold_targets t\n                   JOIN legal_holds h ON h.tenant_id = t.tenant_id AND h.id = t.hold_id\n                   WHERE t.tenant_id = $1 AND t.node_id IS NOT NULL\n                     AND (h.released_at IS NULL\n                          OR h.released_at > now() - rustdrive_release_grace())\n               )\n               INSERT INTO legal_hold_targets\n                   (tenant_id, hold_id, kind, node_id, derived, added_by, added_at)\n               SELECT DISTINCT $1::uuid, named.hold_id,\n                      CASE place.kind WHEN 'folder' THEN 'folder' ELSE 'file' END,\n                      place.id, true, $4::text, $5::timestamptz\n               FROM named, place\n               WHERE named.label = ANY (place.above)\n                 AND NOT EXISTS (\n                     SELECT 1 FROM named stays\n                     WHERE stays.hold_id = named.hold_id\n                       AND (stays.label = place.label OR stays.label = ANY (place.entered)))\n               RETURNING hold_id",
+  "describe": {
+    "columns": [
+      {
+        "ordinal": 0,
+        "name": "hold_id",
+        "type_info": "Uuid",
+        "origin": {
+          "Table": {
+            "table": "legal_hold_targets",
+            "name": "hold_id"
+          }
+        }
+      }
+    ],
+    "parameters": {
+      "Left": [
+        "Uuid",
+        "Uuid",
+        "Uuid",
+        "Text",
+        "Timestamptz"
+      ]
+    },
+    "nullable": [
+      false
+    ]
+  },
+  "hash": "09ddd4321c2591d098076a9ef389498bf3bfaa63481c397c577365bf52a8e81d"
+}

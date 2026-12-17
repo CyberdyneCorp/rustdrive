@@ -107,6 +107,9 @@ pub enum ErrorCode {
     /// 507: the write would take the organization past its storage limit or the caller past
     /// their storage cap. Nothing was stored; deleting files frees space.
     QuotaExceeded,
+    /// 409: the organization's retention rules keep this content, so it cannot be deleted for
+    /// good or made unreadable. Nothing was deleted.
+    Retained,
 }
 
 /// One place a document breaks its schema.

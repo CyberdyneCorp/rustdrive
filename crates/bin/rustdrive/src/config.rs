@@ -83,6 +83,11 @@ mod quotas;
 
 pub use quotas::{PlanSource, QuotasConfig, UsageConfig};
 
+// Retention and legal hold (change `retention-legal-hold-worm`).
+mod retention;
+
+pub use retention::RetentionConfig;
+
 pub use shards::{
     CatalogConfig, MoveConfig, ShardConfig, ShardConnection, TenancyConfig, WorkerConfig,
 };
@@ -144,6 +149,7 @@ pub struct Config {
     pub operator: OperatorConfig,
     pub quotas: QuotasConfig,
     pub usage: UsageConfig,
+    pub retention: RetentionConfig,
 }
 
 #[derive(Debug, Deserialize, Serialize)]
@@ -872,6 +878,7 @@ impl Config {
             webhooks: self.webhooks.settings(),
             sites: self.sites.settings(self.arweave.price_margin_percent),
             quotas: self.quotas.settings(),
+            retention: self.retention.settings(),
         }
     }
 
@@ -1011,6 +1018,7 @@ impl Config {
         self.ensure_phase9_settings()?;
         self.operator.ensure_valid()?;
         self.ensure_quota_settings()?;
+        self.ensure_retention_settings()?;
         self.ensure_resource_settings(roles)
     }
 

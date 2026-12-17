@@ -87,6 +87,8 @@ They pass when the shard's residency for the tenant is `departed` or `importing`
 
 **Partial deletes.** The gate checks the whole subtree before the first part (`app/usecases/tree/parts.rs:61`) and again before each later one. If a hold lands between two parts, the delete stops, what is left is preserved, and the hold reports the item as already partly deleted.
 
+**What the triggers do not stop.** They judge a deletion by the row as it is then. SQL that first changes what coverage is computed from (a version's `node_id` or `created_by`, a node's `path` or `quarantined`) and deletes afterwards gets past them. They are there for a path that forgot the gate, not against someone writing SQL as the API role; the paths that do reassign versions (the safe-save merge, P4) are gated in the application and covered by the path sweep (2.8).
+
 *Alternatives:* application check only (a new path silently bypasses it); triggers only (poor errors, and a batch fails on its first held row).
 
 ### R6. Refusal is `409 retained` and does not reveal the hold [Owner]
@@ -111,7 +113,7 @@ Trash is reversible and nothing is lost, so REST trash, S3 `DeleteObject` and We
 The WebDAV safe-save merge deletes a node for good, so it does not merge when either file is preserved; the delete trashes the backup as before that feature (`app/usecases/tree/safe_save.rs:75`).
 
 ### R9. Who places and lifts a hold [Owner]
-**Recommended:** a separate permission, `drive.admin.legal_hold`, granted to the admin role by default so it works on day one; organizations that separate duties move it to another role in Pyloros. One person places or lifts it, with a required reason and, to lift, the hold's name typed. It gives no read access to the content. Events `legal_hold.placed`, `legal_hold.changed` and `legal_hold.released` are audited and hidden from the feed and webhooks. Refused attempts are audited as `retention.refused`.
+**Recommended:** a separate permission, `drive.admin.legal_hold`, granted to the admin role by default so it works on day one; organizations that separate duties move it to another role in Pyloros. For that to be possible, Rustdrive's static role table leaves it out: only the token's `org_permissions` grant it, and `setup.py` gives it to `admin` unless another role already has it. Roles belong to the service client, so the move applies to the whole installation. One person places or lifts it, with a required reason and, to lift, the hold's name typed. It gives no read access to the content. Events `legal_hold.placed`, `legal_hold.changed` and `legal_hold.released` are audited and hidden from the feed and webhooks. Refused attempts are audited as `retention.refused`.
 The operator command line lists holds and cannot lift them.
 *Alternative:* two-person release; it can be added later without changing the data.
 
