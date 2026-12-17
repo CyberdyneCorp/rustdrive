@@ -97,7 +97,7 @@ All design questions raised while writing the changes are closed; see the decisi
 ## Backlog (not scheduled)
 
 - WORM storage (RustFS object lock) and minimum retention: the second release of `retention-legal-hold-worm`, not decided. A spike against the pinned RustFS and MinIO comes first (task group 7), then the owner's go or no-go. Retention policies and legal holds are done
-- Thumbnails and previews
+- Thumbnails and previews: proposed in [`thumbnails-previews`](openspec/changes/thumbnails-previews/design.md), waiting for the owner's decisions
 - AI metadata pipeline via the AminiLLM gateway: OCR, summaries, auto-tags, pgvector semantic search
 - Storage tiers and lifecycle rules (RustFS → IPFS/Filecoin/Arweave by folder policy)
 - C2PA provenance reading
