@@ -19,7 +19,7 @@ Architecture decisions relied on: D1 (ports), D2 and D3 (blobs), D4 (one binary)
 
 ### What was measured
 
-A throwaway prototype, not in the repository: the recommended decoders compiled to a WebAssembly module with **zero imports**, run by the repository's wasmtime (49.0.7) on an Apple-silicon laptop. Decode, shrink to 512 px and encode, one thread. A small server will be slower, so task 1.4 repeats it there.
+A throwaway prototype, not in the repository: the recommended decoders compiled to a WebAssembly module with **zero imports**, run by wasmtime 49.0.7, the version at the time, on an Apple-silicon laptop. Decode, shrink to 512 px and encode, one thread. A small server will be slower, so task 1.4 repeats it there.
 
 | Source | Time | Sandbox memory |
 | --- | --- | --- |
@@ -99,7 +99,7 @@ The hook sandbox is a separate process because tenants choose its code. Here the
 
 Release 1's module pulls in 24 crates, all MIT, Apache-2.0, BSD or Zlib.
 
-**Upgrade wasmtime first.** The pinned 49.0.7 (`Cargo.toml:144`) has six open advisories and no fix on its line: [RUSTSEC-2026-0634](https://rustsec.org/advisories/RUSTSEC-2026-0634.html), -0635, -0636, -0640, -0641 and -0643. That matters today for the `hooks` role, which runs tenants' code. **Recommended:** 48.0.11. It has the fixes, is a [long-term-support release](https://github.com/bytecodealliance/wasmtime/blob/main/docs/stability-release.md) (24 months; ordinary releases get 2), and needs Rust 1.95, within the workspace's 1.96; 50 and 51 need 1.97. CI has no advisory check, so group 1 adds one for the decoder's lock file and wasmtime.
+**wasmtime** is on 48.0.11 since PR #99: a [long-term-support release](https://github.com/bytecodealliance/wasmtime/blob/main/docs/stability-release.md) (24 months; ordinary releases get 2) without known advisories. `scripts/check_advisories.py` checks every lock file daily, so it covers the decoder's too.
 
 **Build.** The guest is a crate outside the workspace, with its own lock file. `build.rs` embeds the module named by an environment variable, which the image and CI set, so the product stays one binary. Without it (a plain `cargo build`) thumbnails are off and startup says so.
 

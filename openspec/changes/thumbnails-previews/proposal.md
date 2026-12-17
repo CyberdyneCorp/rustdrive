@@ -43,7 +43,7 @@ The grid view shows the same icon for every photo, so people open files one by o
 
 ## Impact
 
-- New adapter `crates/adapters/thumbnails-wasmtime` and its WebAssembly guest, built outside the workspace like the hook examples; `wasmtime` moves to its long-term-support line (design TH4), which also affects the `hooks` role.
+- New adapter `crates/adapters/thumbnails-wasmtime` and its WebAssembly guest, built outside the workspace like the hook examples. It uses the `wasmtime` the `hooks` role has (design TH4).
 - `crates/application`: port `ThumbnailRenderer`, `usecases/thumbnails/**`, the `thumbnail` job, `content/accounting.rs`, blob GC, key shredding. `crates/adapters/postgres`: `ThumbnailRepo`, manifest rule. Shard migration `1500`.
 - REST (two routes, one field), OpenAPI, client, TUI, web; `deploy/image/Dockerfile`; CI; metrics contract and dashboard.
 - Docs: `docs/thumbnails.md` (new), `docs/api/{files,share-links}.md`, operations, privacy, keys, quotas, retention, `docs/ops/{gc,upgrades,coolify}.md`, architecture, ROADMAP.
