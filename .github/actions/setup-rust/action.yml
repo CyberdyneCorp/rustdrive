@@ -7,6 +7,14 @@ runs:
     - name: Install toolchain from rust-toolchain.toml
       shell: bash
       run: rustup toolchain install --no-self-update && rustc --version && cargo --version
+    # Full debug information is most of a target directory: a build without a warm cache filled the
+    # runner's disk. Line tables keep file and line in backtraces. Set before the cache step, whose
+    # key includes the CARGO_ variables.
+    - name: Keep debug information small
+      shell: bash
+      run: |
+        echo "CARGO_PROFILE_DEV_DEBUG=line-tables-only" >> "$GITHUB_ENV"
+        echo "CARGO_PROFILE_TEST_DEBUG=line-tables-only" >> "$GITHUB_ENV"
     # The cache key already includes the job ID and the toolchain, so jobs do not overwrite each other.
     - name: Cache cargo
       uses: Swatinem/rust-cache@d1527c8f67ef9af357290475d4af4b0fab8f12e0 # v2.9.3
