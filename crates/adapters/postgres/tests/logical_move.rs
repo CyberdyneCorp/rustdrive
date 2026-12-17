@@ -76,6 +76,8 @@ const ROLE: &str = "rustdrive_replication";
 
 /// How long a replication step may take before the test fails.
 const WAIT: Duration = Duration::from_secs(180);
+/// How long a copied table may lack its slot before the mover gives the move up (`SLOTLESS_MIN_GRACE`).
+const SLOTLESS: Duration = Duration::from_secs(30);
 
 static SERIAL: tokio::sync::Mutex<()> = tokio::sync::Mutex::const_new(());
 
@@ -1474,6 +1476,11 @@ async fn stale_sync_slot(source: &Shard, destination: &Shard, m: &ReplicatedMove
 /// its start) and comes back. The sync completes, the subscription enabled again whenever a
 /// worker error stopped it (as `syncing` does, within its restarts), and the tenant's rows
 /// arrive whole.
+///
+/// Rarely the crash falls between the drop of a table's slot on the source and its recorded
+/// `ready`: the table then stays `finished` without a slot, which nothing on the server repairs.
+/// The mover aborts such a move (`slotless`); here the sync counts as over once the state has
+/// lasted, and the teardown must still leave nothing.
 #[tokio::test]
 async fn a_subscriber_crash_mid_sync_completes_with_bounded_restarts() {
     let test = "a_subscriber_crash_mid_sync_completes_with_bounded_restarts";
@@ -1496,12 +1503,17 @@ async fn a_subscriber_crash_mid_sync_completes_with_bounded_restarts() {
         assert!(control(&subscriber_ctl, "start").await);
         exec(&destination.url, "DROP TRIGGER lm_slow ON groups").await;
         let deadline = Instant::now() + WAIT;
-        let mut restarts = 0;
-        loop {
+        let (mut restarts, mut slotless) = (0, None);
+        let whole = loop {
             let p = r.progress(&m).await.unwrap();
             assert_eq!((p.apply_errors, p.slot_lost), (0, false), "{p:?}");
             if p.all_ready() {
-                break;
+                break true;
+            }
+            if !p.enabled || p.copied_without_slot().is_empty() {
+                slotless = None;
+            } else if slotless.get_or_insert_with(Instant::now).elapsed() > SLOTLESS {
+                break false;
             }
             if !p.enabled {
                 restarts += 1;
@@ -1510,8 +1522,10 @@ async fn a_subscriber_crash_mid_sync_completes_with_bounded_restarts() {
             }
             assert!(Instant::now() < deadline, "tables not ready: {p:?}");
             tokio::time::sleep(Duration::from_millis(500)).await;
+        };
+        if whole {
+            assert_same_rows(&source, &destination, m.tenant).await;
         }
-        assert_same_rows(&source, &destination, m.tenant).await;
         teardown_both(&r, &m).await;
         assert_nothing_left(&r).await;
     };
