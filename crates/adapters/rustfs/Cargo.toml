@@ -12,7 +12,9 @@ workspace = true
 
 [dependencies]
 async-trait = "0.1.92"
-aws-sdk-s3 = "1.163.0"
+# Without the default feature `rustls`, which pulls in the hyper 0.14 stack with unmaintained
+# versions of rustls and h2; `default-https-client` is the current one.
+aws-sdk-s3 = { version = "1.163.0", default-features = false, features = ["default-https-client", "http-1x", "rt-tokio", "sigv4a"] }
 aws-smithy-types = "1.9.5"
 bytes = "1.12.2"
 futures = "0.3.34"

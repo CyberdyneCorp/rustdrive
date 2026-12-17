@@ -539,3 +539,22 @@ async fn page_tokens_do_not_cross_tenants_and_expire() {
     assert_eq!(reply.status, StatusCode::GONE);
     assert_eq!(reply.problem_code(), "cursor_expired");
 }
+
+/// Regression (RUSTSEC-2026-0650): `serde_json` read a string under its private key for raw values
+/// as JSON of its own, with the nesting limit starting again at each level, so a small body
+/// overflowed the stack and ended the process. Without the fix this test aborts.
+#[test]
+fn json_nested_through_raw_values_is_refused() {
+    let mut nested = "1".to_owned();
+    for _ in 0..400 {
+        let (open, close) = ("[".repeat(120), "]".repeat(120));
+        let text = format!("{open}{nested}{close}")
+            .replace('\\', "\\u005c")
+            .replace('"', "\\u0022");
+        if text.len() > 64 * 1024 * 1024 {
+            break;
+        }
+        nested = format!(r#"{{"$serde_json::private::RawValue":"{text}"}}"#);
+    }
+    assert!(serde_json::from_str::<Value>(&nested).is_err());
+}

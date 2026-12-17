@@ -1,0 +1,30 @@
+name: Advisories
+
+# Known security advisories of the locked crates (scripts/check_advisories.py). On a pull request
+# only when dependencies change, so that a new advisory does not stop unrelated work; every day on
+# main, so that one is noticed without a change.
+
+on:
+  pull_request:
+    paths:
+      - "**/Cargo.lock"
+      - scripts/check_advisories.py
+      - .github/workflows/advisories.yml
+  schedule:
+    - cron: "29 6 * * *"
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+concurrency:
+  group: advisories-${{ github.ref }}
+  cancel-in-progress: true
+
+jobs:
+  advisories:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 10
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+      - run: python3 scripts/check_advisories.py

@@ -67,7 +67,7 @@ tracing = "0.1.44"
 tracing-subscriber = { version = "0.3.23", features = ["env-filter", "fmt", "json"] }
 # Data
 serde = { version = "1.0.229", features = ["derive"] }
-serde_json = "1.0.154"
+serde_json = "1.0.157"
 serde_json_canonicalizer = "0.4.1"
 time = { version = "0.3.55", features = ["serde", "formatting", "parsing", "macros"] }
 uuid = { version = "1.29.3", features = ["serde"] }
@@ -132,8 +132,8 @@ dav-server = { version = "0.12.0", default-features = false, features = ["proppa
 # `keyring` stays in crates/client/Cargo.toml, where W1-CLIENT declared it.
 rmcp = { version = "3.12.1", default-features = false, features = ["server", "transport-streamable-http-server"] }
 schemars = { version = "1.2.3", features = ["uuid1"] }
-# Phase 5 (events and hooks). wasmtime 49 is the newest release whose rust-version (1.96.0)
-# matches the workspace's; 50 and later need 1.97. Only the features the sandbox uses: the
+# Phase 5 (events and hooks). wasmtime 48 is a long-term-support release, with security fixes for
+# 24 months (an ordinary release gets 2); stay on such a line. 50 and later need Rust 1.97. Only the features the sandbox uses: the
 # component model, cranelift, async host calls, fuel and epochs (always built in); no GC
 # proposals, no pooling allocator, no on-disk cache. The hooks role links `wasi:cli`,
 # `wasi:io`, `wasi:clocks` and `wasi:random` from wasmtime-wasi's preview 2 only.
@@ -141,8 +141,8 @@ rustdrive-hooks-protocol = { version = "0.1.0", path = "crates/adapters/hooks-pr
 rustdrive-hooks-wasmtime = { version = "0.1.0", path = "crates/adapters/hooks-wasmtime" }
 rustdrive-hooks-client = { version = "0.1.0", path = "crates/adapters/hooks-client" }
 rustdrive-egress = { version = "0.1.0", path = "crates/adapters/egress" }
-wasmtime = { version = "=49.0.7", default-features = false, features = ["anyhow", "async", "cranelift", "component-model", "parallel-compilation", "runtime", "std"] }
-wasmtime-wasi = { version = "=49.0.7", default-features = false, features = ["p2"] }
+wasmtime = { version = "=48.0.11", default-features = false, features = ["anyhow", "async", "cranelift", "component-model", "parallel-compilation", "runtime", "std"] }
+wasmtime-wasi = { version = "=48.0.11", default-features = false, features = ["p2"] }
 tokio-util = { version = "0.7.20", features = ["codec"] }
 # The console's tables end a cut cell with an ellipsis at a grapheme boundary (crates/tui).
 unicode-segmentation = "1.13.3"
