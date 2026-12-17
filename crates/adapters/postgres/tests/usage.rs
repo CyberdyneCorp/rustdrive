@@ -484,6 +484,92 @@ async fn restored_and_deleted_versions_keep_the_counters_exact() {
     assert_eq!(usage_support::drift(&db.url).await, Vec::<String>::new());
 }
 
+/// Pruning (retention R4) releases each deleted version's blob and bytes, and leaves a held
+/// file alone, on PostgreSQL's clock and triggers.
+#[tokio::test]
+async fn pruned_versions_keep_the_counters_exact() {
+    use rustdrive_application::jobs::SingletonTask;
+
+    let Some(db) = shard_db().await else { return };
+    let s = services(&db);
+    let (ctx, root) = sign_in(&s, "alice").await;
+    let mut files = Vec::new();
+    for name in ["free.txt", "held.txt"] {
+        let new = target_from(Some(root), Some(name.into()), None).unwrap();
+        let file = put(&s, &ctx, new, b"first").await.node.id;
+        for data in [b"second".as_slice(), b"third", b"fourth"] {
+            put(&s, &ctx, target_from(None, None, Some(file)).unwrap(), data).await;
+        }
+        files.push(file);
+    }
+    let tenant = ctx.tenant.as_uuid();
+    for sql in [
+        "INSERT INTO retention_policies (tenant_id, id, revision, version_keep_last,
+                                         effective_at, created_by, created_at)
+         VALUES ($1, gen_random_uuid(), 1, 2, '2026-01-01', 'admin', '2026-01-01')",
+        "INSERT INTO legal_holds (tenant_id, id, name, reason, placed_by)
+         VALUES ($1, '00000000-0000-4000-8000-000000000001', 'Case', 'litigation', 'admin')",
+        "INSERT INTO legal_hold_targets (tenant_id, hold_id, kind, node_id, added_by)
+         SELECT tenant_id, '00000000-0000-4000-8000-000000000001', 'file', id, 'admin'
+         FROM nodes WHERE tenant_id = $1 AND name = 'held.txt'",
+    ] {
+        sqlx::query(sql)
+            .bind(tenant)
+            .execute(db.pool())
+            .await
+            .unwrap();
+    }
+    let interval = std::time::Duration::from_hours(1);
+    let prune = versions::VersionPrune::new(s.uow.clone(), s.clock.clone(), interval).with_batch(1);
+
+    prune.tick(&mut Always).await.unwrap();
+
+    let left: Vec<(uuid::Uuid, i64)> = sqlx::query_as(
+        "SELECT node_id, count(*) FROM versions WHERE tenant_id = $1 GROUP BY node_id",
+    )
+    .bind(tenant)
+    .fetch_all(db.pool())
+    .await
+    .unwrap();
+    let left: std::collections::BTreeMap<_, _> = left.into_iter().collect();
+    assert_eq!(left[&files[0].as_uuid()], 2);
+    assert_eq!(left[&files[1].as_uuid()], 4, "held");
+    // 5 + 6 + 5 + 6 bytes held, 5 + 6 left of the other.
+    assert_eq!(tenant_bytes(&db, ctx.tenant).await, (22 + 11, 0));
+    assert_eq!(usage_support::drift(&db.url).await, Vec::<String>::new());
+    let wrong_counts: i64 = sqlx::query_scalar(
+        "SELECT count(*) FROM blobs b WHERE refcount <>
+             (SELECT count(*) FROM versions v WHERE v.blob_id = b.id)",
+    )
+    .fetch_one(db.pool())
+    .await
+    .unwrap();
+    assert_eq!(wrong_counts, 0);
+    let events: i64 = sqlx::query_scalar(
+        "SELECT count(*) FROM events WHERE kind = 'version.deleted' AND audited
+           AND actor_id IS NULL AND payload->>'reason' = 'version_retention'",
+    )
+    .fetch_one(db.pool())
+    .await
+    .unwrap();
+    assert_eq!(events, 2);
+}
+
+/// A singleton lock that is never lost.
+#[derive(Debug)]
+struct Always;
+
+#[async_trait::async_trait]
+impl rustdrive_application::ports::singleton_lock::SingletonGuard for Always {
+    async fn still_held(&mut self) -> bool {
+        true
+    }
+
+    async fn release(self: Box<Self>) -> Result<(), rustdrive_application::AppError> {
+        Ok(())
+    }
+}
+
 // --- the race near the limit (task 2.8) -------------------------------------------------------
 
 /// The use cases over `db`, fakes outside PostgreSQL.

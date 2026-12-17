@@ -480,7 +480,7 @@ async fn emptying_the_trash_with_an_item_trashed_before_its_folder_deletes_both(
 
     let items = tree::empty_trash(&w.services, &alice, drive).await.unwrap();
 
-    assert_eq!(items, 2);
+    assert_eq!((items.items, items.kept), (2, 0));
     assert!(!w.exists(p.id).await && !w.exists(x).await);
     assert_eq!(w.refcount(blob).await, 0);
     assert_eq!(w.events("trash.emptied").await, 1);
@@ -548,7 +548,8 @@ async fn a_shared_drive_member_cannot_delete_or_empty_the_trash() {
     assert_eq!(
         tree::empty_trash(&w.services, &olga, team.id)
             .await
-            .unwrap(),
+            .unwrap()
+            .items,
         1
     );
     assert!(!w.exists(doc.id).await);
@@ -585,6 +586,73 @@ async fn the_purge_deletes_expired_trash_with_a_fake_clock() {
             .await,
         1
     );
+}
+
+/// Regression (retention R4): the purge read the 100 oldest expired items and stopped when it
+/// could delete none, so 150 held ones stopped it for every other tenant of the shard.
+#[tokio::test]
+async fn held_trash_does_not_stop_the_purge_of_another_tenant() {
+    use rustdrive_application::jobs::SingletonTask;
+
+    let Some(w) = world().await else { return };
+    let alice = w.sign_in("alice").await;
+    let (_, root) = w.home(&alice).await;
+    let seeded = "INSERT INTO nodes (tenant_id, id, drive_id, parent_id, kind, name, path, depth,
+                                     created_by, trashed_at, trashed_by, trash_root_id)
+                  SELECT p.tenant_id, i.id, p.drive_id, p.id, 'folder', 'old ' || i.n,
+                         p.path || text2ltree(replace(i.id::text, '-', '')), p.depth + 1,
+                         'alice', '2026-01-01'::timestamptz + i.n * interval '1 second',
+                         'alice', i.id
+                  FROM nodes p, (SELECT n, gen_random_uuid() AS id
+                                 FROM generate_series(1, $2) n) i
+                  WHERE p.id = $1";
+    let trash = |root: NodeId, count: i32| {
+        sqlx::query(seeded)
+            .bind(root.as_uuid())
+            .bind(count)
+            .execute(w.db.pool())
+    };
+    trash(root, 150).await.unwrap();
+    for sql in [
+        "INSERT INTO legal_holds (tenant_id, id, name, reason, placed_by)
+         VALUES ($1, '00000000-0000-4000-8000-000000000001', 'Case', 'litigation', 'admin')",
+        "INSERT INTO legal_hold_targets (tenant_id, hold_id, kind, node_id, added_by)
+         SELECT tenant_id, '00000000-0000-4000-8000-000000000001', 'drive', id, 'admin'
+         FROM nodes WHERE tenant_id = $1 AND parent_id IS NULL",
+    ] {
+        let hold = sqlx::query(sql).bind(alice.tenant.as_uuid());
+        hold.execute(w.db.pool()).await.unwrap();
+    }
+    // The other tenant's item is the newest of all.
+    let zoe = Caller {
+        org: OrgId::new("other"),
+        subject: SubjectId::new("zoe"),
+        roles: BTreeSet::from([Role::Member]),
+    };
+    let other = w.provisioner.resolve(&zoe).await.unwrap();
+    let home = RequestContext {
+        tenant: other,
+        subject: zoe.subject,
+        ..alice.clone()
+    };
+    let (_, home) = w.home(&home).await;
+    trash(home, 151).await.unwrap();
+    sqlx::query(
+        "DELETE FROM nodes WHERE tenant_id = $1 AND name LIKE 'old %' AND name <> 'old 151'",
+    )
+    .bind(other.as_uuid())
+    .execute(w.db.pool())
+    .await
+    .unwrap();
+
+    let (uow, clock) = (w.services.uow.clone(), w.clock.clone());
+    let purge = TrashPurge::new(uow, clock, w.services.settings.trash_retention);
+    purge.tick(&mut Held(usize::MAX)).await.unwrap();
+
+    let left = "SELECT count(*) FROM nodes WHERE trashed_at IS NOT NULL";
+    assert_eq!(w.count(left).await, 150, "only the held items are left");
+    let deleted = "SELECT count(*) FROM events WHERE kind = 'file.deleted'";
+    assert_eq!(w.count(deleted).await, 1);
 }
 
 #[tokio::test]

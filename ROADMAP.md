@@ -41,7 +41,7 @@ Phase 4 (4–5 weeks) runs as three parallel changes. Phase 5 does not depend on
 | 8 · Tenant sharding | `phase-8-tenant-sharding` | 3 wk (after phase 7) | Tenant-per-shard PostgreSQL with a catalog database (not Citus), routing and a database-enforced tenant gate, per-shard workers, events and replicas, onboarding placement, fenced tenant move with verification, shard operations, two-shard Helm and kind topology; the online move is recommended for phase 9 | Isolation sweep and routing probe pass on two shards; a shard outage affects only its tenants; a tenant moves under load with no lost writes, cursor continuity and `audit verify` passing |
 | 9 · Online tenant move | `phase-9-online-tenant-move` | 2–3 wk (after phase 8) | Online tenant move with PostgreSQL logical replication: a per-move publication with a tenant row filter (no `TRUNCATE`) and a subscription copy and stream the tenant while it writes; a short, capped fence reusing phase 8's gate, drain and cut-over; verification before, under and after the fence on phase 8's checksums; DDL lockout during moves; replication prerequisites probe with fallback to the fenced move; least-privilege replication role over verified TLS; no orphaned slots or publications; lag and WAL-retention metrics; drop of the legacy shard tables | Online moves under load with fence p99 < 2 s (max 5 s), no lost writes, exactly-once webhooks, cursor continuity and `audit verify` passing; chaos (subscriber killed, slot over its limit, mover killed) leaves no replication object; no other tenant's row reaches the destination |
 
-Product changes after phase 9 extend earlier phases without a new phase row: `visual-refresh` (the CLI and web look) and `tui-console`, which turns phase 4c's TUI into an operations console (Home, Files, Activity, Admin and Operator sections, every `/v1/admin/*` area) and adds the read-only operator API `/v1/operator/*` over phase 8 and 9 data, off by default and behind the install permission `drive.operator.read` ([docs/tui.md](docs/tui.md), [docs/ops/operator-api.md](docs/ops/operator-api.md)). `quotas-usage-metering` adds storage quotas per tenant (from the organization's Pyloros plan) and per user, enforced on every interface, with usage counters, warnings, daily snapshots and their screens in the web app, the CLI and the TUI ([docs/quotas.md](docs/quotas.md)).
+Product changes after phase 9 extend earlier phases without a new phase row: `visual-refresh` (the CLI and web look) and `tui-console`, which turns phase 4c's TUI into an operations console (Home, Files, Activity, Admin and Operator sections, every `/v1/admin/*` area) and adds the read-only operator API `/v1/operator/*` over phase 8 and 9 data, off by default and behind the install permission `drive.operator.read` ([docs/tui.md](docs/tui.md), [docs/ops/operator-api.md](docs/ops/operator-api.md)). `quotas-usage-metering` adds storage quotas per tenant (from the organization's Pyloros plan) and per user, enforced on every interface, with usage counters, warnings, daily snapshots and their screens in the web app, the CLI and the TUI ([docs/quotas.md](docs/quotas.md)). The first release of `retention-legal-hold-worm` adds retention policies for trash and versions by tenant, drive and folder, and legal holds that no interface, administrator or background job deletes past ([docs/retention.md](docs/retention.md)).
 
 A phase marked done is archived under `openspec/changes/archive/`. Verification tasks of an archived phase that need something CI or the repository does not have yet (the `PYLOROS_READ_TOKEN` secret, a person with desktop WebDAV clients, a nightly fuzz job) are tracked, word for word, in `openspec/changes/verification-backlog`.
 
@@ -64,6 +64,7 @@ Each capability is introduced by exactly one change. Later phases add new capabi
 | `phase-8-tenant-sharding` | `tenant-sharding`, `tenant-move`, `shard-operations` |
 | `phase-9-online-tenant-move` | `online-tenant-move`, `shard-replication` |
 | `quotas-usage-metering` | `quotas`, `usage-metering`, `web-usage` |
+| `retention-legal-hold-worm` (first release) | `retention`, `legal-hold`, `web-retention` |
 
 ## Risk commitments by phase
 
@@ -95,7 +96,7 @@ All design questions raised while writing the changes are closed; see the decisi
 
 ## Backlog (not scheduled)
 
-- Trash and version retention policies, legal hold, WORM (RustFS object lock)
+- WORM storage (RustFS object lock) and minimum retention: the second release of `retention-legal-hold-worm`, not decided. A spike against the pinned RustFS and MinIO comes first (task group 7), then the owner's go or no-go. Retention policies and legal holds are done
 - Thumbnails and previews
 - AI metadata pipeline via the AminiLLM gateway: OCR, summaries, auto-tags, pgvector semantic search
 - Storage tiers and lifecycle rules (RustFS → IPFS/Filecoin/Arweave by folder policy)

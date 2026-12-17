@@ -1,0 +1,26 @@
+{
+  "db_name": "PostgreSQL",
+  "query": "SELECT rustdrive_trash_expired(tenant_id, id, path, trashed_at, $3, $4)\n                      AS \"expired!\"\n               FROM nodes WHERE tenant_id = $1 AND id = $2 AND trash_root_id = id",
+  "describe": {
+    "columns": [
+      {
+        "ordinal": 0,
+        "name": "expired!",
+        "type_info": "Bool",
+        "origin": "Expression"
+      }
+    ],
+    "parameters": {
+      "Left": [
+        "Uuid",
+        "Uuid",
+        "Timestamptz",
+        "Float8"
+      ]
+    },
+    "nullable": [
+      null
+    ]
+  },
+  "hash": "bdedcb47d1e4aa5d74957efc8eef0be9858d49d12e9150e98ecaa072660668d4"
+}

@@ -16,6 +16,8 @@ pub struct AuditEntry {
     /// Hex `SHA-256(prev_hash ‖ canonical_json(entry))`.
     pub entry_hash: String,
     pub actor: Option<String>,
+    /// `restricted` for an entry the caller may read nothing of but its place in the chain:
+    /// those about legal holds need `drive.admin.legal_hold`.
     pub action: String,
     pub target: Option<String>,
     #[schema(value_type = Object)]

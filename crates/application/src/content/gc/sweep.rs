@@ -5,7 +5,7 @@
 //! names the same key, and deletes the row. A crash after the object delete leaves the row
 //! `collecting` for the next pass; deleting a missing object again succeeds.
 
-use std::sync::{Mutex, MutexGuard, PoisonError};
+use std::sync::{Arc, Mutex, MutexGuard, PoisonError};
 use std::time::Duration;
 
 use async_trait::async_trait;
@@ -18,6 +18,7 @@ use crate::error::AppError;
 use crate::jobs::SingletonTask;
 use crate::ports::blob_repo::GcBlob;
 use crate::ports::singleton_lock::SingletonGuard;
+use crate::retention::AutomaticDeletion;
 
 /// Pause between two passes (streams.md S8).
 const INTERVAL: Duration = Duration::from_mins(5);
@@ -31,6 +32,7 @@ pub struct BlobGc {
     /// the window at the takeover never counts again what the previous holder counted; the
     /// revivals between its last pass and the takeover go uncounted.
     revivals_from: Mutex<Timestamp>,
+    automatic: Option<Arc<AutomaticDeletion>>,
 }
 
 impl BlobGc {
@@ -42,7 +44,15 @@ impl BlobGc {
         Self {
             deps,
             revivals_from,
+            automatic: None,
         }
+    }
+
+    /// Runs dry while `automatic` is stopped. Every worker sets it.
+    #[must_use]
+    pub fn with_automatic(mut self, automatic: Arc<AutomaticDeletion>) -> Self {
+        self.automatic = Some(automatic);
+        self
     }
 
     /// One run over every candidate, page by page: the claim step, then (unless in dry-run
@@ -56,43 +66,19 @@ impl BlobGc {
         if self.deps.settings.mode == GcMode::Off {
             return Ok(GcReport::default());
         }
-        let now = self.deps.clock.now();
+        let deps = self
+            .deps
+            .for_pass(self.automatic.as_ref(), Self::NAME)
+            .await?;
+        let now = deps.clock.now();
         let mut report = GcReport {
-            dry_run: self.deps.dry_run(),
+            dry_run: deps.dry_run(),
             revived: self.count_revivals(now).await?,
             ..GcReport::default()
         };
-        let walked = self.walk(guard, now, &mut report).await;
+        let walked = walk(&deps, guard, now, &mut report).await;
         report.record(PassEnd::of(&walked));
         walked.map(|_| report)
-    }
-
-    /// Pages through the candidates with a cursor, so held ones (which stay marked) are passed
-    /// over instead of filling every page. Stops after a short page (`true`), or once `guard`
-    /// reports the lock lost (`false`).
-    async fn walk(
-        &self,
-        mut guard: Option<&mut dyn SingletonGuard>,
-        now: Timestamp,
-        report: &mut GcReport,
-    ) -> Result<bool, AppError> {
-        let mut after = None;
-        loop {
-            let (page, next) = claim_page(&self.deps, now, after).await?;
-            report.absorb(page);
-            if !report.dry_run {
-                collect_all(&self.deps, report).await?;
-            }
-            after = next;
-            if let Some(guard) = guard.as_deref_mut()
-                && !guard.still_held().await
-            {
-                return Ok(false);
-            }
-            if after.is_none() {
-                return Ok(true);
-            }
-        }
     }
 
     /// Counts the blobs revived since the previous count, up to `now`, and moves the window
@@ -136,6 +122,34 @@ impl SingletonTask for BlobGc {
             *self.revivals_from() = self.deps.clock.now();
         } else {
             clear_gc_gauges();
+        }
+    }
+}
+
+/// Pages through the candidates with a cursor, so held ones (which stay marked) are passed
+/// over instead of filling every page. Stops after a short page (`true`), or once `guard`
+/// reports the lock lost (`false`).
+async fn walk(
+    deps: &GcDeps,
+    mut guard: Option<&mut dyn SingletonGuard>,
+    now: Timestamp,
+    report: &mut GcReport,
+) -> Result<bool, AppError> {
+    let mut after = None;
+    loop {
+        let (page, next) = claim_page(deps, now, after).await?;
+        report.absorb(page);
+        if !report.dry_run {
+            collect_all(deps, report).await?;
+        }
+        after = next;
+        if let Some(guard) = guard.as_deref_mut()
+            && !guard.still_held().await
+        {
+            return Ok(false);
+        }
+        if after.is_none() {
+            return Ok(true);
         }
     }
 }

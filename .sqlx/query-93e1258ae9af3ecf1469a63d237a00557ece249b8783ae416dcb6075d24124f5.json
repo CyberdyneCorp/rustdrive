@@ -1,0 +1,57 @@
+{
+  "db_name": "PostgreSQL",
+  "query": "SELECT n.tenant_id, n.id, n.trashed_at AS \"trashed_at!\" FROM nodes n\n               WHERE n.trash_root_id = n.id AND NOT n.purging\n                 AND n.trashed_at < $1::timestamptz - make_interval(secs => least($2::float8,\n                         (SELECT min(p.trash_days) * 86400::float8 FROM retention_policies p\n                          WHERE p.cancelled_at IS NULL AND p.effective_at <= $1)))\n                 AND ($3::timestamptz IS NULL\n                      OR (n.trashed_at >= $3 AND (n.trashed_at, n.tenant_id, n.id) > ($3, $4, $5)))\n                 AND n.tenant_id IN (SELECT tenant_id FROM tenant_residency WHERE state = 'active')\n                 AND rustdrive_trash_expired(n.tenant_id, n.id, n.path, n.trashed_at, $1, $2)\n                 AND NOT (rustdrive_tenant_preserved(n.tenant_id, rustdrive_release_grace())\n                          AND rustdrive_subtree_preserved(n.tenant_id, n.id,\n                                                          rustdrive_release_grace()))\n               ORDER BY n.trashed_at, n.tenant_id, n.id\n               LIMIT $6",
+  "describe": {
+    "columns": [
+      {
+        "ordinal": 0,
+        "name": "tenant_id",
+        "type_info": "Uuid",
+        "origin": {
+          "Table": {
+            "table": "nodes",
+            "name": "tenant_id"
+          }
+        }
+      },
+      {
+        "ordinal": 1,
+        "name": "id",
+        "type_info": "Uuid",
+        "origin": {
+          "Table": {
+            "table": "nodes",
+            "name": "id"
+          }
+        }
+      },
+      {
+        "ordinal": 2,
+        "name": "trashed_at!",
+        "type_info": "Timestamptz",
+        "origin": {
+          "Table": {
+            "table": "nodes",
+            "name": "trashed_at"
+          }
+        }
+      }
+    ],
+    "parameters": {
+      "Left": [
+        "Timestamptz",
+        "Float8",
+        "Timestamptz",
+        "Uuid",
+        "Uuid",
+        "Int8"
+      ]
+    },
+    "nullable": [
+      false,
+      false,
+      true
+    ]
+  },
+  "hash": "93e1258ae9af3ecf1469a63d237a00557ece249b8783ae416dcb6075d24124f5"
+}

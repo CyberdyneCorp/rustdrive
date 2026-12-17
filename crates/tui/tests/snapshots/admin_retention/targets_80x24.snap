@@ -1,0 +1,68 @@
+termite snapshot v1 80x24
+-- text
+| ◆ rustdrive  console                                   admin   ◐ dark   ? help |
+| 1 Home  2 Files  3 Activity  4 Admin                                           |
+|━━━━━━━━━━━━━━━━━━━━━━━━━━━━━╸━━━━━━━╺━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━|
+| Jobs  Keys  Groups  Audit  Egress  Webhooks  Hooks  Credits  IPFS  Buckets  Acc|
+| Retention  t adds targets, u lifts the hold, h goes back to the holds          |
+|                                                                                |
+|   Policies   ▸ Legal holds                                                     |
+| Targets of Case 2026-114                                                       |
+| Kind   ID                                   Note             Added       By    |
+| folder 0195f3a0-1111-7abc-8000-0000000000c1                  01-01 01:00 erin  |
+| user   bob                                                   01-01 01:00 erin  |
+| file   0195f3a0-4444-7abc-8000-0000000000c4 added by a move  01-01 02:00 bob   |
+|                                                                                |
+|                                                                                |
+|                                                                                |
+|                                                                                |
+|                                                                                |
+|                                                                                |
+|                                                                                |
+|                                                                                |
+| 1 of 3                                                                         |
+|                                                                                |
+|                                                                                |
+| j down   k up   g g top   G bottom   r Reload   s Sort by the next column   f… |
+-- styles
+|ABBBBBBBBBBBCCCCCCCCCAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAADDDDDDDEEEEEEEEEEEEEEEEEA|
+|FFFFFFFFFFFFFFFFFFFFFFFFFFFFFGGGGGGGGGHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHH|
+|IIIIIIIIIIIIIIIIIIIIIIIIIIIIIIJJJJJJJIIIIIIIIIIIIIIIIIIIIIIIIIIIIIIIIIIIIIIIIIII|
+|HFFFFHHFFFFHHFFFFFFHHFFFFFHHFFFFFFHHFFFFFFFFHHFFFFFHHFFFFFFFHHFFFFHHFFFFFFFHHFFF|
+|HKKKKKKKKKFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFHHHHHHHHHH|
+|HHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHH|
+|HFFFFFFFFFFFFFKKKKKKKKKKKKKKKKHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHH|
+|HFFFFFFFFFFFLLLLLLLLLLLLLHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHH|
+|HLLLLLLLLLLLLLLLLLLLLLLLLLLLLLLLLLLLLLLLLLLLLLLLLLLLLLLLLLLLLLLLLLLLLLLLLLLLLLLH|
+|HMMMMMMNMMMMMMMMMMMMMMMMMMMMMMMMMMMMMMMMMMMMNNNNNNNNNNNNNNNNNNOOOOOOOOOOONOOOONH|
+|HNNNNNNNLLLNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNFFFFFFFFFFFNFFFFNH|
+|HNNNNNNNLLLLLLLLLLLLLLLLLLLLLLLLLLLLLLLLLLLLNFFFFFFFFFFFFFFFNNFFFFFFFFFFFNFFFNNH|
+|HHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHH|
+|HHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHH|
+|HHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHH|
+|HHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHH|
+|HHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHH|
+|HHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHH|
+|HHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHH|
+|HHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHH|
+|HFFFFFFHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHH|
+|HHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHH|
+|HHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHH|
+|ABEEEEEEEEBEEEEEEBBBEEEEEEEBEEEEEEEEEEBEEEEEEEEEEBEEEEEEEEEEEEEEEEEEEEEEEEEEEBPA|
+-- legend
+A fg=default bg=#12141c
+B fg=#8f97fb bg=#12141c bold
+C fg=#9ba2b4 bg=#12141c bold
+D fg=#0e1016 bg=#8f97fb bold
+E fg=#9ba2b4 bg=#12141c
+F fg=#9ba2b4 bg=#0e1016
+G fg=cyan bg=idx(4) bold
+H fg=default bg=#0e1016
+I fg=idx(8) bg=#0e1016
+J fg=cyan bg=#0e1016
+K fg=#8f97fb bg=#0e1016 bold
+L fg=#e6e8ef bg=#0e1016 bold
+M fg=#e6e8ef bg=#232750 bold
+N fg=#e6e8ef bg=#0e1016
+O fg=#9ba2b4 bg=#232750 bold
+P fg=#e6e8ef bg=#12141c

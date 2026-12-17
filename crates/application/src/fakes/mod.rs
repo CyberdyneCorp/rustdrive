@@ -94,6 +94,7 @@ mod site_snapshot_repo;
 mod usage_repo;
 mod usage_reports;
 // Retention and legal hold.
+mod retention_due;
 mod retention_repo;
 
 use std::collections::{BTreeMap, BTreeSet};
@@ -530,6 +531,10 @@ impl Tx for FakeTx {
     }
 
     fn retention(&mut self) -> &mut dyn crate::ports::RetentionRepo {
+        self
+    }
+
+    fn retention_due(&mut self) -> &mut dyn crate::ports::RetentionDue {
         self
     }
 

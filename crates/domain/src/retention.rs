@@ -5,6 +5,9 @@
 //! the rule, then the tenant's, then the installation's behavior: the configured trash period,
 //! and no version pruning. A version is due for pruning only when every rule in force says so.
 
+use std::collections::BTreeMap;
+use std::time::Duration;
+
 use crate::Timestamp;
 use crate::error::DomainError;
 use crate::ids::{NodeId, PolicyId, SubjectId, TenantId};
@@ -15,6 +18,14 @@ pub enum TrashPeriod {
     Days(u32),
     /// Never purged.
     Forever,
+}
+
+impl TrashPeriod {
+    /// The installation's period (`drive.trash_retention_days`), in whole days.
+    pub fn of_installation(period: Duration) -> Self {
+        let days = period.as_secs() / (24 * 60 * 60);
+        Self::Days(u32::try_from(days).unwrap_or(u32::MAX))
+    }
 }
 
 /// What a policy belongs to.
@@ -224,6 +235,88 @@ impl PolicyChange {
             };
             with(self.old).is_shortened_by(&with(self.new))
         })
+    }
+}
+
+/// The rules of every policy of a tenant and where their folders are: enough to resolve any of
+/// the scopes and to judge a change of one of them.
+#[derive(Debug, Clone, PartialEq, Eq, Default)]
+pub struct PolicyMap {
+    rules: BTreeMap<PolicyScope, PolicyRules>,
+    /// A folder's way up: itself first, its drive's root last.
+    places: BTreeMap<NodeId, Vec<NodeId>>,
+}
+
+impl PolicyMap {
+    /// `places` holds the way up of each folder in `rules`, and of any other folder the map is
+    /// asked about.
+    pub fn new(
+        rules: impl IntoIterator<Item = ScopedRules>,
+        places: impl IntoIterator<Item = Vec<NodeId>>,
+    ) -> Self {
+        let rules = rules.into_iter().map(|r| (r.scope, r.rules)).collect();
+        let places = places.into_iter();
+        Self {
+            rules,
+            places: places
+                .filter_map(|place| place.first().copied().map(|node| (node, place)))
+                .collect(),
+        }
+    }
+
+    /// The scopes on the way from `scope` up to the tenant, itself first.
+    fn way_up(&self, scope: PolicyScope) -> Vec<PolicyScope> {
+        let folders = scope.folder().and_then(|f| self.places.get(&f));
+        let folders = folders.into_iter().flatten();
+        folders
+            .map(|f| PolicyScope::Folder(*f))
+            .chain([PolicyScope::Tenant])
+            .collect()
+    }
+
+    fn with_rules(&self, scopes: &[PolicyScope]) -> Vec<ScopedRules> {
+        let found = scopes.iter().filter_map(|scope| {
+            let rules = *self.rules.get(scope)?;
+            Some(ScopedRules {
+                scope: *scope,
+                rules,
+            })
+        });
+        found.collect()
+    }
+
+    /// The rules `scope` follows.
+    pub fn effective(&self, scope: PolicyScope, installation: TrashPeriod) -> EffectivePolicy {
+        EffectivePolicy::resolve(&self.with_rules(&self.way_up(scope)), installation)
+    }
+
+    /// Whether giving `scope` the rules `new` can delete anything sooner, at the scope or at a
+    /// policy below it ([`PolicyChange::is_shortening`]).
+    pub fn is_shortened_by(
+        &self,
+        scope: PolicyScope,
+        new: PolicyRules,
+        installation: TrashPeriod,
+    ) -> bool {
+        let change = PolicyChange {
+            scope,
+            old: self.rules.get(&scope).copied().unwrap_or_default(),
+            new,
+        };
+        let others = self.rules.keys().copied().filter(|other| *other != scope);
+        let affected: Vec<Surroundings> = [scope]
+            .into_iter()
+            .chain(others)
+            .filter_map(|affected| {
+                let way = self.way_up(affected);
+                let at = way.iter().position(|s| *s == scope)?;
+                Some(Surroundings {
+                    below: self.with_rules(&way[..at]),
+                    above: self.with_rules(&way[at + 1..]),
+                })
+            })
+            .collect();
+        change.is_shortening(&affected, installation)
     }
 }
 
@@ -448,6 +541,72 @@ mod tests {
             !change.is_shortening(&[overridden], INSTALLATION),
             "a folder with its own rule is unaffected"
         );
+    }
+
+    fn node(n: u128) -> NodeId {
+        NodeId::from_uuid(Uuid::from_u128(n))
+    }
+
+    /// Folder 3 is in 2, which is in the drive root 1; folder 4 is in the root.
+    fn map(policies: &[(PolicyScope, PolicyRules)]) -> PolicyMap {
+        let ways: [&[u128]; 4] = [&[1], &[2, 1], &[3, 2, 1], &[4, 1]];
+        PolicyMap::new(
+            policies.iter().map(|(s, r)| scoped(*s, *r)),
+            ways.map(|way| way.iter().map(|n| node(*n)).collect()),
+        )
+    }
+
+    #[test]
+    fn a_scope_follows_the_policies_on_its_way_up() {
+        let map = map(&[
+            (PolicyScope::Tenant, rules(Some(Days(60)), None, Some(90))),
+            (folder(2), rules(Some(Days(365)), None, None)),
+            (folder(4), rules(None, Some(3), None)),
+        ]);
+        let of = |scope| {
+            let e = map.effective(scope, INSTALLATION);
+            let last = e.version_keep_last.map(|v| v.value);
+            (e.trash.value, e.trash.source, last)
+        };
+        let tenant = RuleSource::Policy(PolicyScope::Tenant);
+        let contracts = RuleSource::Policy(folder(2));
+        assert_eq!(of(folder(3)), (Days(365), contracts, None));
+        assert_eq!(of(folder(4)), (Days(60), tenant, Some(3)));
+        assert_eq!(of(PolicyScope::Tenant), (Days(60), tenant, None));
+    }
+
+    #[test]
+    fn a_change_is_a_shortening_when_any_scope_below_keeps_less() {
+        let map = map(&[
+            (folder(2), rules(None, None, Some(30))),
+            (folder(3), rules(None, Some(5), None)),
+            (folder(4), rules(Some(Days(7)), None, None)),
+        ]);
+        let shortens = |scope, new| map.is_shortened_by(scope, new, INSTALLATION);
+        assert!(
+            shortens(folder(2), PolicyRules::default()),
+            "folder 3 loses the 30 days it inherits"
+        );
+        assert!(!shortens(folder(4), PolicyRules::default()), "back to 30");
+        assert!(!shortens(
+            PolicyScope::Tenant,
+            rules(Some(Days(90)), None, None)
+        ));
+        assert!(
+            shortens(PolicyScope::Tenant, rules(None, Some(50), None)),
+            "a first version rule, for everything without its own"
+        );
+        assert!(
+            shortens(folder(1), rules(Some(Days(8)), None, None)),
+            "only folder 4 has its own trash period"
+        );
+    }
+
+    #[test]
+    fn the_installations_period_counts_whole_days() {
+        let of = |secs| TrashPeriod::of_installation(Duration::from_secs(secs));
+        assert_eq!(of(30 * 86_400), Days(30));
+        assert_eq!(of(86_399), Days(0));
     }
 
     #[test]

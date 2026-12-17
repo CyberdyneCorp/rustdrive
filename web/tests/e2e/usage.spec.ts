@@ -1,7 +1,7 @@
-import { expect, test, type Page, type Route } from '@playwright/test';
+import { expect, test, type Route } from '@playwright/test';
 import { writeFile } from 'node:fs/promises';
-import { resolve } from 'node:path';
 import { APP_ORIGIN } from './env.ts';
+import { SHOT_SCALE, shoot } from './shots.ts';
 
 /**
  * Storage quotas in the browser (web-usage spec): the shell's usage bar and warning banner, a
@@ -13,7 +13,6 @@ import { APP_ORIGIN } from './env.ts';
  */
 
 const GB = 1024 ** 3;
-const SHOTS = process.env.WEB_SHOTS_DIR;
 
 function usage(tenantPercent: number, tenantLevel: number, cap: { used: number; cap: number; level: number } | null = null) {
 	return {
@@ -28,20 +27,7 @@ function usage(tenantPercent: number, tenantLevel: number, cap: { used: number; 
 const json = (route: Route, body: unknown, status = 200) =>
 	route.fulfill({ status, contentType: status >= 400 ? 'application/problem+json' : 'application/json', body: JSON.stringify(body), headers: { 'access-control-allow-origin': APP_ORIGIN } });
 
-/** Shows a presentable name in the session bar (the fake user's name is an XSS probe). */
-async function shoot(page: Page, name: string): Promise<void> {
-	if (!SHOTS) return;
-	await page.evaluate(() => {
-		for (const node of document.querySelectorAll('.session-bar *')) {
-			if (node.children.length > 0 || !node.textContent) continue;
-			if (node.textContent.length > 20) node.textContent = 'Ada Lovelace';
-			else if (node.textContent === '<S') node.textContent = 'AL';
-		}
-	});
-	await page.screenshot({ path: resolve(SHOTS, name) });
-}
-
-test.use({ viewport: { width: 1440, height: 900 }, deviceScaleFactor: SHOTS ? 2 : 1 });
+test.use({ viewport: { width: 1440, height: 900 }, deviceScaleFactor: SHOT_SCALE });
 
 test('the bar and a dismissible banner at 85 % of the cap, a permanent banner at 100 % of the organization', async ({ page }) => {
 	let figures = usage(62, 0, { used: 8.5, cap: 10, level: 80 });

@@ -6,12 +6,17 @@
 //! grants, so only the canned ACL `private`, which asks for nothing the grants do not already
 //! give, is accepted (as a no-op).
 //!
+//! So are the parts of object lock and versioning that arrive with a supported operation
+//! ([`refuse_object_lock`], [`refuse_bypass`], [`refuse_version`]; retention R20): a client that
+//! asks for a lock, or deletes one version, must not believe it got what it asked for. What an
+//! organization must keep is kept by its legal holds and policies, which S3 does not show.
+//!
 //! Owned by W2-S3-WRITE; `tests/write.rs` checks `PutBucketPolicy`,
 //! `PutObjectLockConfiguration` and the ACL headers of `PutObject`, `CopyObject` and
 //! `CreateMultipartUpload`.
 
 use s3s::dto::ObjectCannedACL;
-use s3s::{S3Error, S3ErrorCode, S3Result, s3_error};
+use s3s::{S3Error, S3ErrorCode, S3Request, S3Result, s3_error};
 
 /// `501 NotImplemented` for `operation`, used by the supported operations whose bodies have not
 /// landed yet.
@@ -67,6 +72,66 @@ pub fn refuse_acl(acl: RequestedAcl<'_>) -> S3Result<()> {
     Ok(())
 }
 
+/// The headers that lock an object: mode, retain-until date and legal hold.
+const OBJECT_LOCK: &str = "x-amz-object-lock-";
+/// The header that deletes despite a governance lock, whatever its value.
+const BYPASS: &str = "x-amz-bypass-governance-retention";
+
+/// Whether the s3s input of a write names an object lock, from a header or from the field of a
+/// browser form (`PostObject`).
+macro_rules! names_object_lock {
+    ($input:expr) => {
+        $input.object_lock_mode.is_some()
+            || $input.object_lock_retain_until_date.is_some()
+            || $input.object_lock_legal_hold_status.is_some()
+    };
+}
+pub(crate) use names_object_lock;
+
+/// `501 NotImplemented` when the write asks for an object lock: `named` in its input
+/// ([`names_object_lock`]), or with any other `x-amz-object-lock-*` header.
+pub fn refuse_object_lock<T>(req: &S3Request<T>, named: bool) -> S3Result<()> {
+    if named || carries(req, OBJECT_LOCK) {
+        return Err(s3_error!(
+            NotImplemented,
+            "object lock is not supported: no x-amz-object-lock-* headers"
+        ));
+    }
+    Ok(())
+}
+
+/// `501 NotImplemented` when the delete asks to bypass a governance lock.
+pub fn refuse_bypass<T>(req: &S3Request<T>) -> S3Result<()> {
+    if carries(req, BYPASS) {
+        return Err(s3_error!(
+            NotImplemented,
+            "object lock is not supported: no x-amz-bypass-governance-retention header"
+        ));
+    }
+    Ok(())
+}
+
+/// `501 NotImplemented` when a delete names a version, except `null`, which is how S3 names
+/// the object of a bucket without versioning.
+pub fn refuse_version(version_id: Option<&str>) -> S3Result<()> {
+    if version_id.is_some_and(|id| id != "null") {
+        return Err(s3_error!(
+            NotImplemented,
+            "versions are not deleted over S3: no versionId other than null"
+        ));
+    }
+    Ok(())
+}
+
+/// Whether a header of the request starts with `prefix`, or a query parameter does: SDKs move
+/// `x-amz-*` headers into the query of a presigned URL.
+fn carries<T>(req: &S3Request<T>, prefix: &str) -> bool {
+    let matches = |name: &str| name.to_ascii_lowercase().starts_with(prefix);
+    let query = req.uri.query().unwrap_or_default();
+    let mut parameters = query.split('&').filter_map(|pair| pair.split('=').next());
+    req.headers.keys().any(|name| matches(name.as_str())) || parameters.any(matches)
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -75,6 +140,16 @@ mod tests {
         RequestedAcl {
             canned,
             grants: [None, grant, None, None],
+        }
+    }
+
+    #[test]
+    fn only_the_null_version_may_be_named() {
+        assert!(refuse_version(None).is_ok());
+        assert!(refuse_version(Some("null")).is_ok());
+        for named in ["", "v1", "NULL"] {
+            let code = refuse_version(Some(named)).err().map(|e| e.code().clone());
+            assert_eq!(code, Some(S3ErrorCode::NotImplemented), "{named:?}");
         }
     }
 

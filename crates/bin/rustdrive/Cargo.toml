@@ -48,6 +48,8 @@ time.workspace = true
 tokio = { workspace = true, features = ["full"] }
 tracing.workspace = true
 uuid.workspace = true
+# The hashes of an audit export (`admin retention recheck`).
+hex.workspace = true
 tracing-subscriber = { workspace = true, features = ["json", "env-filter"] }
 # Phase 7 (S13): traces over OTLP/HTTP and Sentry error reports, both off unless configured.
 opentelemetry.workspace = true

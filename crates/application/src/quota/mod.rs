@@ -86,6 +86,11 @@ impl<'a> Meter<'a> {
             at,
         }
     }
+
+    /// When the change happens.
+    pub fn at(&self) -> Timestamp {
+        self.at
+    }
 }
 
 /// `bytes` as a counter delta.

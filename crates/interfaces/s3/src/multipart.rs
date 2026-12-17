@@ -32,7 +32,7 @@ use s3s::{S3Error, S3ErrorCode, S3Request, S3Response, S3Result, s3_error};
 
 use crate::auth;
 use crate::service::{Routed, S3Gateway, s3_error};
-use crate::unsupported::{refuse_acl, requested_acl};
+use crate::unsupported::{names_object_lock, refuse_acl, refuse_object_lock, requested_acl};
 use crate::write::{
     bucket, content_length, copy_source, log_metadata_failure, object_etag, parse_tagging,
     plaintext_body, request_body, user_metadata,
@@ -49,6 +49,7 @@ pub async fn create_multipart_upload(
 ) -> S3Result<S3Response<CreateMultipartUploadOutput>> {
     let principal = auth::principal(gateway, &req).await?;
     let gateway = &gateway.route(&principal).await?;
+    refuse_object_lock(&req, names_object_lock!(req.input))?;
     let input = req.input;
     refuse_acl(requested_acl!(input))?;
     let bucket = bucket(gateway, &principal, &input.bucket).await?;

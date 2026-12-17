@@ -17,6 +17,8 @@ export class DriveTrashVM {
 	notFound = $state(false);
 	failures = $state<OperationFailure[]>([]);
 	busy = $state(false);
+	/** Items the last "Empty trash" left, because the organization's retention rules keep them. */
+	kept = $state(0);
 
 	readonly selection = new DriveSelection();
 	readonly errors: ErrorPresenterVM;
@@ -37,6 +39,7 @@ export class DriveTrashVM {
 	}
 
 	async open(driveId: string): Promise<void> {
+		if (driveId !== this.drive?.id) this.kept = 0;
 		await this.errors.run(async () => {
 			try {
 				const drive = await this.#api.getDrive(driveId);
@@ -77,11 +80,16 @@ export class DriveTrashVM {
 	async emptyTrash(): Promise<void> {
 		const drive = this.drive;
 		if (!drive || !this.canDeletePermanently) return;
-		const done = await this.errors.run(async () => {
-			await this.#api.emptyTrash(drive.id);
-			return true;
-		});
-		if (done) await this.open(drive.id);
+		this.kept = 0;
+		this.failures = [];
+		const emptied = await this.errors.run(() => this.#api.emptyTrash(drive.id));
+		if (!emptied) return;
+		await this.open(drive.id);
+		this.kept = emptied.kept;
+	}
+
+	dismissKept(): void {
+		this.kept = 0;
 	}
 
 	dismissFailures(): void {
@@ -105,6 +113,7 @@ export class DriveTrashVM {
 		const items = this.selectedItems;
 		if (!drive || items.length === 0) return;
 		this.busy = true;
+		this.kept = 0;
 		try {
 			this.failures = await forEachItem(items, operation);
 			this.selection.clear();

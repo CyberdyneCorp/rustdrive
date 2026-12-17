@@ -3,3 +3,4 @@
 
 pub mod issuer;
 pub mod node;
+pub mod office;

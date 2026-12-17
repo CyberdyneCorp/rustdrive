@@ -4758,6 +4758,7 @@ dependencies = [
  "clap",
  "figment",
  "futures",
+ "hex",
  "http-body-util",
  "metrics",
  "metrics-exporter-prometheus",

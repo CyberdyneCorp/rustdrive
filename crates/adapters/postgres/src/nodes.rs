@@ -988,52 +988,6 @@ impl TreeRepo for PgTx {
         Ok(purging)
     }
 
-    /// Only tenants `active` on this shard (phase 8, T5; see `residency.rs`). Two reads, each
-    /// an index walk: the purging nodes (`nodes_purging`), then the oldest expired trash roots
-    /// (`nodes_trash_expiry`) up to the rest of `limit`.
-    async fn trash_roots_before(
-        &mut self,
-        cutoff: Timestamp,
-        limit: u16,
-    ) -> Result<Vec<(TenantId, NodeId)>, AppError> {
-        let purging = sqlx::query!(
-            r#"SELECT tenant_id, id FROM nodes
-               WHERE purging
-                 AND tenant_id IN (SELECT tenant_id FROM tenant_residency WHERE state = 'active')
-               LIMIT $1"#,
-            i64::from(limit),
-        )
-        .fetch_all(self.conn())
-        .await
-        .map_err(db_err)?;
-        let mut due: Vec<(TenantId, NodeId)> = purging
-            .into_iter()
-            .map(|r| (TenantId::from_uuid(r.tenant_id), NodeId::from_uuid(r.id)))
-            .collect();
-        let rest = usize::from(limit).saturating_sub(due.len());
-        if rest == 0 {
-            return Ok(due);
-        }
-        let expired = sqlx::query!(
-            r#"SELECT tenant_id, id FROM nodes
-               WHERE trash_root_id = id AND trashed_at < $1 AND NOT purging
-                 AND tenant_id IN (SELECT tenant_id FROM tenant_residency WHERE state = 'active')
-               ORDER BY trashed_at
-               LIMIT $2"#,
-            cutoff,
-            i64::try_from(rest).unwrap_or(i64::MAX),
-        )
-        .fetch_all(self.conn())
-        .await
-        .map_err(db_err)?;
-        due.extend(
-            expired
-                .into_iter()
-                .map(|r| (TenantId::from_uuid(r.tenant_id), NodeId::from_uuid(r.id))),
-        );
-        Ok(due)
-    }
-
     async fn quarantine(&mut self, tenant: TenantId, id: NodeId) -> Result<(), AppError> {
         set_quarantined(self.conn(), tenant, id, true).await
     }

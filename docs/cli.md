@@ -166,7 +166,7 @@ $ rustdrive --json mv drive:/inbox/report-2026.pdf drive:/inbox/old.pdf
 }
 ```
 
-`rm` moves files and folders to the trash. `--permanent` deletes them instead, which cannot be undone: it asks for confirmation on a terminal and, when nobody can answer (a script, a pipe), refuses unless `--yes` is given. A drive's root cannot be removed.
+`rm` moves files and folders to the trash. `--permanent` deletes them instead, which cannot be undone: it asks for confirmation on a terminal and, when nobody can answer (a script, a pipe), refuses unless `--yes` is given. A drive's root cannot be removed. Content your organization must keep ([retention](retention.md)) can go to the trash but not be deleted: `--permanent` then fails with exit 1, `Conflict: this content is kept by your organization's retention rules` (`code` `retained` with `--json`), and nothing in the folder is deleted.
 
 ```console
 $ rustdrive rm drive:/inbox/notes.txt

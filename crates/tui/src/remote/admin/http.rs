@@ -4,6 +4,7 @@
 //! (`crate::remote::http::test_server`).
 
 mod convert;
+mod retention;
 #[cfg(test)]
 mod tests;
 
@@ -32,10 +33,11 @@ use uuid::Uuid;
 use super::export::NewFile;
 use super::types::{
     AccessKey, Anchoring, AuditEntry, BindingChange, BucketAlias, CreatedKey, CreatedWebhook,
-    Credits, Delivery, Egress, Exported, Group, HookBinding, HookComponent, HookRun, HookSample,
-    HookTest, Job, JobQuery, JobsHealth, KeyStatus, KeysHealth, Member, NewAccessKey, Page,
-    Pinning, PinningForm, Rotation, Shred, Site, UsageOverview, UserUsage, Verdict, Webhook,
-    WebhookForm,
+    Credits, Delivery, Egress, Exported, Group, HeldTarget, Hold, HoldChange, HoldOn, HookBinding,
+    HookComponent, HookRun, HookSample, HookTest, Job, JobQuery, JobsHealth, KeyStatus, KeysHealth,
+    Member, NewAccessKey, NewHold, Page, Pinning, PinningForm, Policy, PolicyChange, PolicyOutcome,
+    PolicyPreview, PolicyScope, Rotation, Rules, Shred, Site, UsageOverview, UserUsage, Verdict,
+    Webhook, WebhookForm,
 };
 use super::{AdminRemote, local};
 use crate::remote::RemoteResult;
@@ -476,6 +478,54 @@ impl AdminRemote for HttpRemote {
 
     async fn refresh_plan(&self) -> RemoteResult<()> {
         Ok(self.client().await?.refresh_plan().await?)
+    }
+
+    async fn list_policies(&self) -> RemoteResult<Vec<Policy>> {
+        retention::policies(self).await
+    }
+
+    async fn policy(&self, scope: PolicyScope) -> RemoteResult<Policy> {
+        retention::get_policy(self, scope).await
+    }
+
+    async fn preview_policy(
+        &self,
+        scope: PolicyScope,
+        rules: Rules,
+    ) -> RemoteResult<PolicyPreview> {
+        retention::preview(self, scope, rules).await
+    }
+
+    async fn put_policy(&self, change: PolicyChange) -> RemoteResult<PolicyOutcome> {
+        retention::put_policy(self, change).await
+    }
+
+    async fn cancel_policy_change(&self, scope: PolicyScope) -> RemoteResult<()> {
+        retention::cancel_change(self, scope).await
+    }
+
+    async fn list_holds(&self, lifted: bool, token: Option<String>) -> RemoteResult<Page<Hold>> {
+        retention::holds(self, lifted, token).await
+    }
+
+    async fn place_hold(&self, hold: NewHold) -> RemoteResult<HoldChange> {
+        retention::place(self, hold).await
+    }
+
+    async fn hold_targets(
+        &self,
+        hold: Uuid,
+        token: Option<String>,
+    ) -> RemoteResult<Page<HeldTarget>> {
+        retention::targets(self, hold, token).await
+    }
+
+    async fn add_hold_targets(&self, hold: Uuid, targets: Vec<HoldOn>) -> RemoteResult<HoldChange> {
+        retention::add_targets(self, hold, targets).await
+    }
+
+    async fn lift_hold(&self, hold: Uuid, name: String, reason: String) -> RemoteResult<Hold> {
+        retention::lift(self, hold, name, reason).await
     }
 }
 

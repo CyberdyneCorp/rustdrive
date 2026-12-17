@@ -198,6 +198,16 @@ pub struct ContentQuery {
     pub version_id: Option<Uuid>,
 }
 
+/// `DELETE /v1/trash`: what happened to the items that were in the trash.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize, ToSchema)]
+#[serde(rename_all = "camelCase")]
+pub struct EmptiedTrash {
+    /// Items deleted for good; a folder trashed as a whole counts once.
+    pub deleted: u64,
+    /// Items left in the trash because the organization's retention rules keep them.
+    pub kept: u64,
+}
+
 /// `GET /v1/trash` and `DELETE /v1/trash`.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, IntoParams)]
 #[serde(rename_all = "camelCase")]

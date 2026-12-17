@@ -207,6 +207,22 @@ jobs:
         run: |
           scripts/run_named_tests.sh --require RUSTDRIVE_TEST_DATABASE_URL --require RUSTDRIVE_CONFORMANCE_ENDPOINT \
             rustdrive metadata_versions three_versions_and_a_restore_keep_metadata_labels_and_annotations
+      # Retention's first release: every deletion path against held content in PostgreSQL, a held
+      # file through a served node's REST, S3 and WebDAV, an upgrade that changes nothing, and the
+      # restore drill of docs/ops/sharding/backups.md. The gate's other parts: the deletion-path
+      # script in the dependency-direction job, the online move in online-move.yml.
+      - name: Retention exit gate (retention tasks 6.2, 6.3)
+        env:
+          RUSTDRIVE_CONFORMANCE_ENDPOINT: http://127.0.0.1:9000
+        run: |
+          scripts/run_named_tests.sh --require RUSTDRIVE_TEST_DATABASE_URL rustdrive-postgres deletion_paths \
+            every_deletion_path_treats_held_content_as_the_table_says
+          scripts/run_named_tests.sh --require RUSTDRIVE_TEST_DATABASE_URL rustdrive-postgres retention_upgrade \
+            an_upgrade_without_policies_changes_nothing
+          scripts/run_named_tests.sh --require RUSTDRIVE_TEST_DATABASE_URL --require RUSTDRIVE_CONFORMANCE_ENDPOINT \
+            rustdrive retention_gate a_held_file_survives_every_deletion_over_rest_s3_and_webdav
+          scripts/run_named_tests.sh --require RUSTDRIVE_TEST_DATABASE_URL --require RUSTDRIVE_CONFORMANCE_ENDPOINT \
+            rustdrive retention_restore a_restore_to_before_a_hold_loses_nothing_that_was_held
       # Bounded inside the job so that a hung test fails the step with its log kept (a job
       # cancelled at timeout-minutes loses it); cargo names tests running over 60 s.
       - run: timeout --signal=INT 40m cargo test --locked --workspace --no-fail-fast
@@ -390,6 +406,8 @@ jobs:
       - run: python3 scripts/check_plaintext_boundary.py
       # Quotas (Q9): a version's blob reference and its usage bytes change together.
       - run: python3 scripts/check_version_accounting.py
+      # Retention (R5): every way content can be deleted is registered with its gate.
+      - run: python3 scripts/check_deletion_paths.py
 
   openspec:
     runs-on: ubuntu-24.04

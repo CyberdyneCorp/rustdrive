@@ -510,3 +510,29 @@ async fn shutdown_ends_every_stream() {
     let (status, _, _) = api.refused("", ALICE).await;
     assert_eq!(status, StatusCode::SERVICE_UNAVAILABLE);
 }
+
+/// Retention R6: holds, policy changes and refusals are pushed to nobody, and cannot be asked
+/// for.
+#[tokio::test]
+async fn retention_decisions_are_never_pushed() {
+    let kinds = [
+        EventKind::LegalHoldPlaced,
+        EventKind::LegalHoldChanged,
+        EventKind::LegalHoldReleased,
+        EventKind::RetentionRefused,
+        EventKind::RetentionPolicyChanged,
+    ];
+    let api = api();
+    let (_, root) = api.world.personal_drive("alice").await;
+    let mut reader = api.watch("", ALICE, None).await;
+    for kind in kinds {
+        let actor = Some(SubjectId::new("alice"));
+        let event = NewEvent::new(api.world.tenant(), kind, actor).node(&root);
+        api.commit(event.field("name", "Case 7")).await;
+        let (status, problem, _) = api.refused(&format!("kinds={kind}"), ALICE).await;
+        assert_eq!(status, StatusCode::BAD_REQUEST, "{kind}: {problem}");
+    }
+    api.rename(&root, "after").await;
+    let message = reader.change().await;
+    assert_eq!(new_name(&message), "after", "the first change pushed");
+}

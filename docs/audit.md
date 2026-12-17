@@ -12,6 +12,8 @@ An audit entry comes from an event that was written in the same transaction as t
 | An MCP tool call refused for a missing scope or permission (phase 4b) | `mcp.tool_denied` |
 | Permanent deletion of a file or a version (a large folder: one `file.deleted` per part of at most 500 nodes, `partial` until the last) | `file.deleted`, `version.deleted` |
 | Emptying the trash (each item also gets its `file.deleted`, `reason: trash_emptied`) | `trash.emptied` |
+| Placing, extending and lifting a legal hold, also when content moves out of a held folder ([retention](retention.md#who-learns-about-a-hold)) | `legal_hold.placed`, `legal_hold.changed`, `legal_hold.released` |
+| A deletion refused, or skipped, because a legal hold keeps the content | `retention.refused` |
 | A quarantined upload the virus scan flagged and deleted (with the signature name) | `file.infected` |
 | A quarantined upload never scanned in time, deleted by the quarantine sweep | `file.quarantine_expired` |
 | Shared-drive membership changes | `drive.member_added`, `drive.member_removed` |
@@ -200,6 +202,8 @@ Each audit endpoint needs the `rustdrive:admin` scope and the `drive.admin.audit
 | `POST /v1/admin/audit/verify` with `{"from": 1, "anchors": true}` | `VerifyAuditReport`: `ok`, `entriesChecked`, `checkpointsChecked`, `checkedThrough`, `firstFailedSeq`, `reason`, and `anchors` (`status` `ok`/`failed`/`unchecked`, `checked`, `mismatched`, `missing`) when the anchor step ran. `anchors` in the request works like `--anchors`/`--no-anchors`; omitted, the step runs when anchoring is enabled. A failed anchor step makes `ok` false; an unchecked one leaves `ok` to the chain. |
 | `GET /v1/admin/audit/anchoring?pageSize=&pageToken=` | The anchoring setting and one page of the tenant's anchors, newest first (needs the admin role too) |
 | `PUT /v1/admin/audit/anchoring` with `{"enabled": true, "intervalMinutes": 60}` | Changes the setting (needs the admin role too); audited as `audit.anchoring_updated` |
+
+Legal holds are confidential ([retention](retention.md#who-learns-about-a-hold)). A caller without `drive.admin.legal_hold` gets the entries about them, in the list and in the export, with `action: "restricted"`, no actor, no target and an empty payload; `seq`, the hashes and `at` stay, so the chain's links can still be followed. Verifying checks every entry for every caller. For a copy that can restore lost holds, export with the permission ([recheck after a restore](ops/sharding/backups.md#legal-holds-after-a-restore)).
 
 Verify and export write `admin.audit_verified` and `admin.audit_exported` entries themselves.
 

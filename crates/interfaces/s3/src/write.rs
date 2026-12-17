@@ -36,7 +36,9 @@ use s3s::{S3Error, S3ErrorCode, S3Request, S3Response, S3Result, s3_error};
 
 use crate::auth;
 use crate::service::{Routed, S3Gateway, s3_error};
-use crate::unsupported::{refuse_acl, requested_acl};
+use crate::unsupported::{
+    names_object_lock, refuse_acl, refuse_bypass, refuse_object_lock, refuse_version, requested_acl,
+};
 
 /// The MIME type of an object sent without `Content-Type`.
 pub(crate) const DEFAULT_MIME_TYPE: &str = "application/octet-stream";
@@ -53,6 +55,7 @@ pub async fn put_object(
 ) -> S3Result<S3Response<PutObjectOutput>> {
     let principal = auth::principal(gateway, &req).await?;
     let gateway = &gateway.route(&principal).await?;
+    refuse_object_lock(&req, names_object_lock!(req.input))?;
     let input = req.input;
     refuse_acl(requested_acl!(input))?;
     let bucket = bucket(gateway, &principal, &input.bucket).await?;
@@ -148,6 +151,7 @@ pub async fn copy_object(
 ) -> S3Result<S3Response<CopyObjectOutput>> {
     let principal = auth::principal(gateway, &req).await?;
     let gateway = &gateway.route(&principal).await?;
+    refuse_object_lock(&req, names_object_lock!(req.input))?;
     let input = req.input;
     refuse_unsupported_copy(&input)?;
     let source = copy_source(gateway, &principal, &input.copy_source, "s3.copy_object").await?;
@@ -286,14 +290,16 @@ pub(crate) async fn copy_source(
 }
 
 /// `DeleteObject`: the file to the trash (restorable through the REST API). A missing key is
-/// no error, as in S3.
+/// no error, as in S3. A version ID other than `null` and the governance bypass are `501`.
 pub async fn delete_object(
     gateway: &S3Gateway,
     req: S3Request<DeleteObjectInput>,
 ) -> S3Result<S3Response<DeleteObjectOutput>> {
     let principal = auth::principal(gateway, &req).await?;
     let gateway = &gateway.route(&principal).await?;
+    refuse_bypass(&req)?;
     let input = req.input;
+    refuse_version(input.version_id.as_deref())?;
     let bucket = bucket(gateway, &principal, &input.bucket).await?;
     let s = gateway.services();
     delete_key(s, &principal, &bucket.root, &input.key, "s3.delete_object")
@@ -302,13 +308,15 @@ pub async fn delete_object(
     Ok(S3Response::new(DeleteObjectOutput::default()))
 }
 
-/// `DeleteObjects`: each key as `DeleteObject`, each failure reported on its own.
+/// `DeleteObjects`: each key as `DeleteObject`, each failure reported on its own, a version ID
+/// other than `null` too. The governance bypass, a header of the whole request, is `501`.
 pub async fn delete_objects(
     gateway: &S3Gateway,
     req: S3Request<DeleteObjectsInput>,
 ) -> S3Result<S3Response<DeleteObjectsOutput>> {
     let principal = auth::principal(gateway, &req).await?;
     let gateway = &gateway.route(&principal).await?;
+    refuse_bypass(&req)?;
     let input = req.input;
     if input.delete.objects.len() > MAX_DELETE_KEYS {
         return Err(s3_error!(
@@ -320,13 +328,20 @@ pub async fn delete_objects(
     let s = gateway.services();
     let mut deleted = Vec::new();
     let mut errors = Vec::new();
-    for ObjectIdentifier { key, .. } in input.delete.objects {
+    for ObjectIdentifier {
+        key, version_id, ..
+    } in input.delete.objects
+    {
+        if let Err(refused) = refuse_version(version_id.as_deref()) {
+            errors.push(delete_error(key, version_id, &refused));
+            continue;
+        }
         match delete_key(s, &principal, &bucket.root, &key, "s3.delete_objects").await {
             Ok(Deleted::Trashed | Deleted::Nothing) => deleted.push(DeletedObject {
                 key: Some(key),
                 ..DeletedObject::default()
             }),
-            Err(err) => errors.push(delete_error(key, &err)),
+            Err(err) => errors.push(delete_error(key, None, &s3_error(&err))),
         }
     }
     let quiet = input.delete.quiet.unwrap_or(false);
@@ -337,13 +352,12 @@ pub async fn delete_objects(
     }))
 }
 
-fn delete_error(key: String, err: &AppError) -> Error {
-    let s3 = s3_error(err);
+fn delete_error(key: String, version_id: Option<String>, err: &S3Error) -> Error {
     Error {
-        code: Some(s3.code().as_str().to_owned()),
+        code: Some(err.code().as_str().to_owned()),
         key: Some(key),
-        message: s3.message().map(str::to_owned),
-        version_id: None,
+        message: err.message().map(str::to_owned),
+        version_id,
     }
 }
 

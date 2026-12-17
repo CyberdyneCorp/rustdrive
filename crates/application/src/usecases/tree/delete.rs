@@ -1,14 +1,16 @@
 //! Permanent delete and emptying the trash. Both need manage access: the owner of a personal
 //! drive or an organizer of a shared drive (a member who can read gets 403, decision A15).
 //!
-//! Both delete in bounded parts, one transaction each (phase 9, L16; see [`super::parts`]).
+//! Both delete in bounded parts, one transaction each (phase 9, L16; see [`super::parts`]), and
+//! neither deletes what a legal hold or a minimum retention keeps (retention R5, R8).
 
 use rustdrive_domain::{Access, DomainError, DriveId, EventKind, NewEvent, NodeId, Scope};
 
 use super::parts::Deleter;
 use super::{Listing, list_all, lock_node};
 use crate::context::RequestContext;
-use crate::error::AppError;
+use crate::error::{AppError, ErrorCode};
+use crate::retention::{Refusal, RefusedOperation, lock_deletions, recorded};
 use crate::usecases::{Services, access, locks};
 
 /// Deletes a node, its subtree, their versions and stars for good, releases their blob
@@ -20,11 +22,22 @@ use crate::usecases::{Services, access, locks};
 /// trash, marked purging, so a stop between two parts leaves it there for the trash purge to
 /// finish, and it can no longer be restored. A node trashed with its folder stays where it
 /// is; the folder cannot be restored until the node is gone.
+///
+/// Fails with `retained`, deleting nothing, when anything in the subtree is kept (R5), and
+/// records an audited `retention.refused`. A hold placed between two parts stops the delete
+/// there the same way: what is left stays, marked purging.
 pub async fn delete_node(s: &Services, ctx: &RequestContext, id: NodeId) -> Result<(), AppError> {
     ctx.require_scope(Scope::Write)?;
     access::authorize_node(s, ctx, id, Access::Manage).await?;
+    let refusal = Refusal::new(ctx.tenant, Some(&ctx.subject), RefusedOperation::DeleteNode)
+        .on(|e| e.node_id(id));
+    recorded(s.uow.as_ref(), refusal, delete_authorized(s, ctx, id).await).await
+}
+
+async fn delete_authorized(s: &Services, ctx: &RequestContext, id: NodeId) -> Result<(), AppError> {
     let deleter = user_deleter(s, ctx, None);
     let mut tx = s.uow.begin().await?;
+    let lock = lock_deletions(tx.as_mut(), ctx.tenant).await?;
     let node = lock_node(tx.as_mut(), ctx.tenant, id).await?;
     if node.is_root() {
         return Err(DomainError::DriveRoot.into());
@@ -35,38 +48,55 @@ pub async fn delete_node(s: &Services, ctx: &RequestContext, id: NodeId) -> Resu
     if let Some(trash) = node.trash.as_ref().filter(|t| t.root != id) {
         lock_node(tx.as_mut(), ctx.tenant, trash.root).await?;
     }
-    let part = deleter.commit_part(tx, &node).await?;
+    let part = deleter.commit_part(tx, &lock, &node).await?;
     if !part.done {
         deleter.finish(s.uow.as_ref(), ctx.tenant, id).await?;
     }
     Ok(())
 }
 
+/// What emptying a trash did with its items (trash roots).
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
+pub struct EmptiedTrash {
+    /// Items deleted.
+    pub items: usize,
+    /// Items left because something in them is kept by a hold or a minimum retention.
+    pub kept: usize,
+}
+
 /// Deletes everything in `drive`'s trash for good, one trashed item per transaction (a large
 /// one in parts), each with its audited `file.deleted` (`reason: trash_emptied`), then records
-/// one `trash.emptied` (audited) with the number of items and nodes. Returns how many items
-/// (trash roots) were deleted. An item trashed before its folder is deleted on its own, not
+/// one `trash.emptied` (audited) with the number of items and nodes. An item trashed before its folder is deleted on its own, not
 /// with the folder, so each listed item is deleted exactly once; an item restored meanwhile is
 /// skipped.
+///
+/// An item in which anything is kept by a hold or a minimum retention stays (R8) and is counted
+/// in [`EmptiedTrash::kept`]; an audited `retention.refused`, hidden from the feed, records how
+/// many did. `trash.emptied` does not say it: every reader of the drive sees that one.
 pub async fn empty_trash(
     s: &Services,
     ctx: &RequestContext,
     drive: DriveId,
-) -> Result<usize, AppError> {
+) -> Result<EmptiedTrash, AppError> {
     ctx.require_scope(Scope::Write)?;
     access::authorize_drive(s, ctx, drive, Access::Manage).await?;
     let mut tx = s.uow.begin().await?;
     let roots = list_all(tx.as_mut(), ctx.tenant, Listing::Trash(drive)).await?;
     tx.rollback().await?;
     let deleter = user_deleter(s, ctx, Some("trash_emptied"));
-    let (mut items, mut nodes) = (0, 0);
+    let (mut emptied, mut nodes) = (EmptiedTrash::default(), 0);
     for root in &roots {
         let removed = deleter
             .delete_trash_root(s.uow.as_ref(), ctx.tenant, root.id)
-            .await?;
-        if let Some(removed) = removed {
-            items += 1;
-            nodes += removed;
+            .await;
+        match removed {
+            Ok(Some(removed)) => {
+                emptied.items += 1;
+                nodes += removed;
+            }
+            Ok(None) => {}
+            Err(err) if err.code() == ErrorCode::Retained => emptied.kept += 1,
+            Err(err) => return Err(err),
         }
     }
     let event = NewEvent::new(
@@ -75,12 +105,18 @@ pub async fn empty_trash(
         Some(ctx.subject.clone()),
     )
     .drive(drive)
-    .field("items", items)
+    .field("items", emptied.items)
     .field("nodes", nodes);
     let mut tx = s.uow.begin().await?;
     tx.events().append(&event).await?;
+    if emptied.kept > 0 {
+        let actor = Some(&ctx.subject);
+        let refusal = Refusal::new(ctx.tenant, actor, RefusedOperation::EmptyTrash)
+            .on(|e| e.drive(drive).field("kept", emptied.kept));
+        refusal.append(tx.as_mut()).await?;
+    }
     tx.commit().await?;
-    Ok(items)
+    Ok(emptied)
 }
 
 fn user_deleter(s: &Services, ctx: &RequestContext, reason: Option<&'static str>) -> Deleter {
@@ -215,7 +251,7 @@ mod tests {
 
         let items = empty_trash(&world.services, &ctx, drive.id).await.unwrap();
 
-        assert_eq!(items, 2);
+        assert_eq!(items, EmptiedTrash { items: 2, kept: 0 });
         for gone in [a.id, f.id, g.id] {
             assert!(stored(&world, gone).await.is_none());
         }
@@ -240,7 +276,7 @@ mod tests {
 
         let items = empty_trash(&world.services, &ctx, drive.id).await.unwrap();
 
-        assert_eq!(items, 2);
+        assert_eq!(items, EmptiedTrash { items: 2, kept: 0 });
         assert!(stored(&world, p.id).await.is_none());
         assert!(stored(&world, x.id).await.is_none());
         assert_eq!(refcount(&world, blob).await, 0);
@@ -369,7 +405,7 @@ mod tests {
 
         let items = empty_trash(&world.services, &ctx, drive.id).await.unwrap();
 
-        assert_eq!(items, 2);
+        assert_eq!(items, EmptiedTrash { items: 2, kept: 0 });
         assert_eq!(node_count(&world).await, before - 10);
         assert_consistent(&world, before).await;
         let deleted = world.uow.events_of(EventKind::FileDeleted).await;
@@ -414,7 +450,7 @@ mod tests {
 
         let items = empty_trash(&world.services, &ctx, drive.id).await.unwrap();
 
-        assert_eq!(items, 2);
+        assert_eq!(items, EmptiedTrash { items: 2, kept: 0 });
         assert_eq!(trash_of(&world, drive.id).await, Vec::<NodeId>::new());
         assert_eq!(node_count(&world).await, before - 10);
         assert_consistent(&world, before).await;

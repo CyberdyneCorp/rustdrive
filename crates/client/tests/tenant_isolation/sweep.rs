@@ -30,6 +30,7 @@ mod phase_five;
 mod phase_six;
 mod protocols;
 mod requests;
+mod retention;
 mod usage;
 
 /// What an outsider's call must answer.
@@ -350,6 +351,7 @@ impl Attacker {
         cases.extend(self.phase_six(a).await);
         cases.extend(self.operator(a).await);
         cases.extend(self.usage().await);
+        cases.extend(self.retention(a).await);
         cases
     }
 

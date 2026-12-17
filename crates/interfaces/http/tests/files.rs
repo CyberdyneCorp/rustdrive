@@ -670,7 +670,8 @@ async fn permanent_delete_and_empty_trash_need_an_organizer() {
     );
 
     let reply = api.call(Method::DELETE, &trash, OLGA, None).await;
-    assert_eq!(reply.status, StatusCode::NO_CONTENT);
+    assert_eq!(reply.status, StatusCode::OK);
+    assert_eq!(reply.body, json!({"deleted": 1, "kept": 0}));
     assert_eq!(api.get(OLGA, &path).await.status, StatusCode::NOT_FOUND);
     let events = api.world.uow.events_of(EventKind::TrashEmptied).await;
     assert_eq!(events.len(), 1);

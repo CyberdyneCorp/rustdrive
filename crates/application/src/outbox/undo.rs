@@ -13,14 +13,16 @@ use std::collections::BTreeSet;
 
 use async_trait::async_trait;
 use rustdrive_domain::{
-    DriveId, DriveMember, EventKind, NewEvent, Node, NodeId, SubjectId, TenantId, Timestamp, Trash,
-    Upload,
+    Deletion, DriveId, DriveMember, EventKind, NewEvent, Node, NodeId, SubjectId, TenantId,
+    Timestamp, Trash, Upload,
 };
 
 use super::delivery::{Compensation, GraphUndo};
 use crate::context::RequestContext;
 use crate::error::AppError;
+use crate::ports::DeletionScope;
 use crate::quota::{self, Meter};
+use crate::retention::{Mover, Refusal, RefusedOperation, lock_deletions, move_subtree};
 use crate::uow::Tx;
 use crate::usecases::tree::{delete_subtree_rows, subtree_nodes};
 use crate::usecases::upload::reserves;
@@ -41,7 +43,8 @@ fn untouched(current: Option<&Node>, written: &Node) -> bool {
 /// again.
 ///
 /// Undone only while every created node is untouched and nothing else is in their subtree (no
-/// child created, moved in or out since).
+/// child created, moved in or out since), and while no legal hold or minimum retention keeps
+/// them (retention P13): otherwise they stay, and the relay delivers their relationships.
 #[derive(Debug, Clone)]
 pub struct RemoveCreated {
     pub tenant: TenantId,
@@ -85,13 +88,26 @@ impl Compensation for RemoveCreated {
         let Some(top) = self.created.first() else {
             return Ok(GraphUndo::Revert);
         };
+        let lock = lock_deletions(tx, self.tenant).await?;
         if !self.untouched(tx, top).await? {
+            return Ok(GraphUndo::Keep);
+        }
+        let subtree = DeletionScope::Subtree(top.id);
+        if lock.is_preserved(tx, subtree, Deletion::Automatic).await? {
+            Refusal::new(
+                self.tenant,
+                Some(&self.actor),
+                RefusedOperation::UndoCreation,
+            )
+            .on(|e| e.node(top))
+            .append(tx)
+            .await?;
             return Ok(GraphUndo::Keep);
         }
         // Exactly the created nodes: reverting the operation's batches unlinks them all. A
         // compensation adjusts the counters only; the next change of the tenant moves levels.
         let meter = Meter::counters_only(top.updated_at);
-        let removed = delete_subtree_rows(tx, meter, self.tenant, top.id)
+        let removed = delete_subtree_rows(tx, &lock, meter, self.tenant, top.id)
             .await?
             .len();
         let event = NewEvent::new(
@@ -117,7 +133,8 @@ impl Compensation for RemoveCreated {
 }
 
 /// Moves a node back where it was, with the name and fields it had (`before`), unless it
-/// changed again after the move (`after`, as the move committed it).
+/// changed again after the move (`after`, as the move committed it). Holds the node gained by
+/// leaving a held folder stay on it, and those on the folder it entered follow it back.
 #[derive(Debug, Clone)]
 pub struct MoveBack {
     pub before: Node,
@@ -133,6 +150,7 @@ impl Compensation for MoveBack {
         let Some(parent) = before.parent else {
             return Err(AppError::internal("a moved node has no parent"));
         };
+        let lock = lock_deletions(tx, before.tenant).await?;
         let current = tx.tree().get_for_update(before.tenant, before.id).await?;
         if !untouched(current.as_ref(), &self.after) {
             return Ok(GraphUndo::Keep);
@@ -142,7 +160,11 @@ impl Compensation for MoveBack {
             ..before.clone()
         };
         restored.touch(self.at);
-        tx.tree().move_subtree(&restored, parent).await?;
+        let mover = Mover {
+            by: Some(&self.actor),
+            at: self.at,
+        };
+        move_subtree(tx, &lock, &restored, parent, mover).await?;
         tx.tree().update(&restored).await?;
         let from = self.after.parent.map(|p| p.to_string());
         let event = NewEvent::new(

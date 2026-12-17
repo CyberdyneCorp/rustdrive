@@ -7,6 +7,7 @@ import {
 	type CopyTarget,
 	type Drive,
 	type DriveFile,
+	type EmptiedTrash,
 	type FilePatch,
 	type ListOptions,
 	type Page
@@ -27,7 +28,8 @@ export interface DriveApi {
 	restoreFile(fileId: string): Promise<DriveFile>;
 	/** Permanent delete; needs manage access to the drive. */
 	deleteFile(fileId: string): Promise<void>;
-	emptyTrash(driveId: string): Promise<void>;
+	/** Deletes the trash for good; what the organization's retention rules keep stays and is counted. */
+	emptyTrash(driveId: string): Promise<EmptiedTrash>;
 }
 
 type FileList = Schema<'FileList'>;
@@ -57,6 +59,6 @@ export function httpDriveApi(api: ApiFetch): DriveApi {
 		trashFile: (fileId) => requestJson(api, file(fileId, '/trash'), { method: 'POST' }),
 		restoreFile: (fileId) => requestJson(api, file(fileId, '/restore'), { method: 'POST' }),
 		deleteFile: (fileId) => requestEmpty(api, file(fileId), { method: 'DELETE' }),
-		emptyTrash: (driveId) => requestEmpty(api, withQuery('/v1/trash', { driveId }), { method: 'DELETE' })
+		emptyTrash: (driveId) => requestJson(api, withQuery('/v1/trash', { driveId }), { method: 'DELETE' })
 	};
 }

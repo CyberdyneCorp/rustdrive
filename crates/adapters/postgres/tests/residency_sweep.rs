@@ -2,7 +2,7 @@
 //! alone a tenant this shard does not hold.
 //!
 //! Tenant X gets every kind of row a singleton or job claim acts on: trash past retention, a
-//! quarantined file, expired uploads, DAV locks, S3 multipart uploads, parts and orphans, old
+//! version past its policy, a quarantined file, expired uploads, DAV locks, S3 multipart uploads, parts and orphans, old
 //! events, webhook deliveries and hook runs, expired idempotency keys and confirmation tokens,
 //! orphaned IPFS pins and Arweave archives, a published IPFS site, anchoring on, a
 //! zero-refcount blob past the grace period, a blob being collected, an orphan object, pending
@@ -80,12 +80,13 @@ use rustdrive_application::usecases::tree::{
 use rustdrive_application::usecases::upload::{
     CreateUpload, SimpleUpload, UploadExpiry, create_upload, simple_upload, target_from,
 };
+use rustdrive_application::usecases::versions::VersionPrune;
 use rustdrive_application::usecases::virus_scan::QuarantineSweep;
 use rustdrive_application::usecases::webhooks::dispatch::Dispatcher;
 use rustdrive_application::usecases::webhooks::retention::DeliveryRetention;
 use rustdrive_application::{AppError, RequestContext, Services, Settings, Tx, UnitOfWork};
 use rustdrive_domain::{EventKind, EventSeq, IpnsName, NodeId, OrgId, Role, Scope, SiteId};
-use rustdrive_domain::{SubjectId, TenantId};
+use rustdrive_domain::{SubjectId, TenantId, UploadTarget};
 use rustdrive_postgres::{
     Database, DbSettings, PgAuditLog, PgAuditVerifyProgress, PgAuthz, PgBlobHolds, PgRateLimiter,
     PgSearchIndex, PgUnitOfWork, PgUsageReconcileReader,
@@ -217,18 +218,22 @@ async fn shard_bound_work_leaves_a_tenant_the_shard_does_not_hold_alone() {
 }
 
 /// The singletons that list in one transaction and write each item in another, with what the
-/// item's write changes once X is `active` again.
-const LIST_THEN_WRITE: [(&str, &str); 10] = [
-    ("trash.purge", "nodes"),
-    ("virus_scan.sweep", "nodes"),
-    ("upload.expiry", "uploads"),
-    ("s3.multipart_expiry", "s3_multipart_uploads"),
-    ("arweave.reconcile", "arweave_archives"),
-    ("rebac.backfill", "rebac_backfill_progress"),
-    ("audit.anchor_scan", "audit_anchors"),
-    ("audit.verify", "audit_verify_progress"),
-    ("quotas.plan_sync", "tenant_quotas"),
-    ("usage.reconcile", "tenant_usage"),
+/// item's write changes once X is `active` again, and how many listing transactions come before
+/// the first write (`audit.verify` lists through its progress port, not a transaction).
+const LIST_THEN_WRITE: [(&str, &str, usize); 11] = [
+    // What a delete in parts left purging, then what has expired.
+    ("trash.purge", "nodes", 2),
+    // The tenants with a version rule, then X's files.
+    ("versions.prune", "versions", 2),
+    ("virus_scan.sweep", "nodes", 1),
+    ("upload.expiry", "uploads", 1),
+    ("s3.multipart_expiry", "s3_multipart_uploads", 1),
+    ("arweave.reconcile", "arweave_archives", 1),
+    ("rebac.backfill", "rebac_backfill_progress", 1),
+    ("audit.anchor_scan", "audit_anchors", 1),
+    ("audit.verify", "audit_verify_progress", 0),
+    ("quotas.plan_sync", "tenant_quotas", 1),
+    ("usage.reconcile", "tenant_usage", 1),
 ];
 
 #[tokio::test]
@@ -244,11 +249,9 @@ async fn a_tenant_fenced_between_a_listing_and_its_write_is_left_alone() {
     // A signed checkpoint for the anchor scan.
     sweep.writer.tick().await.unwrap();
 
-    for (name, table) in LIST_THEN_WRITE {
+    for (name, table, listings) in LIST_THEN_WRITE {
         let task = sweep.singleton(name);
-        // The fence lands once the listing's transaction began (`audit.verify` lists through
-        // its progress port, not a transaction).
-        let listings = usize::from(name != "audit.verify");
+        // The fence lands once the last listing's transaction began.
         world.fence.arm(x.tenant, listings);
         let before = x.snapshot(&world).await;
         tick(task).await;
@@ -564,9 +567,13 @@ impl Seeded {
         let old = create_folder(s, ctx, folder("old")).await.unwrap();
         trash_node(s, ctx, old.id).await.unwrap();
         create_folder(s, ctx, folder("site")).await.unwrap();
-        for name in ["kept.txt", "infected.txt"] {
+        for name in ["kept.txt", "infected.txt", "versioned.txt"] {
             upload(s, ctx, self.root, name).await;
         }
+        let sql = "SELECT id FROM nodes WHERE tenant_id = $1 AND name = 'versioned.txt'";
+        let versioned = NodeId::from_uuid(scalar(w.pool(), sql, self.tenant).await);
+        let second = target_from(None, None, Some(versioned)).unwrap();
+        upload_to(s, ctx, second, "a second version").await;
         let target = target_from(Some(self.root), Some("big.bin".to_owned()), None).unwrap();
         let cmd = CreateUpload {
             target,
@@ -711,6 +718,10 @@ const SEED_ROWS: &[&str] = &[
              'xchacha20poly1305', 65536, true, 'active', now() - interval '30 days'),
             ($1, gen_random_uuid(), 't/{short}/collecting', 10, 0, '\\x01', 1,
              'xchacha20poly1305', 65536, true, 'collecting', now() - interval '30 days')",
+    // `versioned.txt` keeps its newest version only.
+    "INSERT INTO retention_policies (tenant_id, id, revision, version_keep_last, effective_at,
+                                     created_by)
+     VALUES ($1, gen_random_uuid(), 1, 1, now(), 'alice')",
     "INSERT INTO dav_locks (tenant_id, token, node_id, owner_id, scope, depth, expires_at)
      SELECT $1, 'urn:uuid:' || gen_random_uuid(), id, 'alice', 'exclusive', '0',
             now() - interval '1 day'
@@ -920,6 +931,7 @@ fn singletons(w: &World) -> Vec<Arc<dyn SingletonTask>> {
             clock.clone(),
             settings.trash_retention,
         )),
+        Arc::new(VersionPrune::new(uow.clone(), clock.clone(), DAY)),
         Arc::new(UploadExpiry::new(uow.clone(), blobs.clone(), clock.clone())),
         Arc::new(EventPurge::new(
             uow.clone(),
@@ -1061,7 +1073,11 @@ impl Snapshot {
 
 async fn upload(s: &Services, ctx: &RequestContext, parent: NodeId, name: &str) {
     let target = target_from(Some(parent), Some(name.to_owned()), None).unwrap();
-    let body = Bytes::from(format!("content of {name}"));
+    upload_to(s, ctx, target, &format!("content of {name}")).await;
+}
+
+async fn upload_to(s: &Services, ctx: &RequestContext, target: UploadTarget, content: &str) {
+    let body = Bytes::from(content.to_owned());
     let cmd = SimpleUpload {
         target,
         mime_type: "text/plain".into(),

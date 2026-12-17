@@ -33,6 +33,7 @@ Source plan: [Rustdrive — Architecture & Delivery Plan](https://claude.ai/arti
 | 2026-12-12 | The `tui` cargo feature is removed (tui-console K20): every `rustdrive` build has `rustdrive tui`. Phase 4c's C11 kept the feature off only to keep CLI-only builds free of Termite, which is obsolete since visual-refresh V5 links Termite into every build through `rustdrive-cli`; the server crates and `rustdrive-client` stay Termite-free (`cli.yml` job `termite-free`) |
 | 2026-12-12 | The TUI is an operations console (tui-console K1–K22): Home, Files, Activity, Admin and Operator sections, gated by the caller's roles, permissions, scopes and install permissions from `GET /v1/me`. A read-only operator API (`/v1/operator/*`, off by default with `operator.enabled`) answers holders of the install permission `drive.operator.read` in the configured operator organization with the `rustdrive:admin` scope, with ids, placement, sizes and counts only, never tenant content |
 | 2026-12-14 | Storage quotas and usage metering (Q1–Q20, [quotas](quotas.md)). A plan table in the configuration maps a plan name to a storage limit, and only the organization's Pyloros entitlement names a tenant's plan (a personal one is ignored); until Pyloros lets a service client read entitlements, operators record the plan. Every stored version counts at its logical size, trash included, for the tenant and for the user who uploaded it; a resumable upload reserves its declared length in the transaction that creates it, so no race passes a limit. The plan sync fails open: an outage of Pyloros never shrinks a limit. Past a limit, writes that add bytes are refused and nothing else is: 507 on REST and WebDAV, `403 QuotaExceeded` on S3, because S3 clients retry a 5xx and re-send the body |
+| 2026-12-16 | Retention policies and legal holds (R1–R11 and R17–R20 of change `retention-legal-hold-worm`, [retention](retention.md)). A tenant, a drive or a folder says how long trash and old versions are kept; the nearest policy wins rule by rule, and a change that could delete sooner is previewed, confirmed and delayed (72 h). A legal hold on files, folders, drives or users keeps content from every permanent delete and from crypto-shredding: one gate in the transaction of each deletion path, database triggers behind it for a path that forgets to ask, and a CI check that every path is registered. Trash stays allowed, because it is reversible. A refusal is `409 retained` and never names the hold; placing one needs `drive.admin.legal_hold`, which the admin role does not imply. Preservation wins over erasure until a person lifts the hold. A hold is a rule in Rustdrive, not a lock in the object store: whether the second release adds WORM storage on RustFS object lock is decided after a spike |
 
 ## Guiding decisions
 
@@ -168,6 +169,15 @@ user_usage(tenant_id, subject_id, logical_bytes, reserved_bytes, cap_bytes, leve
       -- counters changed in the transaction of each version and upload session
 usage_snapshots(tenant_id, day, logical_bytes, peak_bytes, reserved_bytes, physical_bytes,
                 versions, plan, limit_bytes, taken_at)
+tenant_retention(tenant_id, active_holds, has_retention)
+      -- read first by every deletion; also the lock that orders deletions and holds
+retention_policies(id, tenant_id, node_id, revision, trash_days, trash_forever,
+                   version_keep_last, version_keep_days, effective_at, created_by,
+                   cancelled_by, cancelled_at)   -- node_id null: the tenant's; revisions, never edited
+legal_holds(id, tenant_id, name, reason, placed_by, placed_at, released_by, released_at,
+            release_reason)                      -- lifted once, never deleted
+legal_hold_targets(id, tenant_id, hold_id, kind: file|folder|drive|user, node_id, subject_id,
+                   derived, added_by, added_at)  -- derived: moved out of a held folder
 drives(id, tenant_id, kind: personal|shared, name, owner_id)
 nodes(id, drive_id, parent_id, kind: file|folder|shortcut, name, mime,
       current_version_id, size, starred_by[], trashed_at, trashed_by,
@@ -314,7 +324,7 @@ Segmented AEAD (XChaCha20-Poly1305 by default, AES-256-GCM per tenant; STREAM co
 - Downloads stream through Rustdrive nodes and are decrypted there. RustFS presigned URLs are used only for published plaintext site assets.
 - Thumbnails, indexing, WASM hooks and MCP reads decrypt in memory on worker nodes. Server-blind end-to-end folders are a later option and would disable those features per folder.
 - Key rotation re-wraps DEKs only: `rustdrive admin keys rotate`.
-- Crypto-shredding: destroying a DEK or tenant KEK makes the data unreadable everywhere, including IPFS and Arweave copies. This is the answer to erasure requests on permanent storage.
+- Crypto-shredding: destroying a DEK or tenant KEK makes the data unreadable everywhere, including IPFS and Arweave copies. This is the answer to erasure requests on permanent storage. It is refused while a legal hold keeps the content.
 - Sharing an encrypted IPFS or Arweave copy outside Rustdrive (a key capsule wrapped for the recipient) is a later phase.
 
 ## Events: change feed, SSE and webhooks
@@ -339,7 +349,7 @@ Every use case writes its event to `events` in the same transaction as the state
 
 `file.created|updated|moved|renamed|trashed|restored|deleted`, `version.created`, `permission.added|removed`, `link.created|revoked`, `metadata.updated`, `annotation.*`, `comment.*`, `file_request.upload_received`, `hook.completed|failed`, `ipfs.pinned`, `arweave.confirmed`, `site.published`, `quota.warning|exceeded|cleared`.
 
-The quota events belong to no file: they reach holders of `drive.admin.quotas`, and the user a cap event names. `quota.plan_changed`, `quota.override_set`, `quota.cap_set` and `usage.corrected` stay out of the feed and of webhooks; the first three are audited.
+The quota events belong to no file: they reach holders of `drive.admin.quotas`, and the user a cap event names. `quota.plan_changed`, `quota.override_set`, `quota.cap_set` and `usage.corrected` stay out of the feed and of webhooks; the first three are audited. `retention.policy_changed`, `retention.refused` and `legal_hold.placed|changed|released` are audited and stay out of both, so a hold is not given away ([retention](retention.md#who-learns-about-a-hold)).
 
 ## WebAssembly upload hooks
 
@@ -411,7 +421,7 @@ Authz check → stream from RustFS → decrypt → client, with segment-aligned 
 - PostgreSQL: a primary with an optional streaming replica, connected directly (no PgBouncer: singleton and job-kind advisory locks and `LISTEN` need session-level connections, phase 7 decision S7); listings and metadata reads may use the replica, with read-your-writes through `X-Rustdrive-Consistency` LSN tokens. Phase 8 shards tenants across several such clusters, each tenant on exactly one, with a small catalog database mapping tenants to shards ([phase-8-tenant-sharding](../openspec/changes/phase-8-tenant-sharding/design.md)).
 - Workers: `SKIP LOCKED` claims with leases and heartbeats, idempotent handlers, per-kind concurrency limits, a dead-letter state.
 - Cross-node events: events → `LISTEN/NOTIFY` wake-ups in v1 (NATS later) → cache invalidation, SSE, webhooks.
-- Singleton tasks (trash purge, blob GC, audit chain writer, checkpoints, plan sync, usage reconcile) via Postgres advisory-lock leader election.
+- Singleton tasks (trash purge, version pruning, blob GC, audit chain writer, checkpoints, plan sync, usage reconcile) via Postgres advisory-lock leader election.
 - Blob GC is two-phase: refcount 0 → grace period → delete.
 
 ### Tenant sharding (phase 8)

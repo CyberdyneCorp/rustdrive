@@ -10,6 +10,7 @@
 //! (they only start the clock) but deletes nothing.
 
 use std::collections::HashSet;
+use std::sync::Arc;
 use std::time::Duration;
 
 use async_trait::async_trait;
@@ -23,6 +24,7 @@ use crate::jobs::SingletonTask;
 use crate::ports::blob_repo::{GcTenant, KeyRange, KeyedBlob};
 use crate::ports::blob_store::BlobError;
 use crate::ports::singleton_lock::SingletonGuard;
+use crate::retention::AutomaticDeletion;
 
 /// Pause between two passes (streams.md S8).
 const INTERVAL: Duration = Duration::from_hours(6);
@@ -31,6 +33,7 @@ const INTERVAL: Duration = Duration::from_hours(6);
 #[derive(Debug)]
 pub struct BlobReconcile {
     deps: GcDeps,
+    automatic: Option<Arc<AutomaticDeletion>>,
 }
 
 /// One listed page: its keys and the active rows in the same key range.
@@ -45,7 +48,17 @@ impl BlobReconcile {
     pub const NAME: &'static str = "blob.reconcile";
 
     pub fn new(deps: GcDeps) -> Self {
-        Self { deps }
+        Self {
+            deps,
+            automatic: None,
+        }
+    }
+
+    /// Runs dry while `automatic` is stopped. Every worker sets it.
+    #[must_use]
+    pub fn with_automatic(mut self, automatic: Arc<AutomaticDeletion>) -> Self {
+        self.automatic = Some(automatic);
+        self
     }
 
     /// One pass over every tenant.
@@ -58,13 +71,14 @@ impl BlobReconcile {
         &self,
         guard: Option<&mut dyn SingletonGuard>,
     ) -> Result<ReconcileReport, AppError> {
+        if self.deps.settings.mode == GcMode::Off {
+            return Ok(ReconcileReport::default());
+        }
+        let automatic = self.automatic.as_ref();
         let mut report = ReconcileReport {
-            dry_run: self.deps.dry_run(),
+            dry_run: self.deps.for_pass(automatic, Self::NAME).await?.dry_run(),
             ..ReconcileReport::default()
         };
-        if self.deps.settings.mode == GcMode::Off {
-            return Ok(report);
-        }
         let walked = self.tenants(guard, &mut report).await;
         report.record(PassEnd::of(&walked));
         walked.map(|_| report)

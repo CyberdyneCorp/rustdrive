@@ -1,0 +1,38 @@
+{
+  "db_name": "PostgreSQL",
+  "query": "WITH files AS MATERIALIZED (\n                   SELECT DISTINCT node_id FROM versions\n                   WHERE tenant_id = $1 AND number > 1 AND node_id > $2\n                   ORDER BY node_id LIMIT $4\n               )\n               SELECT node_id,\n                      EXISTS (SELECT 1 FROM rustdrive_due_versions($1, node_id, $3, true))\n                          AS \"due!\"\n               FROM files ORDER BY node_id",
+  "describe": {
+    "columns": [
+      {
+        "ordinal": 0,
+        "name": "node_id",
+        "type_info": "Uuid",
+        "origin": {
+          "Table": {
+            "table": "versions",
+            "name": "node_id"
+          }
+        }
+      },
+      {
+        "ordinal": 1,
+        "name": "due!",
+        "type_info": "Bool",
+        "origin": "Expression"
+      }
+    ],
+    "parameters": {
+      "Left": [
+        "Uuid",
+        "Uuid",
+        "Timestamptz",
+        "Int8"
+      ]
+    },
+    "nullable": [
+      false,
+      null
+    ]
+  },
+  "hash": "9d81fe587e07a38860101b8cd7111239e7d55156a13532fc62cabc8f4f03b219"
+}

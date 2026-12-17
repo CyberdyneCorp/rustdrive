@@ -18,6 +18,9 @@ DECLARE
     root uuid := gen_random_uuid();
     folder uuid := gen_random_uuid();
     file uuid := gen_random_uuid();
+    -- A node's path is the IDs from its drive's root down to it, without dashes.
+    root_path text := replace(root::text, '-', '');
+    folder_path text := root_path || '.' || replace(folder::text, '-', '');
     v uuid := gen_random_uuid();
     b uuid := gen_random_uuid();
     g uuid := gen_random_uuid();
@@ -74,11 +77,11 @@ BEGIN
     INSERT INTO drives (tenant_id, id, kind, name, root_id, created_by, slug)
     VALUES (t, d, 'shared', 'Team', root, 'alice', 'team');
     INSERT INTO nodes (tenant_id, id, drive_id, parent_id, kind, name, path, depth, created_by)
-    VALUES (t, root, d, NULL, 'folder', 'root', 'root', 0, 'alice'),
-           (t, folder, d, root, 'folder', 'docs', 'root.docs', 1, 'alice');
+    VALUES (t, root, d, NULL, 'folder', 'root', root_path::ltree, 0, 'alice'),
+           (t, folder, d, root, 'folder', 'docs', folder_path::ltree, 1, 'alice');
     INSERT INTO nodes (tenant_id, id, drive_id, parent_id, kind, name, path, depth, mime_type,
                        size, current_version_id, created_by)
-    VALUES (t, file, d, folder, 'file', 'a.txt', 'root.docs.a', 2, 'text/plain', 3, v, 'alice');
+    VALUES (t, file, d, folder, 'file', 'a.txt', (folder_path || '.' || replace(file::text, '-', ''))::ltree, 2, 'text/plain', 3, v, 'alice');
     INSERT INTO versions (tenant_id, id, node_id, number, blob_id, size, mime_type, created_by)
     VALUES (t, v, file, 1, b, 3, 'text/plain', 'alice');
     -- Retention and legal hold (migration 1400): absent on a shard seeded before it. The

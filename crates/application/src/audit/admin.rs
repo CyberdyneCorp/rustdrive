@@ -3,6 +3,10 @@
 //! Each needs the `drive.admin.audit` permission; a caller without it gets 403 and an
 //! `authz.denied` entry (decision A5). Verify and export are admin actions and are audited
 //! themselves.
+//!
+//! Legal holds are confidential (retention R6), so a reader without `drive.admin.legal_hold`
+//! gets the entries about them as [`RESTRICTED`]: their place in the chain, their hashes and
+//! their time, nothing else. The log itself is complete, and verifying it checks them all.
 
 use std::sync::Arc;
 
@@ -16,6 +20,9 @@ use crate::ports::audit_log::AuditEntry;
 use crate::ports::page::{Page, PageRequest};
 use crate::usecases::{Services, access};
 
+/// The `action` shown instead of one the reader may not see.
+pub const RESTRICTED: &str = "restricted";
+
 /// Entries per page of an export.
 const EXPORT_PAGE: u16 = 500;
 
@@ -27,7 +34,28 @@ pub async fn list(
     page: &PageRequest,
 ) -> Result<Page<AuditEntry>, AppError> {
     require_audit_permission(s, ctx).await?;
-    s.audit.entries(ctx.tenant, from, page).await
+    let entries = s.audit.entries(ctx.tenant, from, page).await?;
+    let sees_holds = ctx.has_permission(Permission::AdminLegalHold);
+    Ok(entries.map(|entry| readable(entry, sees_holds)))
+}
+
+/// `entry` as a reader who may (`sees_holds`) or may not see legal holds gets it.
+fn readable(entry: AuditEntry, sees_holds: bool) -> AuditEntry {
+    if sees_holds || !is_about_a_hold(&entry.action) {
+        return entry;
+    }
+    AuditEntry {
+        actor: None,
+        action: RESTRICTED.to_owned(),
+        target: None,
+        payload: serde_json::Map::new(),
+        ..entry
+    }
+}
+
+/// Whether `action` is one of `legal_hold.*`, also one a newer node wrote.
+fn is_about_a_hold(action: &str) -> bool {
+    action.starts_with("legal_hold.")
 }
 
 /// Recomputes the tenant's chain from `from` and records the outcome.
@@ -65,6 +93,7 @@ pub async fn export(
         log: s.audit.clone(),
         tenant: ctx.tenant,
         from,
+        sees_holds: ctx.has_permission(Permission::AdminLegalHold),
         next: Some(PageRequest::first(EXPORT_PAGE)),
     })
 }
@@ -75,6 +104,7 @@ pub struct AuditExport {
     log: Arc<dyn AuditLog>,
     tenant: TenantId,
     from: i64,
+    sees_holds: bool,
     next: Option<PageRequest>,
 }
 
@@ -86,7 +116,10 @@ impl AuditExport {
         };
         let batch = self.log.entries(self.tenant, self.from, &page).await?;
         self.next = batch.next.map(|c| PageRequest::after(c, EXPORT_PAGE));
-        Ok(Some(batch.items))
+        let entries = batch.items.into_iter();
+        Ok(Some(
+            entries.map(|e| readable(e, self.sees_holds)).collect(),
+        ))
     }
 }
 

@@ -30,7 +30,7 @@ mod support;
 
 use std::net::TcpListener;
 use std::process::{Command, Output};
-use std::time::{Duration, Instant};
+use std::time::Duration;
 
 use rustdrive_client::Client;
 use rustdrive_client::types::PageQuery;
@@ -47,7 +47,7 @@ use rustdrive_postgres::catalog::admin::{CatalogAdmin, CatalogRebuild, Placement
 use uuid::Uuid;
 
 use support::issuer::TestIssuer;
-use support::node::{Cluster, TestDatabase, fresh_database};
+use support::node::{Cluster, TestDatabase};
 
 const BIN: &str = env!("CARGO_BIN_EXE_rustdrive");
 /// The catalog's tables, in foreign-key order.
@@ -160,43 +160,6 @@ fn restore_catalog(url: &str) {
     psql(url, &format!("BEGIN; TRUNCATE {tables}; {copies} COMMIT;"));
 }
 
-/// A copy of a database (`CREATE DATABASE … TEMPLATE`), dropped with this value.
-struct CopiedDatabase {
-    admin_url: String,
-    url: String,
-}
-
-impl CopiedDatabase {
-    /// `source` must have no open connection.
-    fn of(admin_url: &str, source: &str) -> Self {
-        let url = fresh_database(admin_url);
-        let name = |url: &str| url.rsplit_once('/').unwrap().1.to_owned();
-        let (copy, source) = (name(&url), name(source));
-        psql(admin_url, &format!("DROP DATABASE {copy}"));
-        // The source's last connections (a stopped node's) may take a moment to close.
-        let create = format!("CREATE DATABASE {copy} TEMPLATE {source}");
-        let deadline = Instant::now() + Duration::from_secs(10);
-        while let Err(err) = try_psql(admin_url, &create) {
-            assert!(Instant::now() < deadline, "{create}: {err}");
-            std::thread::sleep(Duration::from_millis(200));
-        }
-        Self {
-            admin_url: admin_url.to_owned(),
-            url,
-        }
-    }
-}
-
-impl Drop for CopiedDatabase {
-    fn drop(&mut self) {
-        let name = self.url.rsplit_once('/').unwrap().1;
-        let _ = try_psql(
-            &self.admin_url,
-            &format!("DROP DATABASE IF EXISTS {name} WITH (FORCE)"),
-        );
-    }
-}
-
 /// `rustdrive` with only `env`.
 fn rustdrive(env: &[(String, String)], args: &[&str]) -> Output {
     Command::new(BIN)
@@ -292,7 +255,7 @@ async fn a_catalog_restored_from_before_a_move_is_rebuilt_and_the_share_link_ope
 
     // The move, as the mover leaves it: the rows on s1, s1 active at epoch 2, s0 departed, the
     // catalog pointing at s1.
-    let s1 = CopiedDatabase::of(&admin, &s0);
+    let s1 = TestDatabase::copy_of(&admin, &s0);
     psql(
         &s1.url,
         &format!(

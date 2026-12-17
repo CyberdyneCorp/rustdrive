@@ -1,0 +1,322 @@
+# Every way content can be deleted or made unreadable, and how each treats content kept by a
+# legal hold or a minimum retention (retention R5; docs/retention.md explains it for operators).
+# scripts/check_deletion_paths.py fails CI on a deletion in the code that is not here, and on an
+# entry here that is not in the code; its header explains how a site is written.
+# crates/adapters/postgres/tests/deletion_paths.rs runs every row against held content.
+#
+# [[path]] a way content can go:
+#   gate     refuse       409 `retained`, nothing changes
+#            skip         kept content is left, the rest goes
+#            allow        it destroys nothing kept
+#            unreachable  it cannot meet kept content; the database refuses if it does
+#   entry    the functions that start it
+#   sites    the deletions in the code that only this row, or the rows naming it, reach
+#   none     why a row has no code
+#   pending  the task that adds it: no code and no sweep case yet
+# [[part]] code that the rows above share, which nothing reaches but through them.
+# [harmless] repositories whose delete cannot touch nodes, versions, blobs or keys.
+
+[harmless]
+"bucket_aliases()" = "an S3 name for a folder"
+"credentials()" = "access keys and app passwords"
+"dav_locks()" = "WebDAV locks"
+"groups()" = "groups and their members"
+"hook_bindings()" = "which hook runs where"
+"labels()" = "labels, outside a hold (R7)"
+"metadata()" = "metadata documents, outside a hold (R7)"
+"webhooks()" = "webhook subscriptions"
+
+[[path]]
+id = "P1"
+title = "Trash a node"
+gate = "allow"
+entry = ["crates/application/src/usecases/tree/trash.rs::trash_node"]
+
+[[path]]
+id = "P2"
+title = "S3 DeleteObject and DeleteObjects"
+gate = "allow"
+entry = ["crates/application/src/usecases/s3_multipart/delete.rs::delete_key"]
+
+[[path]]
+id = "P3"
+title = "WebDAV DELETE"
+gate = "allow"
+entry = ["crates/interfaces/webdav/src/fs/tree.rs::remove"]
+
+[[path]]
+id = "P4"
+title = "WebDAV safe-save merge"
+gate = "skip"
+entry = ["crates/application/src/usecases/tree/safe_save.rs::merge_safe_save"]
+sites = ["crates/application/src/usecases/tree/safe_save.rs::apply .remove_part"]
+
+[[path]]
+id = "P5"
+title = "Permanent delete"
+gate = "refuse"
+entry = ["crates/application/src/usecases/tree/delete.rs::delete_node"]
+sites = ["crates/application/src/usecases/tree/delete.rs::delete_authorized .commit_part"]
+
+[[path]]
+id = "P6"
+title = "Empty trash"
+gate = "skip"
+entry = ["crates/application/src/usecases/tree/delete.rs::empty_trash"]
+sites = ["crates/application/src/usecases/tree/delete.rs::empty_trash .delete_trash_root"]
+
+[[path]]
+id = "P7"
+title = "Trash retention purge"
+gate = "skip"
+entry = ["crates/application/src/usecases/tree/purge.rs::tick"]
+sites = ["crates/application/src/usecases/tree/purge.rs::purge_one .commit_part"]
+
+[[path]]
+id = "P8"
+title = "Purge resuming a partial delete"
+gate = "skip"
+entry = ["crates/application/src/usecases/tree/purge.rs::tick"]
+sites = ["crates/application/src/usecases/tree/purge.rs::purge_one .commit_part"]
+
+[[path]]
+id = "P9"
+title = "Delete a version"
+gate = "refuse"
+entry = ["crates/application/src/usecases/versions/delete.rs::delete_version"]
+sites = ["crates/application/src/usecases/versions/delete.rs::delete versions().delete"]
+
+[[path]]
+id = "P10"
+title = "Version pruning"
+gate = "skip"
+entry = ["crates/application/src/usecases/versions/prune.rs::tick"]
+sites = ["crates/application/src/usecases/versions/prune.rs::delete versions().delete"]
+
+[[path]]
+id = "P11"
+title = "Infected upload deleted"
+gate = "allow"
+entry = ["crates/application/src/usecases/virus_scan/mod.rs::settle"]
+sites = [
+    "crates/application/src/usecases/virus_scan/mod.rs::delete .remove_quarantined",
+    "crates/application/src/usecases/virus_scan/mod.rs::remove_quarantined .delete_subtree_rows",
+]
+
+[[path]]
+id = "P12"
+title = "Stale quarantine sweep"
+gate = "allow"
+entry = ["crates/application/src/usecases/virus_scan/sweep.rs::tick"]
+sites = [
+    "crates/application/src/usecases/virus_scan/mod.rs::remove_quarantined .delete_subtree_rows",
+    "crates/application/src/usecases/virus_scan/sweep.rs::sweep_one .remove_quarantined",
+]
+
+[[path]]
+id = "P13"
+title = "Undo of a creation whose relationship failed"
+gate = "skip"
+entry = ["crates/application/src/outbox/undo.rs::undo"]
+sites = ["crates/application/src/outbox/undo.rs::undo .delete_subtree_rows"]
+
+[[path]]
+id = "P14"
+title = "Undo of a file-request upload"
+gate = "allow"
+entry = ["crates/application/src/usecases/file_requests/upload.rs::undo"]
+sites = ["crates/application/src/usecases/file_requests/upload.rs::undo .delete_subtree_rows"]
+
+[[path]]
+id = "P15"
+title = "Crypto-shred one blob"
+gate = "refuse"
+entry = ["crates/application/src/usecases/keys/shred.rs::shred_blob"]
+sites = ["crates/application/src/usecases/keys/shred.rs::shred_blob .destroy"]
+
+[[path]]
+id = "P16"
+title = "Crypto-shred the tenant's keys"
+gate = "refuse"
+entry = ["crates/application/src/usecases/keys/shred.rs::shred_tenant"]
+sites = ["crates/application/src/usecases/keys/shred.rs::destroy_keks .set_kek_state"]
+
+[[path]]
+id = "P17"
+title = "Rotation marks a blob whose key is gone"
+gate = "unreachable"
+entry = ["crates/application/src/usecases/keys/rotation.rs::rewrap_one"]
+sites = [
+    # Retires the old key, which stays readable.
+    "crates/application/src/usecases/keys/rotation.rs::commit_start .set_kek_state",
+    "crates/application/src/usecases/keys/rotation.rs::rewrap_one .destroy",
+]
+
+[[path]]
+id = "P18"
+title = "Blob garbage collection"
+gate = "allow"
+entry = ["crates/application/src/content/gc/sweep.rs::collect"]
+sites = [
+    "crates/adapters/postgres/src/blobs.rs::finish_collection sql:blobs",
+    "crates/application/src/content/gc/sweep.rs::collect_one store.delete",
+]
+
+[[path]]
+id = "P19"
+title = "Orphan reconcile"
+gate = "allow"
+entry = ["crates/application/src/content/gc/reconcile.rs::run_once"]
+sites = ["crates/application/src/content/gc/reconcile.rs::delete_orphan store.delete"]
+
+[[path]]
+id = "P20"
+title = "Staging and failed-commit cleanup"
+gate = "allow"
+entry = [
+    "crates/application/src/usecases/upload/commit.rs::discard",
+    "crates/application/src/usecases/upload/resumable.rs::terminate_upload",
+]
+sites = [
+    "crates/application/src/content/staging.rs::discard_staged store.delete",
+    "crates/application/src/content/staging.rs::promote_with store.delete",
+    "crates/application/src/usecases/upload/commit.rs::discard store.delete",
+    "crates/application/src/usecases/upload/resumable.rs::delete store.delete",
+    "crates/application/src/usecases/upload/resumable.rs::terminate_upload uploads().delete",
+]
+
+[[path]]
+id = "P21"
+title = "File-request staging cleanup"
+gate = "allow"
+entry = ["crates/application/src/usecases/file_requests/upload.rs::upload_to_request"]
+sites = [
+    "crates/application/src/usecases/file_requests/upload.rs::forget blobs.delete",
+    "crates/application/src/usecases/file_requests/upload.rs::store blobs.delete",
+    "crates/application/src/usecases/file_requests/upload.rs::upload_to_request blobs.delete",
+]
+
+[[path]]
+id = "P22"
+title = "Upload expiry"
+gate = "allow"
+entry = ["crates/application/src/usecases/upload/expiry.rs::tick"]
+sites = ["crates/application/src/usecases/upload/expiry.rs::expire uploads().delete"]
+
+[[path]]
+id = "P23"
+title = "S3 multipart abort, completion, expiry and orphaned parts"
+gate = "allow"
+entry = [
+    "crates/application/src/usecases/s3_multipart/abort.rs::abort_multipart",
+    "crates/application/src/usecases/s3_multipart/complete.rs::complete_multipart",
+    "crates/application/src/usecases/s3_multipart/expiry.rs::tick",
+]
+sites = [
+    "crates/application/src/usecases/s3_multipart/mod.rs::delete_staged store.delete",
+    "crates/application/src/usecases/s3_multipart/mod.rs::forget_in s3_multipart().delete",
+]
+
+[[path]]
+id = "P24"
+title = "Departed purge after a move"
+gate = "allow"
+entry = ["crates/adapters/postgres/src/moves/purge.rs::purge"]
+sites = [
+    "crates/adapters/postgres/src/moves/purge.rs::DRIVES_WITH_ROOTS sql:drives",
+    "crates/adapters/postgres/src/moves/purge.rs::DRIVES_WITH_ROOTS sql:nodes",
+    "crates/adapters/postgres/src/moves/purge.rs::LEAVES sql:nodes",
+    "crates/adapters/postgres/src/moves/purge.rs::empty self.delete",
+    "crates/adapters/postgres/src/moves/purge.rs::rows_statement sql:*",
+]
+
+[[path]]
+id = "P25"
+title = "Retry of a move's copy clears the destination"
+gate = "allow"
+entry = ["crates/adapters/postgres/src/moves/copy.rs::copy_table"]
+sites = ["crates/adapters/postgres/src/moves/copy.rs::clear sql:*"]
+
+[[path]]
+id = "P26"
+title = "Share link, grant and file-request deletion"
+gate = "allow"
+entry = [
+    "crates/application/src/usecases/file_requests/manage.rs::delete_request",
+    "crates/application/src/usecases/sharing/mod.rs::drop_grant",
+]
+sites = [
+    "crates/application/src/usecases/file_requests/manage.rs::delete_request file_requests().delete",
+    "crates/application/src/usecases/sharing/mod.rs::drop_grant permissions().delete",
+]
+
+[[path]]
+id = "P27"
+title = "IPFS unpin, on request and by the orphan sweep"
+gate = "allow"
+entry = [
+    "crates/application/src/usecases/ipfs/sweep.rs::tick",
+    "crates/application/src/usecases/ipfs/unpin.rs::unpin",
+]
+
+[[path]]
+id = "P28"
+title = "Comment and annotation deletion"
+gate = "allow"
+entry = [
+    "crates/application/src/usecases/annotations/delete.rs::delete_annotation",
+    "crates/application/src/usecases/comments/delete.rs::delete_comment",
+]
+sites = [
+    "crates/application/src/usecases/annotations/delete.rs::delete_annotation annotations().delete",
+    "crates/application/src/usecases/comments/delete.rs::remove_reply comments.delete x2",
+    "crates/application/src/usecases/comments/delete.rs::remove_root comments.delete",
+]
+
+[[path]]
+id = "P29"
+title = "Change-feed event purge"
+gate = "allow"
+entry = ["crates/application/src/usecases/changes/purge.rs::tick"]
+
+[[path]]
+id = "P30"
+title = "User or tenant deletion"
+gate = "unreachable"
+none = "does not exist; one that is added must ask the gate, and the database refuses it meanwhile"
+
+[[part]]
+why = "a delete in parts: P5 to P8 ask the gate in commit_part, P4 before it merges"
+sites = [
+    "crates/adapters/postgres/src/nodes.rs::delete_nodes sql:nodes",
+    "crates/application/src/usecases/tree/parts.rs::commit_part .remove_part",
+    "crates/application/src/usecases/tree/parts.rs::delete_trash_root .commit_part",
+    "crates/application/src/usecases/tree/parts.rs::finish .commit_part",
+    "crates/application/src/usecases/tree/parts.rs::remove_part .delete_nodes",
+]
+
+[[part]]
+why = "a delete in one transaction: P11 to P14"
+sites = [
+    "crates/adapters/postgres/src/nodes.rs::delete_subtree sql:nodes",
+    "crates/application/src/usecases/tree/mod.rs::delete_subtree_rows .delete_subtree",
+]
+
+[[part]]
+why = "a node's versions go with it; the trigger on nodes judges them together (1401)"
+sites = ["migrations/0006_versions.sql cascade:versions"]
+
+[[part]]
+why = "the repository's side of P9"
+sites = ["crates/adapters/postgres/src/versions_write.rs::delete sql:versions"]
+
+[[part]]
+why = "the repository's side of P15 to P17"
+sites = [
+    "crates/adapters/postgres/src/blobs.rs::destroy erase:blobs",
+    "crates/adapters/postgres/src/tenants.rs::set_kek_state erase:tenant_keks",
+]
+
+[[part]]
+why = "an upload of content whose key was destroyed before: it was unreadable already"
+sites = ["crates/adapters/postgres/src/blobs.rs::retire_unreadable_locator erase:blobs"]

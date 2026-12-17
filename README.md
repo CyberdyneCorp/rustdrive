@@ -21,9 +21,9 @@ One binary runs every role (`rustdrive serve --role api,worker,...`). Nodes are 
 
 | Area | Features |
 | --- | --- |
-| Files and folders | Upload (simple and resumable tus, files of many GB), streamed downloads with ranges, folder tree, rename, move, copy, versions and restore, trash with retention |
+| Files and folders | Upload (simple and resumable tus, files of many GB), streamed downloads with ranges, folder tree, rename, move, copy, versions and restore, trash, retention policies for trash and versions |
 | Sharing and access | Share with users, groups or the organization as viewer, commenter or editor; share links with expiry, password and download cap; file requests (upload-only links, virus-scanned in quarantine); shared-with-me |
-| Security | OIDC login through Pyloros; product roles (RBAC) from token claims and per-file ReBAC in the Pyloros graph; fails closed (503) when authorization cannot answer; 404 for what the caller cannot read; encryption at rest with per-tenant keys in a KMS; key rotation and crypto-shredding; hash-chained, signed audit log |
+| Security | OIDC login through Pyloros; product roles (RBAC) from token claims and per-file ReBAC in the Pyloros graph; fails closed (503) when authorization cannot answer; 404 for what the caller cannot read; encryption at rest with per-tenant keys in a KMS; key rotation and crypto-shredding; legal holds; hash-chained, signed audit log |
 | Metadata and search | Namespaced JSON metadata with JSON Schemas, labels, comments with mentions, annotations, a filter-language search that respects authorization |
 | Other ways in | `rustdrive` CLI and TUI, S3 API (rclone, aws-cli, backup tools), WebDAV (Finder, Explorer, davfs2), MCP server for AI agents |
 | Automation | Change feed with resumable cursors and live SSE, signed webhooks, WebAssembly pre- and post-commit upload hooks in a sandbox |
@@ -203,6 +203,8 @@ The web app follows the system's light or dark theme:
 | Webhooks administration | Published sites |
 | ![Storage usage and warning](docs/images/web-usage.png) | ![Admin usage](docs/images/web-admin-usage.png) |
 | Storage usage in the sidebar, with the warning banner from 80 % | Admin → Usage: plan, last 30 days, users and their caps |
+| ![Admin retention](docs/images/web-admin-retention.png) | |
+| Admin → Retention: policies, a change waiting for its time, legal holds | |
 
 <img src="docs/images/web-mobile.png" alt="Navigation drawer on a phone" width="260">
 
@@ -230,6 +232,8 @@ The operator commands of the same binary print plain text:
 | Admin → Jobs with states and last errors | Operator → Moves with each move's step track |
 
 ![TUI Admin Usage: the plan, the users and their caps](docs/images/tui-admin-usage.png)
+
+![TUI Admin Retention: a folder's policy with a change that waits for its time](docs/images/tui-admin-retention.png)
 
 ![TUI Home, high-contrast theme](docs/images/tui-high-contrast.png)
 
@@ -320,7 +324,7 @@ openspec/              specs and change proposals (OpenSpec)
 | Topic | Documents |
 | --- | --- |
 | Design | [Architecture and decision log](docs/architecture.md), [roadmap](ROADMAP.md), [OpenSpec specs and changes](openspec/) |
-| API | [Conventions](docs/api/conventions.md), [files](docs/api/files.md), [downloads](docs/api/downloads.md), [sharing](docs/api/sharing.md), [share links](docs/api/share-links.md), [file requests](docs/api/file-requests.md), [change feed](docs/api/changes.md), [webhooks](docs/api/webhooks.md), [storage usage](docs/api/usage.md), [metadata](docs/api/metadata.md), [schemas](docs/api/metadata-schemas.md), [labels](docs/api/labels.md), [comments](docs/api/comments.md), [annotations](docs/api/annotations.md), [search](docs/api/search.md) |
+| API | [Conventions](docs/api/conventions.md), [files](docs/api/files.md), [downloads](docs/api/downloads.md), [sharing](docs/api/sharing.md), [share links](docs/api/share-links.md), [file requests](docs/api/file-requests.md), [change feed](docs/api/changes.md), [webhooks](docs/api/webhooks.md), [storage usage](docs/api/usage.md), [retention](docs/api/retention.md), [metadata](docs/api/metadata.md), [schemas](docs/api/metadata-schemas.md), [labels](docs/api/labels.md), [comments](docs/api/comments.md), [annotations](docs/api/annotations.md), [search](docs/api/search.md) |
 | Clients | [CLI](docs/cli.md), [TUI](docs/tui.md), [S3](docs/s3.md), [WebDAV](docs/webdav.md), [access keys and app passwords](docs/access-keys.md), [MCP](docs/mcp.md), [web app](web/README.md) |
 | Security | [Authentication](docs/authentication.md), [authorization](docs/authz.md), [Pyloros setup](docs/pyloros.md), [encryption](docs/encryption.md), [key rotation and shredding](docs/keys.md), [audit log](docs/audit.md), [egress and SSRF](docs/security/egress.md), [privacy](docs/privacy.md) |
 | Extensions | [Upload hooks](docs/hooks.md), [hook admin](docs/admin/hooks.md), [published sites](docs/sites.md), [IPFS](docs/storage/ipfs.md), [Arweave](docs/storage/arweave.md), [blob store](docs/blob-store.md) |

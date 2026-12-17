@@ -581,31 +581,6 @@ impl TreeRepo for FakeTx {
             .any(|n| n.trash.as_ref().is_some_and(|t| t.root == root)))
     }
 
-    async fn trash_roots_before(
-        &mut self,
-        cutoff: Timestamp,
-        limit: u16,
-    ) -> Result<Vec<(TenantId, NodeId)>, AppError> {
-        let tree = &self.state().tree;
-        let purging = tree.purging.iter().filter_map(|id| tree.nodes.get(id));
-        let mut expired: Vec<&Node> = tree
-            .nodes
-            .values()
-            .filter(|n| !tree.purging.contains(&n.id))
-            .filter(|n| {
-                n.trash
-                    .as_ref()
-                    .is_some_and(|t| t.root == n.id && t.at < cutoff)
-            })
-            .collect();
-        expired.sort_by_key(|n| n.trash.as_ref().map(|t| t.at));
-        Ok(purging
-            .chain(expired)
-            .take(usize::from(limit))
-            .map(|n| (n.tenant, n.id))
-            .collect())
-    }
-
     async fn quarantine(&mut self, tenant: TenantId, id: NodeId) -> Result<(), AppError> {
         let tree = &mut self.state().tree;
         tree.find(tenant, id).ok_or_else(AppError::not_found)?;

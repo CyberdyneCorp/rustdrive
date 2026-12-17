@@ -1445,7 +1445,65 @@ fn product_rows() -> Vec<ProductRow> {
     .into_iter()
     .chain(hook_product_rows())
     .chain(usage_product_rows())
+    .chain(retention_product_rows())
     .collect()
+}
+
+/// Retention policies (`drive.admin.retention`) and legal holds (`drive.admin.legal_hold`,
+/// which the matrix's admin has been granted).
+fn retention_product_rows() -> Vec<ProductRow> {
+    use Permission::{AdminLegalHold, AdminRetention};
+    const NODE: &str = "00000000-0000-0000-0000-00000000beef";
+    const HOLD: &str = "/v1/admin/legal-holds/00000000-0000-0000-0000-00000000beef";
+    let r = |op, permission, allowed, call| ProductRow {
+        op,
+        permission,
+        allowed,
+        call,
+    };
+    let strict = Allowed::Success;
+    let unknown = Allowed::Or(&[404]);
+    vec![
+        r("listRetentionPolicies", AdminRetention, strict, || {
+            Call::get("/v1/admin/retention/policies")
+        }),
+        r("getRetentionPolicy", AdminRetention, strict, || {
+            Call::get("/v1/admin/retention/policies/tenant")
+        }),
+        r("previewRetentionPolicy", AdminRetention, strict, || {
+            Call::new(Method::POST, "/v1/admin/retention/policies/preview")
+                .json(json!({"scope": "tenant", "rules": {"trashDays": 7}}))
+        }),
+        r("putRetentionPolicy", AdminRetention, strict, || {
+            Call::new(Method::PUT, "/v1/admin/retention/policies/tenant")
+                .json(json!({"rules": {"trashDays": "forever"}}))
+        }),
+        r("cancelRetentionChange", AdminRetention, unknown, || {
+            Call::new(
+                Method::DELETE,
+                "/v1/admin/retention/policies/tenant/pending",
+            )
+        }),
+        r("listLegalHolds", AdminLegalHold, strict, || {
+            Call::get("/v1/admin/legal-holds")
+        }),
+        r("placeLegalHold", AdminLegalHold, unknown, || {
+            Call::new(Method::POST, "/v1/admin/legal-holds")
+                .json(json!({"name": "Case", "reason": "suit", "targets": [{"nodeId": NODE}]}))
+        }),
+        r("getLegalHold", AdminLegalHold, unknown, || Call::get(HOLD)),
+        r("listLegalHoldTargets", AdminLegalHold, unknown, || {
+            Call::get(format!("{HOLD}/targets"))
+        }),
+        r("addLegalHoldTargets", AdminLegalHold, unknown, || {
+            Call::new(Method::POST, format!("{HOLD}/targets"))
+                .json(json!({"targets": [{"nodeId": NODE}]}))
+        }),
+        r("releaseLegalHold", AdminLegalHold, unknown, || {
+            Call::new(Method::POST, format!("{HOLD}/release"))
+                .json(json!({"reason": "settled", "confirmName": "Case"}))
+        }),
+    ]
 }
 
 /// Tenant usage administration (`drive.admin.quotas`, quotas Q15). A cap names a subject the

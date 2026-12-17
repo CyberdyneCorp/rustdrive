@@ -57,6 +57,9 @@ pub(crate) mod sites;
 pub(crate) mod operator;
 // Quotas and usage metering.
 pub(crate) mod usage;
+// Retention and legal hold.
+pub(crate) mod legal_holds;
+pub(crate) mod retention;
 
 use utoipa_axum::router::OpenApiRouter;
 use utoipa_axum::routes;
@@ -85,9 +88,8 @@ pub(crate) fn api() -> Api {
     let api = admin(drives_and_changes(uploads_and_versions(files(api))));
     let api = groups(public_links_and_requests(sharing(api)));
     let api = annotations_and_comments(metadata_and_labels(api));
-    usage(publishing(events_and_hooks(caller(protocol_credentials(
-        api,
-    )))))
+    let api = publishing(events_and_hooks(caller(protocol_credentials(api))));
+    retention(usage(api))
 }
 
 /// `/v1/operator/*` (tui-console K12): mounted by the runtime only with `operator.enabled`,
@@ -181,6 +183,27 @@ fn usage(api: Api) -> Api {
         .routes(routes!(usage::put_user_cap, usage::delete_user_cap))
         .routes(routes!(usage::refresh_plan))
         .routes(routes!(usage::list_usage_snapshots))
+}
+
+/// Retention policies and legal holds (retention R20).
+fn retention(api: Api) -> Api {
+    api.routes(routes!(retention::list_retention_policies))
+        .routes(routes!(retention::preview_retention_policy))
+        .routes(routes!(
+            retention::get_retention_policy,
+            retention::put_retention_policy
+        ))
+        .routes(routes!(retention::cancel_retention_change))
+        .routes(routes!(
+            legal_holds::list_legal_holds,
+            legal_holds::place_legal_hold
+        ))
+        .routes(routes!(legal_holds::get_legal_hold))
+        .routes(routes!(
+            legal_holds::list_legal_hold_targets,
+            legal_holds::add_legal_hold_targets
+        ))
+        .routes(routes!(legal_holds::release_legal_hold))
 }
 
 /// Phase-3 metadata, schemas and labels (W2-METADATA, W2-SCHEMAS, W2-LABELS).

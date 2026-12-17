@@ -164,6 +164,30 @@ groups:
           summary: "usage.reconcile corrected {{ $value }} {{ $labels.scope }} counters in a day"
           description: "Usage counters drifted repeatedly; the usage.corrected events name the tenants and users. A write path likely misses its accounting."
 
+      # Retention: a worker and a shard's database disagree about the time by more than
+      # retention.max_clock_skew_seconds (the threshold is its default: keep them equal), or the
+      # database's clock went back by more than that. The trash purge, version pruning and blob GC
+      # delete nothing until it is corrected.
+      - alert: RustdriveRetentionClockSkew
+        expr: max by (shard) (rustdrive_retention_clock_skew_seconds) > 300
+        for: 1m
+        labels:
+          severity: critical
+        annotations:
+          summary: "The clock of shard {{ $labels.shard }} is {{ $value | humanizeDuration }} off"
+          description: "Automatic deletion (trash purge, version pruning, blob GC) has stopped on the shard. Correct the clock of its database or of the worker that reports the skew (docs/retention.md, when automatic deletion stops)."
+
+      # retention.paused is meant for the first start of a restored database; left on, the trash,
+      # old versions and unreferenced blobs pile up.
+      - alert: RustdriveRetentionPaused
+        expr: max by (shard) (rustdrive_retention_paused) > 0
+        for: 1h
+        labels:
+          severity: warning
+        annotations:
+          summary: "Automatic deletion has been paused on shard {{ $labels.shard }} for an hour"
+          description: "retention.paused is true on a worker: nothing is purged, pruned or collected. Set it to false once the restored holds are checked."
+
       # A node's dependency check fails (S10); /readyz answers 503 naming it. On a node that
       # exports rustdrive_shard_ready (or rustdrive_catalog_ready), its `shard:<id>` (or `catalog`)
       # check alerts below instead, once per shard across nodes; a node without them (one

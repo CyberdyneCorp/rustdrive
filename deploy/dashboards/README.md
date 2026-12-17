@@ -13,11 +13,12 @@ for a rustdrive installation (phase 7, task 3.6). They read only the metrics of 
 | `jobs.json` | `rustdrive-jobs` | Job backlog, oldest ready job, outcomes, dead letters |
 | `gc.json` | `rustdrive-gc` | Blob GC candidates, deletions, reclaimed bytes, holds, orphans, missing objects, dry runs |
 | `quotas.json` | `rustdrive-quotas` | Plan sync staleness, failures and unknown plans; usage reconcile corrections, drift and duration; quota refusals |
+| `retention.json` | `rustdrive-retention` | Pause and clock skew of automatic deletion, active legal holds, pruned versions, refused deletions |
 | `shards.json` | `rustdrive-shards` | Shard and catalog readiness, per-shard pools, jobs, replica reads and singletons, routing cache and retries, tenant moves and fenced time |
 | `online-moves.json` | `rustdrive-online-moves` | Online tenant moves (phase 9): moves by step, tables by sync state, replication lag, retained WAL and apply errors per source shard, orphaned replication objects, online fence duration and attempts, step durations, post-cut-over verification |
 
-Shards (phase 8): `api.json`, `workers.json`, `authz.json`, `jobs.json`, `shards.json` and
-`online-moves.json` (its source shard) have a
+Shards (phase 8): `api.json`, `workers.json`, `authz.json`, `jobs.json`, `shards.json`,
+`retention.json` and `online-moves.json` (its source shard) have a
 `shard` variable (multi-valued, All as `.*`, so series without a `shard` label from a node of
 one database still show) and filter the per-shard series with `shard=~"$shard"`;
 `check_dashboards.py` checks both. No dashboard names a tenant.
@@ -51,6 +52,8 @@ metrics record only the route template, so the listing p99 (dashboard panel and
 | `RustdriveSingletonSplit` | critical | More than one node holds a singleton for 30 s |
 | `RustdriveSingletonMetricsAbsent` | critical | No worker exports singleton state for 2 min |
 | `RustdriveGcMissingObjects` | critical | `blob.reconcile` found blob rows without a store object |
+| `RustdriveRetentionClockSkew` | critical | A shard's database clock and a worker's have differed by more than 300 s for 1 min, so nothing is deleted automatically; one alert per shard |
+| `RustdriveRetentionPaused` | warning | `retention.paused` has been set on a worker for 1 h |
 | `RustdriveNotReady` | critical | A node's dependency check has failed for 2 min (its catalog and shard checks alert below instead when the node exports the per-shard gauges) |
 | `RustdriveShardNotReady` | critical | Any node has reported a shard not ready for 2 min; one alert per shard |
 | `RustdriveCatalogNotReady` | critical | Any node has reported the catalog not ready for 2 min |

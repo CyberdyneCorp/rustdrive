@@ -66,6 +66,7 @@ fn builder() -> Result<PrometheusBuilder, String> {
 fn describe() {
     use metrics::{Unit, describe_counter, describe_gauge, describe_histogram};
     rustdrive_application::metrics::describe();
+    rustdrive_application::retention::metrics::describe_refusals();
     describe_counter!(
         HTTP_REQUESTS,
         "HTTP requests answered, by role, route template, method and status class"

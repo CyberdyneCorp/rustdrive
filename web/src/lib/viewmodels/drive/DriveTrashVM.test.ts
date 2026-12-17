@@ -2,6 +2,7 @@ import { describe, expect, it, vi } from 'vitest';
 import { FakeDriveApi } from '$lib/models/drive/FakeDriveApi';
 import type { Drive } from '$lib/models/drive/types';
 import { FakeTimers } from '$lib/testing/fakeTimers';
+import { presentError, RETAINED_TITLE } from '../presentError';
 import { DriveTrashVM } from './DriveTrashVM.svelte';
 
 async function setup(access: Drive['access'] = 'manage') {
@@ -51,6 +52,45 @@ describe('DriveTrashVM', () => {
 		await vm.emptyTrash();
 		expect(vm.items).toEqual([]);
 		expect(api.calls.filter((c) => c.startsWith('deleteFile') || c.startsWith('emptyTrash'))).toHaveLength(2);
+	});
+
+	it('says the retention rules keep an item it could not delete, without naming a hold', async () => {
+		const { api, vm } = await setup('manage');
+		api.retained.add(vm.items[0]!.id);
+		vm.selection.toggleAll(vm.items.map((i) => i.id));
+
+		await vm.deleteSelected();
+
+		expect(names(vm)).toEqual(['a.txt']);
+		expect(vm.failures).toEqual([{ name: 'a.txt', error: expect.objectContaining({ code: 'retained', title: RETAINED_TITLE }) }]);
+		expect(JSON.stringify(vm.failures)).not.toMatch(/hold|legal/i);
+	});
+
+	it('counts what emptying the trash kept, until dismissed, emptied again or another drive opens', async () => {
+		const { api, drive, vm } = await setup('manage');
+		api.retained.add(vm.items[0]!.id);
+
+		vm.failures = [{ name: 'a.txt', error: presentError(new Error()) }];
+		await vm.emptyTrash();
+		expect(vm.failures).toEqual([]);
+		expect(names(vm)).toEqual(['a.txt']);
+		expect(vm.kept).toBe(1);
+		await vm.open(drive.id); // a reload, as the change feed causes
+		expect(vm.kept).toBe(1);
+		vm.dismissKept();
+		expect(vm.kept).toBe(0);
+
+		await vm.emptyTrash();
+		expect(vm.kept).toBe(1);
+		await vm.open(api.addDrive('Other').id);
+		expect(vm.kept).toBe(0);
+
+		await vm.open(drive.id);
+		await vm.emptyTrash();
+		api.retained.clear();
+		vm.selection.toggle(vm.items[0]!.id);
+		await vm.deleteSelected();
+		expect([vm.kept, vm.items]).toEqual([0, []]);
 	});
 
 	it('offers no permanent delete to other members', async () => {

@@ -62,19 +62,28 @@ abort them with `rustdrive migrate --abort-online-moves`
 - The four tables are tenant rows: a tenant move copies them (rule `Copy`) and an online move
   replicates them.
 
-## Retention and legal hold (shard migrations 1400–1401)
+## Retention and legal hold (shard migrations 1400–1408)
 
 | | What changes |
 | --- | --- |
 | 1400 | Creates `tenant_retention`, `retention_policies`, `legal_holds` and `legal_hold_targets`, and gives every tenant its `tenant_retention` row. A trigger on `tenants` adds the row of every later tenant, also of one a pod of the previous release creates during the rollout. |
 | 1401 | The functions that say what a hold covers, and the triggers that refuse to delete it: `BEFORE DELETE` on `nodes` and `versions`, `BEFORE UPDATE` on `blobs` (the wrapped key erased) and `tenant_keks` (a key destroyed), and on the hold tables anything but adding rows and lifting a hold once. |
+| 1406 | The functions that say which trash and which versions a policy makes due, and the action `retention.policy` in the check of `confirmation_tokens`. |
+| 1407 | The index `versions_replaced` on `versions` (files with more than one version), for `versions.prune`. |
+| 1408 | The index `nodes_by_current_version` on `nodes`. Deleting a version no longer reads every node of the organization: 500 files of one with 100,000 nodes took about 4 s. |
 
 - An upgrade creates no policy and no hold, so nothing is deleted, kept or refused that was not
   before.
 - 1400 waits at most 10 s for its locks on `tenants` and `nodes`, 1401 at most 2 s for each of
   `nodes`, `versions`, `blobs` and `tenant_keks`; both hold them, which blocks writes to those
   tables, until they commit, milliseconds later. A run that times out changes nothing: run
-  `rustdrive migrate` again.
+  `rustdrive migrate` again. 1406 waits at most 10 s for `confirmation_tokens`.
+- 1407 and 1408 run outside a transaction (`CREATE INDEX CONCURRENTLY`) and take no lock that
+  blocks writes to `versions` or `nodes`.
+- A worker has one more singleton, `versions.prune`: raise `database.lock_connections` if it is set
+  to exactly the registered singletons plus 4; the default 32 fits.
+- Create policies once every worker runs the new release. An older worker purges the trash by
+  `drive.trash_retention_days` alone, whatever a policy says.
 - Run `deploy/pyloros/setup.sh` once for the two new permissions. Rustdrive does not give
   `drive.admin.legal_hold` to administrators by itself: until setup has run, nobody can place a
   hold ([authz.md](../authz.md#separating-legal-holds-from-administration)).
@@ -82,6 +91,10 @@ abort them with `rustdrive migrate --abort-online-moves`
   older pods too, but those answer a refused deletion with `500` instead of `409 retained`.
 - Going back to the previous release keeps the tables and the triggers: existing holds stay in
   force.
+- Three answers change for API clients. Emptying the trash (`DELETE /v1/trash`) is `200` with
+  `{"deleted", "kept"}` instead of `204` without a body. S3 refuses `x-amz-object-lock-*` headers
+  on writes, and version IDs other than `null` and the governance bypass on deletes, with `501`
+  instead of ignoring them ([s3.md](../s3.md#differences-from-amazon-s3)).
 - The triggers bind the API role `rustdrive_api`, which cannot disable them. They do not bind
   someone who connects as the owner of the tables and disables them.
 - The four tables are tenant rows: a tenant move copies them (rule `Copy`) and an online move

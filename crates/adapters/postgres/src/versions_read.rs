@@ -13,18 +13,18 @@ use crate::error::db_err;
 use crate::tx::PgTx;
 
 /// A `versions` row as stored.
-struct VersionRow {
-    tenant_id: Uuid,
-    id: Uuid,
-    node_id: Uuid,
-    number: i32,
-    blob_id: Uuid,
-    size: i64,
-    mime_type: String,
-    label: Option<String>,
-    keep_forever: bool,
-    created_by: String,
-    created_at: OffsetDateTime,
+pub(crate) struct VersionRow {
+    pub(crate) tenant_id: Uuid,
+    pub(crate) id: Uuid,
+    pub(crate) node_id: Uuid,
+    pub(crate) number: i32,
+    pub(crate) blob_id: Uuid,
+    pub(crate) size: i64,
+    pub(crate) mime_type: String,
+    pub(crate) label: Option<String>,
+    pub(crate) keep_forever: bool,
+    pub(crate) created_by: String,
+    pub(crate) created_at: OffsetDateTime,
 }
 
 fn corrupt(what: &'static str) -> AppError {

@@ -3,8 +3,8 @@
 use reqwest::header::IF_NONE_MATCH;
 use reqwest::{Method, StatusCode};
 use rustdrive_api_types::files::{
-    CopyFileRequest, CreateFileRequest, File, FileList, GetFileQuery, ListFilesQuery, TrashQuery,
-    UpdateFileRequest,
+    CopyFileRequest, CreateFileRequest, EmptiedTrash, File, FileList, GetFileQuery, ListFilesQuery,
+    TrashQuery, UpdateFileRequest,
 };
 use serde::{Deserialize, Serialize};
 use serde_json::{Map, Value};
@@ -143,15 +143,16 @@ impl Client {
             .await
     }
 
-    /// `DELETE /v1/trash` (`emptyTrash`): permanently delete everything in a drive's trash.
-    pub async fn empty_trash(&self, drive_id: Uuid) -> Result<()> {
+    /// `DELETE /v1/trash` (`emptyTrash`): permanently delete everything in a drive's trash
+    /// but what the organization's retention rules keep.
+    pub async fn empty_trash(&self, drive_id: Uuid) -> Result<EmptiedTrash> {
         let query = TrashQuery {
             drive_id,
             page_size: None,
             page_token: None,
         };
         let builder = self.request(Method::DELETE, &[V1, "trash"]).query(&query);
-        self.empty(builder).await.map(drop)
+        self.json(builder).await
     }
 }
 

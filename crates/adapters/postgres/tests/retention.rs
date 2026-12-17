@@ -12,9 +12,12 @@ mod moves_support;
 use std::sync::Arc;
 use std::time::Duration;
 
+use rustdrive_application::fakes::FakeClock;
 use rustdrive_application::ports::DeletionScope;
 use rustdrive_application::retention::contract::World;
+use rustdrive_application::retention::{AutomaticDeletion, RetentionSettings, Stopped};
 use rustdrive_application::{AppError, ErrorCode, Tx, UnitOfWork};
+use rustdrive_domain::shard::ShardId;
 use rustdrive_domain::{
     Blob, BlobId, BlobState, Cipher, Deletion, HoldId, HoldTarget, KekState, KekVersion, Locator,
     NodeId, RELEASE_GRACE, SubjectId,
@@ -35,6 +38,10 @@ async fn database() -> Option<(Arc<dyn UnitOfWork>, TestDb)> {
 
 mod contract {
     rustdrive_application::retention_contract_tests!(super::database());
+}
+
+mod due_contract {
+    rustdrive_application::retention_due_contract_tests!(super::database());
 }
 
 async fn world() -> Option<(World, TestDb)> {
@@ -371,4 +378,48 @@ async fn a_blob_whose_key_was_already_destroyed_can_be_marked_destroyed() {
     assert_eq!(stored.id, fresh.id, "the unreadable blob does not dedup");
     let old = tx.blobs().get(w.tenant, stale).await.unwrap().unwrap();
     assert_eq!(old.state, BlobState::Destroyed);
+}
+
+/// The clock guard (R17) compares PostgreSQL's clock with the worker's.
+#[tokio::test]
+async fn automatic_deletion_stops_while_the_databases_clock_is_off() {
+    let Some((uow, _db)) = database().await else {
+        return;
+    };
+    let clock = Arc::new(FakeClock::default());
+    let settings = RetentionSettings::default();
+    let switch = AutomaticDeletion::new(uow, clock.clone(), settings, ShardId::single());
+    let now = sqlx::types::time::OffsetDateTime::now_utc();
+    clock.set(now);
+    assert_eq!(switch.stopped().await.unwrap(), None);
+    for worker in [
+        now - Duration::from_hours(24 * 365),
+        now + Duration::from_mins(6),
+    ] {
+        clock.set(worker);
+        assert_eq!(switch.stopped().await.unwrap(), Some(Stopped::ClockSkew));
+    }
+    clock.set(now);
+    assert_eq!(switch.stopped().await.unwrap(), None);
+}
+
+/// A policy change that keeps content longer applies at once (R3): it waits for a purge in
+/// flight, and the purge's next transaction sees it.
+#[tokio::test]
+async fn a_policy_change_waits_for_a_deletion_in_flight() {
+    let Some((w, _db)) = world().await else {
+        return;
+    };
+    let mut deletion = w.uow.begin().await.unwrap();
+    deletion.retention().lock_shared(w.tenant).await.unwrap();
+    let (uow, tenant) = (w.uow.clone(), w.tenant);
+    let change = tokio::spawn(async move {
+        let mut tx = uow.begin().await.unwrap();
+        tx.retention().lock_exclusive(tenant).await.unwrap();
+        tx.commit().await.unwrap();
+    });
+    tokio::time::sleep(Duration::from_millis(300)).await;
+    assert!(!change.is_finished(), "the change waits");
+    deletion.rollback().await.unwrap();
+    change.await.unwrap();
 }

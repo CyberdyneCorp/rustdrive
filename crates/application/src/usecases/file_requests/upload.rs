@@ -24,6 +24,7 @@ use crate::outbox::{Compensation, GraphUndo};
 use crate::ports::blob_store::ByteStream;
 use crate::ports::{OutboxId, RateKey};
 use crate::quota::Meter;
+use crate::retention::lock_deletions;
 use crate::uow::Tx;
 use crate::usecases::Services;
 use crate::usecases::hooks::apply;
@@ -490,13 +491,16 @@ struct RemoveUpload {
 impl Compensation for RemoveUpload {
     async fn undo(&self, tx: &mut dyn Tx) -> Result<GraphUndo, AppError> {
         let (tenant, id) = (self.node.tenant, self.node.id);
+        let lock = lock_deletions(tx, tenant).await?;
         let current = tx.tree().get_quarantined_for_update(tenant, id).await?;
         if current.is_none_or(|n| n.revision != self.node.revision) {
             return Ok(GraphUndo::Keep);
         }
         tx.file_requests().remove_upload(&self.upload).await?;
+        // Quarantined, so no hold covers it (retention R7, P14).
         delete_subtree_rows(
             tx,
+            &lock,
             Meter::counters_only(self.upload.received_at),
             tenant,
             id,

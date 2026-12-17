@@ -10,6 +10,7 @@ use rustdrive_api_types::drives::{Drive, DriveList, DriveMember, DriveMemberList
 use rustdrive_api_types::file_requests::{FileRequest, FileRequestList};
 use rustdrive_api_types::files::{File, FileList};
 use rustdrive_api_types::labels::{Label, LabelList};
+use rustdrive_api_types::legal_holds::{HeldTarget, HeldTargetList, LegalHold, LegalHoldList};
 use rustdrive_api_types::links::{PublicNode, PublicShare, ShareLink, ShareLinkList};
 use rustdrive_api_types::metadata::{MetadataSchema, MetadataSchemaList};
 use rustdrive_api_types::sharing::{
@@ -53,6 +54,8 @@ page!(MetadataSchemaList, MetadataSchema, schemas);
 page!(LabelList, Label, labels);
 page!(AnnotationList, Annotation, annotations);
 page!(CommentThreadList, CommentThread, threads);
+page!(LegalHoldList, LegalHold, holds);
+page!(HeldTargetList, HeldTarget, targets);
 // The children of a folder opened through a share link.
 page!(PublicShare, PublicNode, children);
 

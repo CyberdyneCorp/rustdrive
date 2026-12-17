@@ -20,6 +20,7 @@ use rustdrive_application::fakes::{FakeCredentialAuthenticator, FakeWorld};
 use rustdrive_application::tenancy::TenantRouter;
 use rustdrive_application::usecases::Services;
 use rustdrive_application::usecases::download::{locate, open};
+use rustdrive_application::usecases::legal_holds::{HoldOn, PlaceHold, place_hold};
 use rustdrive_application::usecases::metadata::{
     Change, WriteMetadata, get_metadata, write_metadata,
 };
@@ -822,6 +823,160 @@ async fn writes_refuse_acls_other_than_private() {
         &h.alice,
     );
     assert_eq!(send(h.app(), req).await.status, StatusCode::OK);
+}
+
+/// Retention R20: any `x-amz-object-lock-*` header is `501` on every write that takes one, as a
+/// header or in the query of a presigned URL, and nothing is written.
+#[tokio::test]
+async fn writes_refuse_object_lock_headers() {
+    let h = harness().await;
+    put(&h, "/personal/source.txt", &[], b"s").await;
+    let copy = ("x-amz-copy-source", "/personal/source.txt");
+    for lock in [
+        ("x-amz-object-lock-mode", "COMPLIANCE"),
+        (
+            "x-amz-object-lock-retain-until-date",
+            "2030-01-01T00:00:00Z",
+        ),
+        ("x-amz-object-lock-legal-hold", "ON"),
+        ("x-amz-object-lock-legal-hold", "OFF"),
+        ("x-amz-object-lock-later", "1"),
+    ] {
+        let writes = [
+            signed(("PUT", "/personal/put.txt", ""), &[lock], b"p", &h.alice),
+            signed(
+                ("PUT", "/personal/copy.txt", ""),
+                &[copy, lock],
+                b"",
+                &h.alice,
+            ),
+            signed(
+                ("POST", "/personal/mp.bin", "uploads="),
+                &[lock],
+                b"",
+                &h.alice,
+            ),
+        ];
+        for write in writes {
+            let what = format!("{} {} {lock:?}", write.method(), write.uri());
+            assert_not_implemented(&send(h.app(), write).await, &what);
+        }
+    }
+    let query = "x-amz-object-lock-mode=COMPLIANCE";
+    let presigned = signed(("PUT", "/personal/put.txt", query), &[], b"p", &h.alice);
+    assert_not_implemented(&send(h.app(), presigned).await, query);
+
+    for name in ["put.txt", "copy.txt"] {
+        assert!(node_named(&h.world, name).await.is_none(), "{name}");
+    }
+    let req = signed(("GET", "/personal", "uploads="), &[], b"", &h.alice);
+    let listed = send(h.app(), req).await;
+    assert!(!listed.body.contains("<Upload>"), "{}", listed.body);
+    let created = h.world.uow.events_of(EventKind::FileCreated).await;
+    assert_eq!(created.len(), 1, "only the source");
+}
+
+fn assert_not_implemented(answer: &Answer, what: &str) {
+    assert_eq!(answer.status, StatusCode::NOT_IMPLEMENTED, "{what}");
+    let code = element(&answer.body, "Code");
+    assert_eq!(code, "NotImplemented", "{what}");
+}
+
+/// Retention R20: deleting one version, or past a governance lock, is `501` and trashes
+/// nothing; `versionId=null` names the object and works.
+#[tokio::test]
+async fn deletes_refuse_a_version_and_the_governance_bypass() {
+    let h = harness().await;
+    put(&h, "/personal/a.txt", &[], b"a").await;
+    let path = "/personal/a.txt";
+    let bypass = |value| ("x-amz-bypass-governance-retention", value);
+    let id = node_named(&h.world, "a.txt").await.unwrap().id.to_string();
+    for (query, headers) in [
+        (format!("versionId={id}"), vec![]),
+        ("versionId=".into(), vec![]),
+        (String::new(), vec![bypass("true")]),
+        (String::new(), vec![bypass("false")]),
+        ("versionId=null".into(), vec![bypass("true")]),
+        ("x-amz-bypass-governance-retention=true".into(), vec![]),
+    ] {
+        let req = signed(("DELETE", path, &query), &headers, b"", &h.alice);
+        let what = format!("{query} {headers:?}");
+        assert_not_implemented(&send(h.app(), req).await, &what);
+    }
+    assert!(node_named(&h.world, "a.txt").await.is_some());
+    assert_eq!(h.world.uow.events_of(EventKind::FileTrashed).await.len(), 0);
+
+    let req = signed(("DELETE", path, "versionId=null"), &[], b"", &h.alice);
+    let answer = send(h.app(), req).await;
+    assert_eq!(answer.status, StatusCode::NO_CONTENT, "{}", answer.body);
+    assert!(node_named(&h.world, "a.txt").await.is_none());
+}
+
+#[tokio::test]
+async fn delete_objects_refuses_versions_per_key_and_the_bypass_as_a_whole() {
+    let h = harness().await;
+    for name in ["plain", "null", "version"] {
+        put(&h, &format!("/personal/{name}"), &[], b"x").await;
+    }
+    let xml = "<Delete><Object><Key>version</Key><VersionId>v1</VersionId></Object>\
+               <Object><Key>null</Key><VersionId>null</VersionId></Object>\
+               <Object><Key>plain</Key></Object></Delete>";
+    let request = |headers: &[(&str, &str)]| {
+        let target = ("POST", "/personal", "delete=");
+        signed(target, headers, xml.as_bytes(), &h.alice)
+    };
+    let bypass = [("x-amz-bypass-governance-retention", "true")];
+    assert_not_implemented(&send(h.app(), request(&bypass)).await, "bypass");
+    assert_eq!(h.world.uow.events_of(EventKind::FileTrashed).await.len(), 0);
+
+    let answer = send(h.app(), request(&[])).await;
+    assert_eq!(answer.status, StatusCode::OK, "{}", answer.body);
+    assert_eq!(answer.body.matches("<Deleted>").count(), 2);
+    let error = element(&answer.body, "Error");
+    assert_eq!(element(error, "Key"), "version");
+    assert_eq!(element(error, "VersionId"), "v1");
+    assert_eq!(element(error, "Code"), "NotImplemented");
+    assert!(node_named(&h.world, "version").await.is_some());
+    for name in ["plain", "null"] {
+        assert!(node_named(&h.world, name).await.is_none(), "{name}");
+    }
+}
+
+/// Retention R8: deleting a held object trashes it as any other, and says nothing of the hold.
+#[tokio::test]
+async fn deleting_a_held_object_trashes_it_with_its_versions() {
+    let h = harness().await;
+    for (name, delete_all) in [("one.txt", false), ("many.txt", true)] {
+        let path = format!("/personal/{name}");
+        put(&h, &path, &[], b"first").await;
+        put(&h, &path, &[], b"second").await;
+        let file = node_named(&h.world, name).await.unwrap();
+        let hold = PlaceHold {
+            name: "Case 7".into(),
+            reason: "litigation".into(),
+            targets: vec![HoldOn::Node(file.id)],
+        };
+        let counsel = h.world.admin_ctx("counsel");
+        place_hold(&h.world.services, &counsel, hold).await.unwrap();
+
+        let (status, req) = if delete_all {
+            let xml = format!("<Delete><Object><Key>{name}</Key></Object></Delete>");
+            let target = ("POST", "/personal", "delete=");
+            let req = signed(target, &[], xml.as_bytes(), &h.alice);
+            (StatusCode::OK, req)
+        } else {
+            let req = signed(("DELETE", &path, ""), &[], b"", &h.alice);
+            (StatusCode::NO_CONTENT, req)
+        };
+        let answer = send(h.app(), req).await;
+        assert_eq!(answer.status, status, "{}", answer.body);
+        assert!(!answer.body.contains("<Error>"), "{}", answer.body);
+
+        let state = h.world.uow.state().await;
+        assert!(state.tree.nodes[&file.id].is_trashed());
+        let versions = state.versions.versions.values();
+        assert_eq!(versions.filter(|v| v.node == file.id).count(), 2);
+    }
 }
 
 #[tokio::test]

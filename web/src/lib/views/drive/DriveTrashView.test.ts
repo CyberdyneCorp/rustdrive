@@ -31,6 +31,26 @@ describe('DriveTrashView', () => {
 		expect(vm.items).toEqual([]);
 	});
 
+	it('says how many items the retention rules kept, and nothing about holds', async () => {
+		const { api, vm } = await setup('manage');
+		api.retained.add(vm.items[0]!.id);
+		await userEvent.click(screen.getByRole('button', { name: 'Empty trash…' }));
+		await userEvent.click(screen.getByRole('button', { name: 'Empty trash' }));
+
+		const kept = await screen.findByRole('status');
+		expect(kept).toHaveTextContent("1 item was not deleted, because your organization's retention rules keep it.");
+		expect(document.body.textContent).not.toMatch(/hold|legal/i);
+		await userEvent.click(screen.getByRole('button', { name: 'Dismiss' }));
+		expect(screen.queryByTestId('trash-kept')).toBeNull();
+
+		await userEvent.click(screen.getByRole('checkbox'));
+		await userEvent.click(screen.getByRole('button', { name: 'Delete forever' }));
+		expect(await screen.findByRole('alert')).toHaveTextContent(
+			"old.txt: This content is kept by your organization's retention rules. It was not deleted."
+		);
+		expect(document.body.textContent).not.toMatch(/hold|legal/i);
+	});
+
 	it('offers only restore to other members', async () => {
 		const { api } = await setup('write');
 

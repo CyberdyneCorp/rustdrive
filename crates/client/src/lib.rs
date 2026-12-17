@@ -47,6 +47,8 @@ mod webhooks;
 mod publishing;
 // Quotas.
 mod usage;
+// Retention and legal hold.
+mod retention;
 
 pub use client::Client;
 pub use content::{ByteRange, ByteStream, DownloadOptions, UploadTarget};

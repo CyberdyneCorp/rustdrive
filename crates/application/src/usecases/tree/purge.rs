@@ -1,20 +1,29 @@
 //! The trash retention purge: a singleton task (`trash.purge`) that deletes, for good, what has
-//! been in the trash longer than `drive.trash_retention_days`, and releases its blob
-//! references. It also finishes, whatever their age, the items a delete in parts left marked
-//! purging when it stopped between two parts (phase 9, L16).
+//! been in the trash longer than its retention policies say, or `drive.trash_retention_days`
+//! where none does (retention R2, R4), and releases its blob references. It also finishes,
+//! whatever their age, the items a delete in parts left marked purging when it stopped between
+//! two parts (phase 9, L16).
+//!
+//! Preserved items are left out by the listing, which pages with a cursor, so they neither fill a
+//! page nor stop the purge of other tenants. An item is checked again in the transaction that
+//! deletes it; one a hold reached in between is skipped. Nothing is deleted while automatic
+//! deletion is stopped ([`AutomaticDeletion`]).
 
 use std::sync::Arc;
 use std::time::Duration;
 
 use async_trait::async_trait;
-use rustdrive_domain::{LevelPolicy, Node, NodeId, TenantId, Timestamp};
+use rustdrive_domain::{LevelPolicy, Node, NodeId, TenantId};
 
 use super::parts::{Deleter, is_own_trash_root};
 use crate::Settings;
-use crate::error::AppError;
+use crate::error::{AppError, ErrorCode};
 use crate::jobs::SingletonTask;
-use crate::ports::Clock;
 use crate::ports::singleton_lock::SingletonGuard;
+use crate::ports::{Clock, ExpiredTrash, TrashRule};
+use crate::retention::{
+    self, AutomaticDeletion, DeletionLock, Refusal, RefusedOperation, lock_deletions,
+};
 use crate::uow::{Tx, UnitOfWork};
 
 /// Deletes expired trash, one trashed item per transaction (a large one in parts), items left
@@ -28,6 +37,7 @@ pub struct TrashPurge {
     part_nodes: u16,
     /// The quota level policy: purged bytes may clear a level (Q13).
     levels: LevelPolicy,
+    automatic: Option<Arc<AutomaticDeletion>>,
 }
 
 impl TrashPurge {
@@ -46,7 +56,15 @@ impl TrashPurge {
             batch: Self::BATCH,
             part_nodes: Settings::DELETE_PART_NODES,
             levels: LevelPolicy::default(),
+            automatic: None,
         }
+    }
+
+    /// Deletes nothing while `automatic` is stopped. Every worker sets it.
+    #[must_use]
+    pub fn with_automatic(mut self, automatic: Arc<AutomaticDeletion>) -> Self {
+        self.automatic = Some(automatic);
+        self
     }
 
     /// Writes level events with `levels` (`quotas.warning_levels`, `quotas.hysteresis_percent`).
@@ -72,17 +90,18 @@ impl TrashPurge {
 
     /// Deletes one expired or purging item part by part, unless it was restored (or deleted)
     /// in the meantime or the shard no longer holds its tenant `active` (phase 8, T5). Stops
-    /// between two parts when the lock is lost; the item stays purging for the next run.
+    /// between two parts when the lock is lost; the item stays purging for the next run. Fails
+    /// with `retained`, leaving the item as it is, when a hold keeps anything in it (R5).
     /// Returns whether it deleted anything.
     async fn purge_one(
         &self,
         tenant: TenantId,
         id: NodeId,
-        cutoff: Timestamp,
+        rule: TrashRule,
         guard: &mut dyn SingletonGuard,
     ) -> Result<bool, AppError> {
         let mut purged = false;
-        while let Some((tx, node, reason)) = self.due(tenant, id, cutoff).await? {
+        while let Some((tx, lock, node, reason)) = self.due(tenant, id, rule).await? {
             let deleter = Deleter {
                 actor: None,
                 levels: self.levels.clone(),
@@ -90,7 +109,7 @@ impl TrashPurge {
                 limit: self.part_nodes,
                 now: self.clock.now(),
             };
-            let part = deleter.commit_part(tx, &node).await?;
+            let part = deleter.commit_part(tx, &lock, &node).await?;
             purged = true;
             if part.done || !guard.still_held().await {
                 break;
@@ -99,26 +118,27 @@ impl TrashPurge {
         Ok(purged)
     }
 
-    /// A gated transaction holding item `id` locked, with the reason to delete it: expired
-    /// (`trash_retention`), or left purging by a stopped delete (`delete_resumed`, also a node
-    /// trashed with its folder that was deleted on its own). `None` when
-    /// it is not due or its tenant is not `active` here.
+    /// A gated transaction holding the deletion lock and item `id` locked, with the reason to
+    /// delete it: expired (`trash_retention`), or left purging by a stopped delete
+    /// (`delete_resumed`, also a node trashed with its folder that was deleted on its own).
+    /// `None` when it is not due or its tenant is not `active` here.
     async fn due(
         &self,
         tenant: TenantId,
         id: NodeId,
-        cutoff: Timestamp,
-    ) -> Result<Option<(Box<dyn Tx>, Node, &'static str)>, AppError> {
+        rule: TrashRule,
+    ) -> Result<Option<(Box<dyn Tx>, DeletionLock, Node, &'static str)>, AppError> {
         let mut tx = self.uow.begin().await?;
         if !tx.gate_tenant(tenant, false).await? {
             return Ok(None);
         }
+        let lock = lock_deletions(tx.as_mut(), tenant).await?;
         let Some(node) = tx.tree().get_for_update(tenant, id).await? else {
             return Ok(None);
         };
         // A node trashed with its folder is due only when a delete in parts left it purging.
         let expired =
-            is_own_trash_root(&node) && node.trash.as_ref().is_some_and(|t| t.at < cutoff);
+            is_own_trash_root(&node) && tx.retention_due().trash_expired(tenant, id, rule).await?;
         let reason = if expired {
             "trash_retention"
         } else if tx.tree().is_purging(tenant, id).await? {
@@ -126,12 +146,85 @@ impl TrashPurge {
         } else {
             return Ok(None);
         };
-        Ok(Some((tx, node, reason)))
+        Ok(Some((tx, lock, node, reason)))
     }
 
-    async fn expired(&self, cutoff: Timestamp) -> Result<Vec<(TenantId, NodeId)>, AppError> {
-        let mut tx = self.uow.begin().await?;
-        tx.tree().trash_roots_before(cutoff, self.batch).await
+    /// Deletes one listed item; `false` when the pass must stop, because the lock is lost. A hold
+    /// that landed since the listing keeps the item, and the pass goes on.
+    async fn visit(
+        &self,
+        (tenant, id): (TenantId, NodeId),
+        rule: TrashRule,
+        guard: &mut dyn SingletonGuard,
+    ) -> Result<bool, AppError> {
+        if !guard.still_held().await {
+            return Ok(false);
+        }
+        match self.purge_one(tenant, id, rule, guard).await {
+            Ok(_) => Ok(true),
+            Err(err) if err.code() == ErrorCode::Retained => {
+                Refusal::new(tenant, None, RefusedOperation::PurgeTrash)
+                    .on(|e| e.node_id(id))
+                    .record(self.uow.as_ref())
+                    .await?;
+                tracing::info!(%tenant, node = %id, "trash.purge skipped a preserved item");
+                Ok(true)
+            }
+            Err(err) => Err(err),
+        }
+    }
+
+    /// Finishes what a delete in parts left behind; `false` when the pass must stop.
+    async fn finish_purging(
+        &self,
+        rule: TrashRule,
+        guard: &mut dyn SingletonGuard,
+    ) -> Result<bool, AppError> {
+        let mut after = None;
+        loop {
+            if !retention::allows(self.automatic.as_ref(), Self::NAME).await? {
+                return Ok(false);
+            }
+            let page = {
+                let mut tx = self.uow.begin().await?;
+                tx.retention_due().purging_nodes(after, self.batch).await?
+            };
+            for item in &page {
+                if !self.visit(*item, rule, guard).await? {
+                    return Ok(false);
+                }
+            }
+            after = page.last().copied();
+            if page.len() < usize::from(self.batch) {
+                return Ok(true);
+            }
+        }
+    }
+
+    /// Deletes the items whose period has passed, oldest first.
+    async fn purge_expired(
+        &self,
+        rule: TrashRule,
+        guard: &mut dyn SingletonGuard,
+    ) -> Result<(), AppError> {
+        let mut after: Option<ExpiredTrash> = None;
+        while retention::allows(self.automatic.as_ref(), Self::NAME).await? {
+            let page = {
+                let mut tx = self.uow.begin().await?;
+                let due = tx.retention_due();
+                due.expired_trash(rule, after, self.batch).await?
+            };
+            for item in &page {
+                if !self.visit((item.tenant, item.node), rule, guard).await? {
+                    return Ok(());
+                }
+            }
+            after = page.last().copied();
+            if page.len() < usize::from(self.batch) {
+                break;
+            }
+        }
+        Ok(())
     }
 }
 
@@ -146,21 +239,14 @@ impl SingletonTask for TrashPurge {
     }
 
     async fn tick(&self, guard: &mut dyn SingletonGuard) -> Result<(), AppError> {
-        let cutoff = self.clock.now() - self.retention;
-        loop {
-            let batch = self.expired(cutoff).await?;
-            let mut purged = 0;
-            for (tenant, id) in &batch {
-                if !guard.still_held().await {
-                    return Ok(());
-                }
-                purged += usize::from(self.purge_one(*tenant, *id, cutoff, guard).await?);
-            }
-            // A short batch was the last; a batch of only skipped items cannot repeat forever.
-            if batch.len() < usize::from(self.batch) || purged == 0 {
-                return Ok(());
-            }
+        let rule = TrashRule {
+            at: self.clock.now(),
+            installation: self.retention,
+        };
+        if self.finish_purging(rule, guard).await? {
+            self.purge_expired(rule, guard).await?;
         }
+        Ok(())
     }
 }
 
@@ -169,7 +255,14 @@ mod tests {
     use super::*;
     use crate::fakes::{FakeSingletonLock, FakeWorld};
     use crate::jobs::{SingletonRunner, Step};
-    use rustdrive_domain::EventKind;
+    use crate::metrics::testing::recorded;
+    use crate::retention::RetentionSettings;
+    use crate::retention::metrics::REFUSALS;
+    use crate::retention::testing::{
+        Held, lift_hold, place_hold, put_policy, rules, stopped_switch, switch,
+    };
+    use rustdrive_domain::retention::{PolicyScope, TrashPeriod};
+    use rustdrive_domain::{EventKind, HoldTarget};
 
     use super::super::testing::{
         assert_consistent, big_folder, file, folder, node_count, refcount, stored,
@@ -275,12 +368,15 @@ mod tests {
     async fn a_skipped_item_does_not_loop() {
         let world = FakeWorld::new();
         let purge = purge(&world);
-        let cutoff = world.clock.now();
+        let rule = TrashRule {
+            at: world.clock.now(),
+            installation: Duration::ZERO,
+        };
         let missing = NodeId::from_uuid(uuid::Uuid::from_u128(0xDEAD));
         let mut held = Held(usize::MAX);
         assert!(
             !purge
-                .purge_one(world.tenant(), missing, cutoff, &mut held)
+                .purge_one(world.tenant(), missing, rule, &mut held)
                 .await
                 .unwrap()
         );
@@ -472,20 +568,195 @@ mod tests {
         world.uow.state().await.tree.purging.contains(&id)
     }
 
-    /// A singleton guard still held for its next `.0` checks.
-    #[derive(Debug)]
-    struct Held(usize);
-
-    #[async_trait]
-    impl SingletonGuard for Held {
-        async fn still_held(&mut self) -> bool {
-            let held = self.0 > 0;
-            self.0 = self.0.saturating_sub(1);
-            held
+    /// Trashes `count` new folders of `root` as `who`; returns them.
+    async fn trash_items(world: &FakeWorld, who: &str, root: NodeId, count: usize) -> Vec<NodeId> {
+        let mut items = Vec::new();
+        for n in 0..count {
+            let item = folder(world, who, root, &format!("t{n}")).await;
+            let ctx = world.ctx(who);
+            trash_node(&world.services, &ctx, item.id).await.unwrap();
+            items.push(item.id);
         }
+        items
+    }
 
-        async fn release(self: Box<Self>) -> Result<(), AppError> {
-            Ok(())
+    /// A second tenant with one trashed folder; returns the folder.
+    async fn other_tenants_trash(world: &FakeWorld) -> (TenantId, NodeId) {
+        let (_, root) = world.personal_drive("zoe").await;
+        let item = trash_items(world, "zoe", root.id, 1).await[0];
+        let tenant = world.other_tenant();
+        let state = world.uow.shared_state();
+        let mut state = state.lock().await;
+        for id in [root.id, item] {
+            state.tree.nodes.get_mut(&id).unwrap().tenant = tenant;
         }
+        (tenant, item)
+    }
+
+    /// Regression (R4): the purge read the 100 oldest items and stopped when none of them could
+    /// be purged, so 150 held items stopped it for every tenant of the shard.
+    #[tokio::test]
+    async fn preserved_trash_does_not_stop_the_purge_of_another_tenant() {
+        let world = FakeWorld::new();
+        let (_, root) = world.personal_drive("alice").await;
+        let held = trash_items(&world, "alice", root.id, 150).await;
+        world.clock.advance(DAY);
+        let (_, other) = other_tenants_trash(&world).await;
+        place_hold(&world, &[HoldTarget::Drive(root.id)]).await;
+        world.clock.advance(31 * DAY);
+
+        let purge = TrashPurge::new(world.uow.clone(), world.clock.clone(), 30 * DAY);
+        purge.tick(&mut Held::always()).await.unwrap();
+
+        assert!(stored(&world, other).await.is_none(), "purged");
+        for item in held {
+            assert!(stored(&world, item).await.is_some(), "held");
+        }
+    }
+
+    /// A hold placed after the listing: the item stays, and those after it go.
+    #[tokio::test]
+    async fn a_hold_that_lands_after_the_listing_keeps_the_item() {
+        let world = FakeWorld::new();
+        let (_, root) = world.personal_drive("alice").await;
+        let item = trash_items(&world, "alice", root.id, 1).await[0];
+        world.clock.advance(31 * DAY);
+        place_hold(&world, &[HoldTarget::Folder(item)]).await;
+        let rule = TrashRule {
+            at: world.clock.now(),
+            installation: 30 * DAY,
+        };
+
+        let (purge, mut lock) = (purge(&world), Held::always());
+        let visit = purge.visit((world.tenant(), item), rule, &mut lock);
+        let (goes_on, metrics) = recorded(visit).await;
+
+        assert!(goes_on.unwrap());
+        assert!(stored(&world, item).await.is_some());
+        let refused = [("path", "trash.purge")];
+        assert_eq!(metrics.value(REFUSALS, &refused), Some(1.0));
+        let refusals = world.uow.events_of(EventKind::RetentionRefused).await;
+        assert_eq!(refusals.len(), 1);
+        assert_eq!(refusals[0].payload["operation"], "trash.purge");
+        assert_eq!(refusals[0].node, Some(item));
+    }
+
+    #[tokio::test]
+    async fn an_item_stays_seven_days_after_its_hold_was_lifted() {
+        let world = FakeWorld::new();
+        let (_, root) = world.personal_drive("alice").await;
+        let item = trash_items(&world, "alice", root.id, 1).await[0];
+        let hold = place_hold(&world, &[HoldTarget::Folder(item)]).await;
+        world.clock.advance(365 * DAY);
+        lift_hold(&world, hold).await;
+
+        world.clock.advance(6 * DAY);
+        tick(&world).await;
+        assert!(stored(&world, item).await.is_some(), "in its grace");
+        world.clock.advance(2 * DAY);
+        tick(&world).await;
+        assert!(stored(&world, item).await.is_none());
+    }
+
+    /// Each item follows the policies of the place it was trashed from; an installation without
+    /// a policy keeps its own period.
+    #[tokio::test]
+    async fn an_item_follows_the_policy_of_its_original_place() {
+        let world = FakeWorld::new();
+        let (_, root) = world.personal_drive("alice").await;
+        let place = |name| folder(&world, "alice", root.id, name);
+        let (contracts, scratch, archive, plain) = (
+            place("contracts").await,
+            place("scratch").await,
+            place("archive").await,
+            place("plain").await,
+        );
+        for (of, days) in [
+            (&contracts, TrashPeriod::Days(365)),
+            (&scratch, TrashPeriod::Days(7)),
+            (&archive, TrashPeriod::Forever),
+        ] {
+            let scope = PolicyScope::Folder(of.id);
+            put_policy(&world, world.tenant(), scope, rules(Some(days), None, None)).await;
+        }
+        let mut items = Vec::new();
+        for of in [&contracts, &scratch, &archive, &plain] {
+            items.push(trash_items(&world, "alice", of.id, 1).await[0]);
+        }
+        let left = || async {
+            let mut left = Vec::new();
+            for item in &items {
+                left.push(stored(&world, *item).await.is_some());
+            }
+            left
+        };
+
+        world.clock.advance(7 * DAY);
+        tick(&world).await;
+        assert_eq!(left().await, [true, true, true, true], "exactly 7 days");
+        world.clock.advance(DAY);
+        tick(&world).await;
+        assert_eq!(left().await, [true, false, true, true], "8 days");
+        world.clock.advance(92 * DAY);
+        tick(&world).await;
+        assert_eq!(left().await, [true, false, true, false], "100 days");
+        world.clock.advance(3650 * DAY);
+        tick(&world).await;
+        assert_eq!(left().await, [false, false, true, false], "forever stays");
+    }
+
+    /// A trashed folder goes with everything in it, so it waits for the longest period inside.
+    #[tokio::test]
+    async fn an_item_waits_for_the_period_of_a_folder_inside_it() {
+        let world = FakeWorld::new();
+        let (_, root) = world.personal_drive("alice").await;
+        let outer = folder(&world, "alice", root.id, "outer").await;
+        let contracts = folder(&world, "alice", outer.id, "contracts").await;
+        let year = rules(Some(TrashPeriod::Days(365)), None, None);
+        put_policy(
+            &world,
+            world.tenant(),
+            PolicyScope::Folder(contracts.id),
+            year,
+        )
+        .await;
+        trash_node(&world.services, &world.ctx("alice"), outer.id)
+            .await
+            .unwrap();
+
+        world.clock.advance(100 * DAY);
+        tick(&world).await;
+        assert!(stored(&world, contracts.id).await.is_some());
+        world.clock.advance(266 * DAY);
+        tick(&world).await;
+        assert!(stored(&world, outer.id).await.is_none());
+    }
+
+    /// Paused, a database clock a year ahead, and one that went back (R17, R18).
+    #[tokio::test]
+    async fn nothing_is_purged_while_automatic_deletion_is_stopped() {
+        for case in 0..3 {
+            let world = FakeWorld::new();
+            let (_, root) = world.personal_drive("alice").await;
+            let item = trash_items(&world, "alice", root.id, 1).await[0];
+            world.clock.advance(40 * DAY);
+            let switch = stopped_switch(&world, case).await;
+            let purge = purge(&world).with_automatic(switch);
+
+            purge.tick(&mut Held::always()).await.unwrap();
+            assert!(stored(&world, item).await.is_some(), "case {case}");
+        }
+    }
+
+    #[tokio::test]
+    async fn the_purge_runs_while_the_clocks_agree() {
+        let world = FakeWorld::new();
+        let (_, root) = world.personal_drive("alice").await;
+        let item = trash_items(&world, "alice", root.id, 1).await[0];
+        world.clock.advance(40 * DAY);
+        let switch = switch(&world, RetentionSettings::default());
+        let purge = purge(&world).with_automatic(switch);
+        purge.tick(&mut Held::always()).await.unwrap();
+        assert!(stored(&world, item).await.is_none());
     }
 }

@@ -17,6 +17,7 @@ pub mod labels;
 pub mod links;
 pub mod metadata;
 pub mod metadata_schemas;
+pub mod retention_policies;
 pub mod search;
 pub mod sharing;
 pub mod subjects;
@@ -44,6 +45,8 @@ pub mod ipfs;
 pub mod sites;
 // Quotas and usage metering (decision Q15).
 pub mod usage;
+// Retention and legal hold.
+pub mod legal_holds;
 
 use std::sync::Arc;
 use std::time::Duration;

@@ -48,6 +48,12 @@ impl<R: Row> Paged<R> {
         self.load.begin().map(|request| (request, page))
     }
 
+    /// Whether the answer to `request` came after the query changed ([`Load::restart`]): it is
+    /// dropped, and the caller asks again.
+    pub fn superseded(&mut self, request: u64) -> bool {
+        self.load.requery && self.load.accept(request) && self.load.superseded()
+    }
+
     /// Takes a page that answers `request`; a stale one is dropped.
     pub fn loaded(
         &mut self,

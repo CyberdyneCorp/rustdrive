@@ -1,0 +1,29 @@
+{
+  "db_name": "PostgreSQL",
+  "query": "SELECT n.id FROM nodes n\n               WHERE n.tenant_id = $1 AND n.id = ANY($2)\n                 AND EXISTS (\n                     SELECT 1 FROM nodes p\n                     WHERE p.tenant_id = n.tenant_id AND p.purging\n                       AND (p.path <@ n.path OR (n.kind = 'folder' AND n.path <@ p.path)))",
+  "describe": {
+    "columns": [
+      {
+        "ordinal": 0,
+        "name": "id",
+        "type_info": "Uuid",
+        "origin": {
+          "Table": {
+            "table": "nodes",
+            "name": "id"
+          }
+        }
+      }
+    ],
+    "parameters": {
+      "Left": [
+        "Uuid",
+        "UuidArray"
+      ]
+    },
+    "nullable": [
+      false
+    ]
+  },
+  "hash": "c3ca01d9dbd98d8ba16c4b1e51e2c8b5057d6106fe171f80434d9b32236ee5e6"
+}

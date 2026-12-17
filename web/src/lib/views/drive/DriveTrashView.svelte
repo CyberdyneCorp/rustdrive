@@ -53,6 +53,15 @@
 		</div>
 		</header>
 
+		{#if vm.kept > 0}
+			<div class="callout callout-warning" role="status" data-testid="trash-kept">
+				<p>
+					{vm.kept === 1 ? '1 item was' : `${vm.kept} items were`} not deleted, because your organization's retention rules keep
+					{vm.kept === 1 ? 'it' : 'them'}.
+				</p>
+				<button type="button" onclick={() => vm.dismissKept()}>Dismiss</button>
+			</div>
+		{/if}
 		<DriveOperationFailures failures={vm.failures} onDismiss={() => vm.dismissFailures()} />
 
 		{#if vm.items.length === 0}

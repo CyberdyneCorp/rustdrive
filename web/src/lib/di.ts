@@ -35,6 +35,10 @@ import { httpWebhooksApi } from './models/webhooks/httpWebhooksApi';
 import type { WebhooksApi } from './models/webhooks/WebhooksApi';
 import type { CreditsApi } from './models/credits/CreditsApi';
 import { httpCreditsApi } from './models/credits/httpCreditsApi';
+import { httpLegalHoldsApi } from './models/legalHolds/httpLegalHoldsApi';
+import type { LegalHoldsApi } from './models/legalHolds/LegalHoldsApi';
+import { httpRetentionApi } from './models/retention/httpRetentionApi';
+import type { RetentionApi } from './models/retention/RetentionApi';
 import { httpSitesApi } from './models/sites/httpSitesApi';
 import type { SitesApi } from './models/sites/SitesApi';
 import { httpStorageApi } from './models/storage/httpStorageApi';
@@ -75,6 +79,9 @@ export interface Services {
 	credits: CreditsApi;
 	/** Quotas: the caller's and the organization's storage usage, and Admin → Usage. */
 	usage: UsageApi;
+	/** Admin → Retention: retention policies and legal holds, each behind its own permission. */
+	retention: RetentionApi;
+	legalHolds: LegalHoldsApi;
 }
 
 /**
@@ -147,7 +154,9 @@ async function build(): Promise<Services> {
 		storage: httpStorageApi(api),
 		sites: httpSitesApi(api),
 		credits: httpCreditsApi(api),
-		usage: httpUsageApi(api)
+		usage: httpUsageApi(api),
+		retention: httpRetentionApi(api),
+		legalHolds: httpLegalHoldsApi(api)
 	};
 	return current;
 }

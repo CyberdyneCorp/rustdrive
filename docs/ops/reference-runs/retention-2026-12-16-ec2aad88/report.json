@@ -1,0 +1,166 @@
+{
+  "files": {
+    "passed": true,
+    "variants": [
+      {
+        "limit_percent": null,
+        "median_overhead_percent": 0.0,
+        "overheads_percent": [
+          0.0,
+          0.0,
+          0.0,
+          0.0,
+          0.0
+        ],
+        "runs_ms": [
+          76790.0,
+          80327.0,
+          66923.0,
+          67693.0,
+          76027.0
+        ],
+        "variant": "before"
+      },
+      {
+        "limit_percent": 10.0,
+        "median_overhead_percent": 2.1,
+        "overheads_percent": [
+          -4.4,
+          0.5,
+          2.1,
+          2.5,
+          3.2
+        ],
+        "runs_ms": [
+          77203.0,
+          76825.0,
+          68592.0,
+          69872.0,
+          77589.0
+        ],
+        "variant": "no hold"
+      },
+      {
+        "limit_percent": 30.0,
+        "median_overhead_percent": 9.1,
+        "overheads_percent": [
+          7.1,
+          7.7,
+          9.1,
+          9.1,
+          9.7
+        ],
+        "runs_ms": [
+          84273.0,
+          86036.0,
+          73024.0,
+          73825.0,
+          81901.0
+        ],
+        "variant": "hold elsewhere"
+      },
+      {
+        "limit_percent": null,
+        "median_overhead_percent": 16.7,
+        "overheads_percent": [
+          15.0,
+          16.3,
+          16.7,
+          18.1,
+          21.4
+        ],
+        "runs_ms": [
+          88279.0,
+          93747.0,
+          79014.0,
+          82192.0,
+          88423.0
+        ],
+        "variant": "user held"
+      }
+    ]
+  },
+  "folders": {
+    "passed": true,
+    "variants": [
+      {
+        "limit_percent": null,
+        "median_overhead_percent": 0.0,
+        "overheads_percent": [
+          0.0,
+          0.0,
+          0.0,
+          0.0,
+          0.0
+        ],
+        "runs_ms": [
+          24343.0,
+          23187.0,
+          23169.0,
+          22595.0,
+          23741.0
+        ],
+        "variant": "before"
+      },
+      {
+        "limit_percent": 10.0,
+        "median_overhead_percent": 6.5,
+        "overheads_percent": [
+          5.5,
+          6.1,
+          6.5,
+          8.5,
+          9.2
+        ],
+        "runs_ms": [
+          26423.0,
+          24464.0,
+          24669.0,
+          24669.0,
+          25187.0
+        ],
+        "variant": "no hold"
+      },
+      {
+        "limit_percent": 30.0,
+        "median_overhead_percent": 19.1,
+        "overheads_percent": [
+          15.2,
+          17.6,
+          19.1,
+          19.4,
+          21.1
+        ],
+        "runs_ms": [
+          28630.0,
+          27624.0,
+          27669.0,
+          27372.0,
+          27344.0
+        ],
+        "variant": "hold elsewhere"
+      },
+      {
+        "limit_percent": null,
+        "median_overhead_percent": 27.6,
+        "overheads_percent": [
+          25.9,
+          27.5,
+          27.6,
+          27.9,
+          30.4
+        ],
+        "runs_ms": [
+          31041.0,
+          29652.0,
+          29169.0,
+          29470.0,
+          30288.0
+        ],
+        "variant": "user held"
+      }
+    ]
+  },
+  "nodes": 100001,
+  "nodes_per_part": 500
+}

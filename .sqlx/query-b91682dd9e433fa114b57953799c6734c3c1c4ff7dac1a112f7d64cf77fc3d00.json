@@ -1,0 +1,32 @@
+{
+  "db_name": "PostgreSQL",
+  "query": "WITH files AS MATERIALIZED (\n                   SELECT DISTINCT node_id FROM versions WHERE tenant_id = $1 AND number > 1\n               )\n               SELECT count(*) AS \"count!\", coalesce(sum(v.size), 0)::bigint AS \"bytes!\"\n               FROM files f\n               JOIN nodes n ON n.tenant_id = $1 AND n.id = f.node_id\n               CROSS JOIN LATERAL rustdrive_due_versions($1, f.node_id, $3, false) AS due (id)\n               JOIN versions v ON v.tenant_id = $1 AND v.id = due.id\n               WHERE $2::uuid IS NULL\n                  OR n.path <@ (SELECT path FROM nodes WHERE tenant_id = $1 AND id = $2)",
+  "describe": {
+    "columns": [
+      {
+        "ordinal": 0,
+        "name": "count!",
+        "type_info": "Int8",
+        "origin": "Expression"
+      },
+      {
+        "ordinal": 1,
+        "name": "bytes!",
+        "type_info": "Int8",
+        "origin": "Expression"
+      }
+    ],
+    "parameters": {
+      "Left": [
+        "Uuid",
+        "Uuid",
+        "Timestamptz"
+      ]
+    },
+    "nullable": [
+      null,
+      null
+    ]
+  },
+  "hash": "b91682dd9e433fa114b57953799c6734c3c1c4ff7dac1a112f7d64cf77fc3d00"
+}

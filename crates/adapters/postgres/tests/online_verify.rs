@@ -817,7 +817,7 @@ async fn writer(online: &Online<'_>, stop: Arc<AtomicBool>) -> u32 {
         let sql = format!(
             "UPDATE tenant_credits SET balance = balance + 1 WHERE tenant_id = '{{tenant}}';
              UPDATE nodes SET name = 'renamed {n}'
-             WHERE tenant_id = '{{tenant}}' AND path = 'root.docs';
+             WHERE tenant_id = '{{tenant}}' AND kind = 'folder' AND nlevel(path) = 2;
              INSERT INTO events (tenant_id, actor_id, kind, payload, audited)
              VALUES ('{{tenant}}', 'eve', 'authz.denied', '{{\"n\": {n}}}', true)"
         );

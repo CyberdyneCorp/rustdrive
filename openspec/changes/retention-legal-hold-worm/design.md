@@ -61,15 +61,15 @@ Each decision states the recommended answer. **[Owner]** marks those only the pr
 ### R3. Tenant admins set policies; shortening is previewed and delayed
 A new permission, `drive.admin.retention`, is granted to the admin role. Drive organizers do not get it: a policy deletes other people's data without anyone pressing delete.
 
-A change that can delete sooner must carry the token of a preview (`POST /v1/admin/retention/preview` returns counts and bytes now due) and takes effect `retention.shorten_delay_hours` later (default 72). Until then the old values apply and the change can be cancelled. Policies are stored as revisions with `effective_at`, which also gives their history. A lengthening applies at once. Each change is an audited `retention.policy_changed`.
+A change that can delete sooner must carry the token of a preview (`POST /v1/admin/retention/policies/preview` returns counts and bytes now due) and takes effect `retention.shorten_delay_hours` later (default 72). Until then the old values apply and the change can be cancelled. Policies are stored as revisions with `effective_at`, which also gives their history. The token is bound to the actor, the scope, the rules and the revisions of all the tenant's policies, so any policy change voids it. What shortens is judged at the scope and at every policy below it, against the rules in force and against those that apply once changes waiting elsewhere have come. The preview counts preserved content too, so its figures do not reveal a hold (R6). A lengthening applies at once. Each change is an audited `retention.policy_changed`.
 *Alternative:* apply at once; rejected, since a typing mistake would purge on the next 15-minute tick.
 
 ### R4. How pruning and the purge work
 - **`versions.prune`**, one singleton per shard, every hour. A version is due when every rule that is set says so: it is not among the newest `version_keep_last`, and it stopped being current more than `version_keep_days` ago (age counts from when the next version was created, as S3 does). It skips current, keep-forever, preserved, trashed and quarantined items, and runs in bounded transactions behind the tenant gate. Each version gets an audited `version.deleted` with `reason: version_retention`. A label does not protect a version; keep-forever does, as specified today.
-- **`trash.purge`** reads the trash days that apply to each item from its original place. Preserved items must be excluded **in the query** (`trash_roots_before`, `pg/nodes.rs:994`), with a cursor. Today the tick reads the 100 oldest items and stops when none of them could be purged (`app/usecases/tree/purge.rs:159`), so 100 held items would stop the purge for every tenant on the shard.
+- **`trash.purge`** reads the trash days that apply to each item from its original place. Preserved items must be excluded **in the query** (`trash_roots_before`, `pg/nodes.rs:994`), with a cursor. Today the tick reads the 100 oldest items and stops when none of them could be purged (`app/usecases/tree/purge.rs:159`), so 100 held items would stop the purge for every tenant on the shard. A trashed folder is deleted as a whole, so it waits for its own period and for that of every folder inside it with a trash rule of its own; otherwise trashing the parent of "Contracts" would undo the policy on it.
 
 ### R5. One gate, enforced by the application and by the database
-`retention::ensure_deletable(tx, tenant, scope)` is called in the transaction of each path in the [table](#deletion-paths). `scope` is a subtree, versions, a blob or the tenant. It fails with `ErrorCode::Retained`.
+The transaction of each path in the [table](#deletion-paths) takes the tenant's deletion lock first (`retention::lock_deletions`), then asks it `ensure_deletable(tx, scope, deletion)`. `scope` is a subtree, versions, a blob or the tenant; `deletion` says whether a person asked or a background job. It fails with `ErrorCode::Retained`. The lock is a value that only the first call returns, so no path can check before it locks.
 
 Behind it, triggers fail closed:
 
@@ -92,7 +92,7 @@ They pass when the shard's residency for the tenant is `departed` or `importing`
 *Alternatives:* application check only (a new path silently bypasses it); triggers only (poor errors, and a batch fails on its first held row).
 
 ### R6. Refusal is `409 retained` and does not reveal the hold [Owner]
-**Recommended:** `409` with code `retained` and the text "this content is kept by your organization's retention rules". It names no hold. Only holders of `drive.admin.legal_hold` see holds; a hold's existence is often confidential. For WORM retention the date is shown, since it is not secret.
+**Recommended:** `409` with code `retained` and the text "this content is kept by your organization's retention rules". It names no hold. Only holders of `drive.admin.legal_hold` see holds; a hold's existence is often confidential. That includes the audit log: a reader with `drive.admin.audit` alone gets the `legal_hold.*` entries as `restricted`, with their sequence, hashes and time only, so the recheck (R18) needs an export made with both permissions. For WORM retention the date is shown, since it is not secret.
 Not `423 locked`: clients read that as a lock another user will soon release. Not `403`: the caller has the access.
 *Alternative:* show a "held" mark to readers of the file.
 
@@ -182,7 +182,7 @@ The stored object is ciphertext. Object lock proves the ciphertext was kept, not
 
 ### R17. Clock, operator bypass and tamper evidence
 - The gate and triggers use the database clock, not a node's.
-- Setting a clock forward ends retention early. `trash.purge`, `versions.prune` and GC refuse to release preserved content, and alert, when the database clock differs from the worker's, or (release 2) from the object store's `Date`, by more than `retention.max_clock_skew_seconds` (300), or went backwards since the last tick.
+- Setting a clock forward ends retention early. `trash.purge`, `versions.prune` and GC refuse to release preserved content, and alert, when the database clock differs from the worker's, or (release 2) from the object store's `Date`, by more than `retention.max_clock_skew_seconds` (300), or is behind a time it already showed while the clocks agreed (the worker remembers it until it restarts). GC then runs as a dry run.
 - Release 2 requires a RustFS service account without `s3:BypassGovernanceRetention` and without bucket configuration or bucket deletion rights. Startup probes this and refuses the root credential unless `blob.worm.allow_root` is set for development.
 - The operator can still change the database. What remains is evidence: every policy and hold change is in the hash-chained audit log with its signed and optionally anchored checkpoints.
 
@@ -280,7 +280,7 @@ Risk register items touched: "GDPR erasure vs. Arweave/IPFS permanence" (R10 kee
 
 ## Migration Plan
 
-Release 1, shard migrations `1400–1409`: tables with one `tenant_retention` row per tenant; functions and triggers; `version_prune` supporting index, built concurrently. `1410–1419` for release 2: `versions.retain_until` and `retain_mode`, `blobs.store`, `object_version_id`, `locked_until`, `lock_mode`, all nullable or with a constant default, so no table rewrite.
+Release 1, shard migrations `1400–1409`: tables with one `tenant_retention` row per tenant; functions and triggers; `version_prune` supporting index, built concurrently, and one behind `nodes.current_version_id`'s foreign key (1408): deleting a version read every node of the tenant without it. `1410–1419` for release 2: `versions.retain_until` and `retain_mode`, `blobs.store`, `object_version_id`, `locked_until`, `lock_mode`, all nullable or with a constant default, so no table rewrite.
 
 An upgrade changes no behavior: there are no policies and no holds. A mixed-version fleet is safe because the triggers protect held content from older nodes, which report it as an internal error; holds should be placed after every node is upgraded. Rolling back release 1 code keeps the triggers. Release 2 cannot be rolled back once a blob lives only in the locked bucket, as older code cannot read it.
 
