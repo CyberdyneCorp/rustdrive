@@ -14,6 +14,8 @@
 //! | [`read_range`], [`read_plan`] | Plaintext range → ciphertext segments → verified plaintext stream that fails on any integrity error |
 //! | [`RangeSpec`] | HTTP-style byte ranges (`a-b`, `a-`, `-n`) resolved against a blob's plaintext size, with 416 |
 //! | [`reference_version`], [`release_versions`] | A version's blob reference and its bytes in the usage counters, changed together (quotas Q9) |
+//! | [`reference_thumbnail`], [`drop_thumbnails`] | A thumbnail's one reference to its picture, and the one function that ends thumbnails (thumbnails TH7, TH8) |
+//! | [`seal`], [`small_blob`], [`read_whole`] | Content held whole in memory (a thumbnail): one `put`, no staging |
 //! | [`gc`] | Blob GC: collects unreferenced blobs after a grace period and reconciles the store with the rows (phase 7) |
 //!
 //! # Keys
@@ -53,15 +55,19 @@ pub mod gc;
 mod keys;
 pub mod naming;
 mod read;
+mod small;
 mod staged_read;
 mod staging;
 
 #[cfg(test)]
 mod tests;
 
-pub use accounting::{Charge, reference_version, release_versions};
+pub use accounting::{
+    Charge, drop_thumbnails, reference_thumbnail, reference_version, release_versions,
+};
 pub use keys::{ContentKeys, DEFAULT_KEY_TTL, WriteKeys, cipher_kind};
 pub use read::{PlainStream, RangeSpec, read_plan, read_range};
+pub use small::{read_whole, seal, small_blob};
 pub use staged_read::staged_blob;
 pub use staging::{
     MAX_SINGLE_COPY, MIN_PART_SIZE, StagedBlob, StagedParts, StagingCheckpoint, StagingWriter,

@@ -48,6 +48,7 @@ use rustdrive_application::usecases::s3_multipart::{
     RequestedPart, UploadRef, abort_multipart, complete_multipart, create_multipart, delete_key,
     upload_part,
 };
+use rustdrive_application::usecases::thumbnails::{PURGE_BATCH, purge_thumbnails};
 use rustdrive_application::usecases::tree::{
     EmptiedTrash, TrashPurge, delete_node, empty_trash, get_node, merge_safe_save, restore_node,
     trash_node,
@@ -66,7 +67,7 @@ use rustdrive_domain::{
 use serde_json::json;
 use uuid::Uuid;
 
-use holds_support::{Held, Stack, VERSIONS, stack};
+use holds_support::{DecodeThen, Held, Meanwhile, Stack, VERSIONS, stack};
 use moves_support::{
     api_conn, chain, count, mover, seed, set_residency, shard, shard_db, sqlstate,
     tables_with_rows, tenant,
@@ -166,7 +167,7 @@ async fn run_on_keys_and_objects(id: &str, s: &Stack, held: &Held) -> Option<Out
         "P15" => shredded_blob(s, held).await,
         "P16" => shredded_tenant(s).await,
         "P17" => rotation(s, held).await,
-        "P18" => collected_blob(s).await,
+        "P18" => collected_blob(s, held).await,
         "P19" => orphaned_object(s).await,
         "P20" => discarded_staging(s, held).await,
         "P21" => rejected_request_upload(s, held).await,
@@ -186,6 +187,8 @@ async fn run_on_rows(id: &str, s: &Stack, held: &Held) -> Option<Outcome> {
         "P28" => annotations(s, held).await,
         "P29" => event_purge(s).await,
         "P30" => tenant_rows(s, held).await,
+        "P32" => purged_thumbnails(s, held).await,
+        "P33" => uncommitted_thumbnail(s).await,
         _ => return None,
     })
 }
@@ -196,7 +199,7 @@ async fn every_deletion_path_treats_held_content_as_the_table_says() {
         return;
     }
     let rows = table();
-    assert!(rows.len() >= 30, "{}", rows.len());
+    assert!(rows.len() >= 32, "{}", rows.len());
     for row in rows {
         let s = stack().await.unwrap();
         let held = s.held_folder().await;
@@ -526,7 +529,10 @@ async fn undone_request_upload(s: &Stack, held: &Held) -> Outcome {
 
 // --- keys --------------------------------------------------------------------------------------
 
+/// The shred is refused before anything changes, the held content's thumbnail included
+/// (`refused` compares the `thumbnails` rows too).
 async fn shredded_blob(s: &Stack, held: &Held) -> Outcome {
+    let picture = s.make_thumbnail(s.blobs_of(held.file).await[0]).await;
     let twin = s.upload(s.root, "twin.txt", VERSIONS[0]).await.unwrap();
     let blobs = format!(
         "SELECT count(DISTINCT blob_id) FROM versions
@@ -538,7 +544,9 @@ async fn shredded_blob(s: &Stack, held: &Held) -> Outcome {
     let manager = KeyManager::from_services(&s.services);
     let actor = SubjectId::new("keys");
     let shred = manager.shred(s.tenant(), &actor, ShredTarget::Blob { version });
-    refused(s, "keys.shred_blob", shred).await
+    let outcome = refused(s, "keys.shred_blob", shred).await;
+    assert!(s.readable(picture).await, "the thumbnail stays readable");
+    outcome
 }
 
 async fn shredded_tenant(s: &Stack) -> Outcome {
@@ -589,12 +597,25 @@ fn gc(s: &Stack) -> GcDeps {
     }
 }
 
-async fn collected_blob(s: &Stack) -> Outcome {
+async fn assert_collected_with_its_thumbnail(s: &Stack, source: BlobId, picture: BlobId) {
+    let rows = format!("SELECT count(*) FROM blobs WHERE id = '{source}'");
+    assert_eq!(s.number(&rows).await, 0, "the content is collected");
+    assert_eq!(s.picture_of(source).await, None, "with its thumbnail");
+    assert!(!s.readable(picture).await, "whose picture is unreadable");
+}
+
+/// GC collects a free file's content with its thumbnail; the held versions stay referenced, so
+/// their thumbnail stays too (thumbnails TH8).
+async fn collected_blob(s: &Stack, held: &Held) -> Outcome {
+    let kept = s.make_thumbnail(s.blobs_of(held.file).await[0]).await;
     let free = free_file(s, "free.txt").await;
+    let source = s.blobs_of(free.id).await[0];
+    let picture = s.make_thumbnail(source).await;
     delete_node(&s.services, &s.alice, free.id).await.unwrap();
-    let objects = s.store.keys().len();
     BlobGc::new(gc(s)).run_once().await.unwrap();
-    assert_eq!(s.store.keys().len(), objects - 1);
+    assert_collected_with_its_thumbnail(s, source, picture).await;
+    assert_eq!(s.thumbnails().await, 1);
+    assert!(s.readable(kept).await, "the held content's thumbnail stays");
     Outcome::Allow
 }
 
@@ -882,6 +903,55 @@ async fn tenant_rows(s: &Stack, held: &Held) -> Outcome {
     let tenant = format!("DELETE FROM tenants WHERE id = '{t}'");
     assert!(sqlstate(&mut api, &tenant).await.is_some());
     Outcome::Unreachable
+}
+
+// --- thumbnails ---------------------------------------------------------------------------------
+
+/// A purge drops the thumbnail of held content and nothing else; a later view makes it again.
+async fn purged_thumbnails(s: &Stack, held: &Held) -> Outcome {
+    let source = s.blobs_of(held.file).await[1];
+    let picture = s.make_thumbnail(source).await;
+    let operator = SubjectId::new("operator:cli");
+    let report = purge_thumbnails(s.services.uow.as_ref(), s.tenant(), &operator, PURGE_BATCH);
+    assert_eq!(report.await.unwrap().records, 1);
+    assert_eq!(s.thumbnails().await, 0);
+    assert!(!s.readable(picture).await);
+    let purged = "SELECT count(*) FROM events WHERE kind = 'thumbnails.purged' AND audited";
+    assert_eq!(s.number(purged).await, 1, "audited");
+    let again = s.make_thumbnail(source).await;
+    assert!(s.readable(again).await, "made again");
+    Outcome::Allow
+}
+
+/// The source is shredded while its picture is being made: the job stores nothing, and the
+/// picture's object goes from the store at once.
+async fn uncommitted_thumbnail(s: &Stack) -> Outcome {
+    let free = free_file(s, "free.txt").await;
+    let source = s.blobs_of(free.id).await[0];
+    let objects = s.store.keys().len();
+    let services = s.services.clone();
+    let (tenant, version) = (s.tenant(), free.current_version.unwrap());
+    let meanwhile: Meanwhile = Box::new(move || {
+        let manager = KeyManager::from_services(&services);
+        Box::pin(async move {
+            let target = ShredTarget::Blob { version };
+            manager
+                .shred(tenant, &SubjectId::new("keys"), target)
+                .await
+                .unwrap();
+        })
+    });
+    let finished = s
+        .run_thumbnail(source, Arc::new(DecodeThen { meanwhile }))
+        .await;
+    assert_eq!(finished, Finished::Succeeded);
+    assert_eq!(s.picture_of(source).await, None, "nothing recorded");
+    assert_eq!(
+        s.store.keys().len(),
+        objects,
+        "the picture's object is gone"
+    );
+    Outcome::Allow
 }
 
 // --- jobs ---------------------------------------------------------------------------------------

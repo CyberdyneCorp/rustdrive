@@ -11,14 +11,19 @@ use bytes::Bytes;
 use rustdrive_application::auth::roles::permissions_for;
 use rustdrive_application::auth::{Caller, TenantResolver};
 use rustdrive_application::content::ContentKeys;
+use rustdrive_application::fakes::FakeThumbnailRenderer;
+use rustdrive_application::fakes::thumbnail_renderer::FAKE_JPEG;
 use rustdrive_application::fakes::{
     FakeAuditLog, FakeBlobStore, FakeClock, FakeHooks, FakeKms, FakeRateLimiter, FakeRebac,
 };
+use rustdrive_application::jobs::{Backoff, Finished, JobRegistry, JobRunner, WorkerSettings};
 use rustdrive_application::metadata_schemas::JsonSchemaValidator;
 use rustdrive_application::outbox::Relationships;
 use rustdrive_application::outbox::delivery::DeliveryTiming;
+use rustdrive_application::ports::blob_store::ByteStream;
 use rustdrive_application::ports::id_gen::UuidV7Ids;
 use rustdrive_application::ports::kms::KmsKeyId;
+use rustdrive_application::ports::{RenderedThumbnail, Rendering, ThumbnailRenderer};
 use rustdrive_application::tenancy::RoutingKeys;
 use rustdrive_application::usecases::drives;
 use rustdrive_application::usecases::keys::testing::read_blob;
@@ -26,11 +31,13 @@ use rustdrive_application::usecases::legal_holds::{
     HoldChange, HoldOn, LiftHold, PlaceHold, lift_hold, place_hold,
 };
 use rustdrive_application::usecases::tenancy::Provisioner;
+use rustdrive_application::usecases::thumbnails::{ThumbnailJob, thumbnail_job};
 use rustdrive_application::usecases::tree::{self, CreateFolder, UpdateNode};
 use rustdrive_application::usecases::upload::{SimpleUpload, simple_upload, target_from};
 use rustdrive_application::{AppError, RequestContext, Services, Settings};
 use rustdrive_domain::{
-    BlobId, DriveId, HoldId, Node, NodeId, OrgId, Permission, Role, Scope, SubjectId, TenantId,
+    BlobId, DriveId, HoldId, JobId, Node, NodeId, OrgId, Permission, Role, Scope, SubjectId,
+    TenantId, ThumbnailSize,
 };
 use rustdrive_postgres::{PgAuthz, PgSearchIndex, PgUnitOfWork};
 use uuid::Uuid;
@@ -269,12 +276,14 @@ impl Stack {
         self.assert_counted(what).await;
     }
 
-    /// Every blob's reference count is the number of versions that use it, and the usage
-    /// counters are the sums they count.
+    /// Every blob's reference count is the number of versions that use it, plus one for a
+    /// thumbnail's picture, and the usage counters are the sums they count.
     pub async fn assert_counted(&self, what: &str) {
         let off = "SELECT count(*) FROM blobs b WHERE b.refcount <>
                    (SELECT count(*) FROM versions v
-                    WHERE v.tenant_id = b.tenant_id AND v.blob_id = b.id)";
+                    WHERE v.tenant_id = b.tenant_id AND v.blob_id = b.id)
+                   + (SELECT count(*) FROM thumbnails t
+                      WHERE t.tenant_id = b.tenant_id AND t.blob_id = b.id)";
         assert_eq!(self.number(off).await, 0, "{what}: reference counts");
         let drift = crate::usage_support::drift(&self.db.url).await;
         assert_eq!(drift, Vec::<String>::new(), "{what}: usage");
@@ -289,6 +298,7 @@ impl Stack {
             "versions",
             "blobs",
             "tenant_keks",
+            "thumbnails",
             "tenant_usage",
             "user_usage",
             "relationship_outbox",
@@ -382,11 +392,146 @@ impl Stack {
         (top, 1 + folders * (1 + leaves))
     }
 
+    /// The blobs of `file`'s versions, oldest first.
+    pub async fn blobs_of(&self, file: NodeId) -> Vec<BlobId> {
+        let sql = "SELECT blob_id FROM versions WHERE node_id = $1 ORDER BY number";
+        let ids: Vec<Uuid> = sqlx::query_scalar(sql)
+            .bind(file.as_uuid())
+            .fetch_all(self.db.pool())
+            .await
+            .unwrap();
+        ids.into_iter().map(BlobId::from_uuid).collect()
+    }
+
+    /// The `thumbnail` job's handler with `renderer`.
+    pub fn thumbnail_handler(&self, renderer: Arc<dyn ThumbnailRenderer>) -> ThumbnailJob {
+        let s = &self.services;
+        ThumbnailJob::new(
+            s.uow.clone(),
+            s.blobs.clone(),
+            s.keys.clone(),
+            renderer,
+            s.clock.clone(),
+            s.ids.clone(),
+        )
+    }
+
+    /// Queues the thumbnail of `source` and runs the job with `renderer`; how it ended.
+    pub async fn run_thumbnail(
+        &self,
+        source: BlobId,
+        renderer: Arc<dyn ThumbnailRenderer>,
+    ) -> Finished {
+        let s = &self.services;
+        let id = JobId::from_uuid(s.ids.next());
+        let size = ThumbnailSize::DEFAULT;
+        let job = thumbnail_job(id, self.tenant(), source, size, s.clock.now());
+        let mut tx = s.uow.begin().await.unwrap();
+        tx.jobs().enqueue(&job).await.unwrap();
+        tx.commit().await.unwrap();
+        let mut registry = JobRegistry::new();
+        let handler = self.thumbnail_handler(renderer);
+        registry.register(Arc::new(handler), 1).unwrap();
+        let runner = JobRunner::new(
+            s.uow.clone(),
+            s.clock.clone(),
+            Arc::new(registry),
+            WorkerSettings {
+                worker_id: "thumbnails".into(),
+                lease: std::time::Duration::from_secs(60),
+                backoff: Backoff::default(),
+            },
+        );
+        let claimed = runner.claim().await.unwrap().expect("the job is due");
+        runner.run_claimed(&claimed).await.unwrap()
+    }
+
+    /// Makes a thumbnail of `source` (whatever it holds, the decoder answers a picture) and
+    /// returns its picture.
+    pub async fn make_thumbnail(&self, source: BlobId) -> BlobId {
+        let renderer = Arc::new(FakeThumbnailRenderer::default());
+        renderer.script(Ok(picture()));
+        let finished = self.run_thumbnail(source, renderer).await;
+        assert_eq!(finished, Finished::Succeeded);
+        self.picture_of(source).await.expect("a picture")
+    }
+
+    /// The picture of `source`'s thumbnail, if it has one.
+    pub async fn picture_of(&self, source: BlobId) -> Option<BlobId> {
+        let sql = "SELECT blob_id FROM thumbnails WHERE source_blob_id = $1";
+        let found: Option<Option<Uuid>> = sqlx::query_scalar(sql)
+            .bind(source.as_uuid())
+            .fetch_optional(self.db.pool())
+            .await
+            .unwrap();
+        found.flatten().map(BlobId::from_uuid)
+    }
+
+    /// How many thumbnail records the shard holds.
+    pub async fn thumbnails(&self) -> i64 {
+        self.number("SELECT count(*) FROM thumbnails").await
+    }
+
+    /// Whether blob `id`'s content reads back, with a cold key cache.
+    pub async fn readable(&self, id: BlobId) -> bool {
+        let keys = ContentKeys::new(self.services.kms.clone());
+        let uow = self.services.uow.as_ref();
+        read_blob(uow, &keys, &*self.store, self.tenant(), id)
+            .await
+            .is_ok()
+    }
+
     /// How many nodes `top` has, itself included.
     pub async fn nodes_left(&self, top: NodeId) -> i64 {
         let sql = format!(
             "SELECT count(*) FROM nodes n JOIN nodes t ON t.id = '{top}' WHERE n.path <@ t.path"
         );
         self.number(&sql).await
+    }
+}
+
+/// What a decoder answers for any file in these tests.
+pub fn picture() -> Rendering {
+    Rendering::Ready(RenderedThumbnail {
+        jpeg: Bytes::from_static(FAKE_JPEG),
+        width: 512,
+        height: 384,
+    })
+}
+
+/// Something a test does while a decode runs, after the file was read and before the job
+/// commits.
+pub type Meanwhile = Box<dyn Fn() -> futures::future::BoxFuture<'static, ()> + Send + Sync>;
+
+/// A decoder that reads the whole file, runs `meanwhile`, then answers a picture: a shred, a
+/// delete or a collection racing the `thumbnail` job between its decode and its commit.
+pub struct DecodeThen {
+    pub meanwhile: Meanwhile,
+}
+
+impl std::fmt::Debug for DecodeThen {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.write_str("DecodeThen")
+    }
+}
+
+#[async_trait::async_trait]
+impl ThumbnailRenderer for DecodeThen {
+    fn decoder_version(&self) -> u32 {
+        1
+    }
+
+    async fn render(
+        &self,
+        mut source: ByteStream,
+        _len: u64,
+        _size: ThumbnailSize,
+    ) -> Result<Rendering, AppError> {
+        use futures::StreamExt as _;
+        while let Some(chunk) = source.next().await {
+            chunk?;
+        }
+        (self.meanwhile)().await;
+        Ok(picture())
     }
 }

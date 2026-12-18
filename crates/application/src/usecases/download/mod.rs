@@ -41,6 +41,11 @@ impl FileContent {
     pub fn size(&self) -> u64 {
         self.blob.size
     }
+
+    /// The stored content (its blob), which thumbnails are kept by.
+    pub(crate) fn blob(&self) -> &Blob {
+        &self.blob
+    }
 }
 
 impl fmt::Debug for FileContent {

@@ -2,7 +2,7 @@
 //!
 //! Each claimed blob is finished in its own transaction: it takes the object-key lock, checks
 //! that the row is still `collecting`, deletes the object unless an active blob of the tenant
-//! names the same key, and deletes the row. A crash after the object delete leaves the row
+//! names the same key, drops the thumbnails of the content (thumbnails TH8) and deletes the row. A crash after the object delete leaves the row
 //! `collecting` for the next pass; deleting a missing object again succeeds.
 
 use std::sync::{Arc, Mutex, MutexGuard, PoisonError};
@@ -14,6 +14,7 @@ use rustdrive_domain::{BlobState, Timestamp};
 use super::mark::claim_page;
 use super::report::{PassEnd, clear_gc_gauges, record_collected, record_revived};
 use super::{GcDeps, GcMode, GcReport};
+use crate::content::drop_thumbnails;
 use crate::error::AppError;
 use crate::jobs::SingletonTask;
 use crate::ports::blob_repo::GcBlob;
@@ -203,6 +204,7 @@ async fn collect_one(deps: &GcDeps, blob: &GcBlob, report: &mut GcReport) -> Res
     if !shared {
         deps.store.delete(&blob.object_key).await?;
     }
+    drop_thumbnails(tx.as_mut(), blob.tenant, &[blob.id]).await?;
     tx.blobs().finish_collection(blob.tenant, blob.id).await?;
     tx.commit().await?;
     report.collected += 1;
