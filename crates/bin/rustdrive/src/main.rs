@@ -11,6 +11,7 @@ mod roles;
 mod runtime;
 mod sites;
 mod telemetry;
+mod thumbnails;
 mod wiring;
 mod worker;
 

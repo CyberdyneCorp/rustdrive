@@ -12,7 +12,7 @@
 //!   takes the [`TenantId`] it acts on, except the few cross-tenant work lists of singletons
 //!   and the token lookups of public links, which say so.
 //! - **Services** (`blob_store`, `kms`, `auth`, `authz`, `rebac`, `event_bus`, `rate_limiter`,
-//!   `virus_scan`, `audit_log`, `singleton_lock`, `hook_runner`, `egress_client`, `clock`,
+//!   `virus_scan`, `thumbnail_renderer`, `audit_log`, `singleton_lock`, `hook_runner`, `egress_client`, `clock`,
 //!   `id_gen`, `health`, phase 6's `ipfs`, `remote_pinning` and `arweave`, phase 7's
 //!   `wal_positions`,
 //!   `search_index`, `schema_validator`):
@@ -72,6 +72,7 @@ pub mod tenant_replicator;
 // Phase 9 (online tenant moves, decision L15).
 pub mod move_verifier;
 pub mod tenant_repo;
+pub mod thumbnail_renderer;
 pub mod tree_repo;
 pub mod upload_repo;
 pub mod version_history;
@@ -165,6 +166,7 @@ pub use share_link_repo::ShareLinkRepo;
 pub use singleton_lock::SingletonLock;
 pub use star_repo::StarRepo;
 pub use tenant_repo::TenantRepo;
+pub use thumbnail_renderer::{RefusalReason, Rendered, Thumbnail, ThumbnailRenderer};
 pub use tree_repo::TreeRepo;
 pub use upload_repo::UploadRepo;
 pub use version_history::VersionHistory;

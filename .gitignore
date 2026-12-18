@@ -15,4 +15,6 @@ __pycache__/
 /examples/hooks/target
 /examples/hooks/*/target
 /crates/adapters/hooks-wasmtime/tests/fixtures/*/target
+# The thumbnail decoder's own build (crates/adapters/thumbnails-wasmtime/guest).
+/crates/adapters/thumbnails-wasmtime/guest/target
 /.pair

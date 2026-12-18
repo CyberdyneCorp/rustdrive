@@ -27,6 +27,8 @@ Rules, read from `cargo metadata`:
   storage or keys. rustdrive-hooks-client and rustdrive-egress use only rustdrive-application,
   rustdrive-domain and (the client) the protocol. Only rustdrive-hooks-wasmtime depends on
   wasmtime, so API nodes never parse untrusted WebAssembly.
+- Thumbnails (design TH4): rustdrive-thumbnails-wasmtime runs the product's own decoder module
+  and links wasmtime too; it uses only rustdrive-application (the `ThumbnailRenderer` port).
 - Phase 6 (streams.md section 2.1): rustdrive-ipfs-kubo and rustdrive-arweave use only
   rustdrive-application and rustdrive-domain. rustdrive-sites (the sites role) uses only
   rustdrive-application and rustdrive-domain and never rustdrive-http: published sites share
@@ -43,8 +45,8 @@ from pathlib import Path
 MAY_USE_ADAPTERS = {"rustdrive"}
 # Adapters every crate may use: a wire format shared by both ends of a connection.
 SHARED_ADAPTERS = {"rustdrive-hooks-protocol"}
-# The only crate that may link wasmtime (besides the binary, through it).
-MAY_USE_WASMTIME = {"rustdrive-hooks-wasmtime"}
+# The only crates that may link wasmtime (besides the binary, through them).
+MAY_USE_WASMTIME = {"rustdrive-hooks-wasmtime", "rustdrive-thumbnails-wasmtime"}
 # Crates that never depend on Termite, besides every adapter and interface (visual-refresh V5).
 TERMITE_FREE = {
     "rustdrive-domain",
@@ -69,6 +71,7 @@ ALLOWED_CORE = {
         "rustdrive-domain",
         "rustdrive-hooks-protocol",
     },
+    "rustdrive-thumbnails-wasmtime": {"rustdrive-application"},
     "rustdrive-egress": {"rustdrive-application", "rustdrive-domain"},
     "rustdrive-ipfs-kubo": {"rustdrive-application", "rustdrive-domain"},
     "rustdrive-arweave": {"rustdrive-application", "rustdrive-domain"},
