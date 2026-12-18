@@ -5,8 +5,8 @@ A stored version counts twice: one reference to its blob (decision D3) and its l
 in the usage counters. `crates/application/src/content/accounting.rs` changes both together
 (`reference_version`, `release_versions`); a direct `.add_refs(` call anywhere else in the
 production code of the application, interfaces, adapters or binary would change one without
-the other, and the counters would drift. Test code (`tests.rs`, `testing.rs`, `tests/`
-directories, the fakes) may seed reference counts directly.
+the other, and the counters would drift. Test code (`tests.rs`, `testing.rs`, the contract
+suites `contract.rs`, `tests/` directories, the fakes) may seed reference counts directly.
 
 Comments are ignored. Usage: scripts/check_version_accounting.py [--root <repo>]
 """
@@ -27,7 +27,7 @@ CALL = re.compile(r"\.add_refs\s*\(")
 def is_test_code(rel: str) -> bool:
     parts = rel.split("/")
     return (
-        parts[-1] in {"tests.rs", "testing.rs"}
+        parts[-1] in {"tests.rs", "testing.rs", "contract.rs"}
         or "tests" in parts[:-1]
         or "fakes" in parts[:-1]
     )

@@ -12,9 +12,10 @@ A site is written `<file>::<function> <what>`, with ` xN` when the function does
                     tenant_keks; `sql:*` when the table's name is put in at run time
 - `erase:<table>`   SQL that erases a blob's wrapped key or changes a tenant key's state
 - `.<method>`       a call that deletes rows or keys: the repositories' delete_nodes,
-                    delete_subtree, destroy, set_kek_state, and the functions every delete of a
+                    delete_subtree, destroy, set_kek_state, the functions every delete of a
                     subtree goes through (delete_subtree_rows, remove_part, remove_quarantined,
-                    commit_part, delete_trash_root)
+                    commit_part, delete_trash_root), and drop_thumbnails, which ends the
+                    thumbnails of content (thumbnails TH8)
 - `<receiver>.delete`  a repository's or a blob store's delete, by what it is called on
 - `cascade:<table>` a foreign key by which one of the six tables loses rows ON DELETE CASCADE
                     (in a migration: `<file> cascade:<table>`)
@@ -60,7 +61,7 @@ ERASES = {
 }
 CALL = re.compile(
     r"(?:\.\s*(delete_nodes|delete_subtree|destroy|set_kek_state|commit_part|delete_trash_root)"
-    r"|(?<!fn )\b(delete_subtree_rows|remove_part|remove_quarantined))\s*\("
+    r"|(?<!fn )\b(delete_subtree_rows|remove_part|remove_quarantined|drop_thumbnails))\s*\("
 )
 DELETE_CALL = re.compile(r"(\w+(?:\(\))?)\s*\.\s*delete\s*\(")
 MOVE_CALL = re.compile(r"\.\s*(move_subtree|restore_subtree)\s*\(")

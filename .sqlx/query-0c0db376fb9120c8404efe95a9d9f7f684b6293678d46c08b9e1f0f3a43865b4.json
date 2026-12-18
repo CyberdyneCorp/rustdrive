@@ -1,0 +1,25 @@
+{
+  "db_name": "PostgreSQL",
+  "query": "SELECT (b.state = 'active' AND b.refcount > 0\n                       AND ks.state <> 'destroyed' AND kp.state <> 'destroyed') AS \"ok!\"\n               FROM blobs b\n               JOIN tenant_keks ks ON ks.tenant_id = b.tenant_id AND ks.version = b.kek_version\n               JOIN tenant_keks kp ON kp.tenant_id = b.tenant_id AND kp.version = $3\n               WHERE b.tenant_id = $1 AND b.id = $2\n               FOR SHARE OF b, ks, kp",
+  "describe": {
+    "columns": [
+      {
+        "ordinal": 0,
+        "name": "ok!",
+        "type_info": "Bool",
+        "origin": "Expression"
+      }
+    ],
+    "parameters": {
+      "Left": [
+        "Uuid",
+        "Uuid",
+        "Int4"
+      ]
+    },
+    "nullable": [
+      null
+    ]
+  },
+  "hash": "0c0db376fb9120c8404efe95a9d9f7f684b6293678d46c08b9e1f0f3a43865b4"
+}

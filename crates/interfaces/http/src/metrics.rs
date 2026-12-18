@@ -44,6 +44,7 @@ pub fn install_recorder() -> Result<PrometheusHandle, String> {
 fn builder() -> Result<PrometheusBuilder, String> {
     use rustdrive_application::quota::metrics as quota;
     use rustdrive_application::tenancy::moves;
+    use rustdrive_application::thumbnails::metrics as thumbnails;
     let buckets = [
         (HTTP_REQUEST_DURATION, HTTP_BUCKETS),
         (
@@ -54,6 +55,7 @@ fn builder() -> Result<PrometheusBuilder, String> {
         (moves::FENCED_SECONDS, moves::FENCED_BUCKETS),
         (quota::DRIFT_BYTES, quota::DRIFT_BUCKETS),
         (quota::RECONCILE_SECONDS, quota::RECONCILE_BUCKETS),
+        (thumbnails::DURATION, thumbnails::DURATION_BUCKETS),
     ];
     buckets
         .into_iter()
@@ -67,6 +69,7 @@ fn describe() {
     use metrics::{Unit, describe_counter, describe_gauge, describe_histogram};
     rustdrive_application::metrics::describe();
     rustdrive_application::retention::metrics::describe_refusals();
+    rustdrive_application::thumbnails::metrics::register_api_metrics();
     describe_counter!(
         HTTP_REQUESTS,
         "HTTP requests answered, by role, route template, method and status class"

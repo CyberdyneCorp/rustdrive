@@ -7,7 +7,7 @@ for a rustdrive installation (phase 7, task 3.6). They read only the metrics of 
 | Dashboard | uid | Shows |
 | --- | --- | --- |
 | `api.json` | `rustdrive-api` | Requests per role and status, 5xx ratio, folder-listing p50/p99 against 150 ms, SSE streams, pools, readiness |
-| `workers.json` | `rustdrive-workers` | Singleton holders, webhook deliveries and auto-disables, upload hooks, audit verification |
+| `workers.json` | `rustdrive-workers` | Singleton holders, webhook deliveries and auto-disables, upload hooks, audit verification, thumbnail decodes and requests |
 | `storage.json` | `rustdrive-storage` | Upload and download throughput per interface and node |
 | `authz.json` | `rustdrive-authz` | ReBAC backend checks, decision cache, replica read routing |
 | `jobs.json` | `rustdrive-jobs` | Job backlog, oldest ready job, outcomes, dead letters |

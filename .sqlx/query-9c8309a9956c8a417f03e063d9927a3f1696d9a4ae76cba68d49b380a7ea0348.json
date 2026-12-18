@@ -1,0 +1,17 @@
+{
+  "db_name": "PostgreSQL",
+  "query": "WITH doomed AS MATERIALIZED (\n                   SELECT id FROM jobs\n                   WHERE tenant_id = $1 AND state = 'succeeded' AND kind = $2\n                     AND updated_at < $3\n                   ORDER BY updated_at, id\n                   LIMIT $4\n                   FOR UPDATE SKIP LOCKED)\n               DELETE FROM jobs j USING doomed d\n               WHERE j.tenant_id = $1 AND j.id = d.id",
+  "describe": {
+    "columns": [],
+    "parameters": {
+      "Left": [
+        "Uuid",
+        "Text",
+        "Timestamptz",
+        "Int8"
+      ]
+    },
+    "nullable": []
+  },
+  "hash": "9c8309a9956c8a417f03e063d9927a3f1696d9a4ae76cba68d49b380a7ea0348"
+}

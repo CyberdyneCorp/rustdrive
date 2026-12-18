@@ -38,7 +38,9 @@ macro_rules! thumbnail_contract_tests {
             another_tenant_sees_and_drops_nothing,
             both_blobs_must_be_the_tenants,
             a_picture_belongs_to_one_thumbnail,
-            a_blob_with_a_record_cannot_be_collected);
+            a_blob_with_a_record_cannot_be_collected,
+            a_source_may_have_a_thumbnail_while_active_and_referenced,
+            a_source_under_a_destroyed_kek_may_have_no_thumbnail);
     };
     (@cases $database:expr; $($case:ident),+) => {
         $(
@@ -141,6 +143,28 @@ impl World {
         dropped.clone()
     }
 
+    /// Whether a thumbnail of `source` of `tenant` under KEK `kek` may be stored, asked in a
+    /// transaction of its own.
+    pub async fn may_store(&self, tenant: TenantId, source: u128, kek: KekVersion) -> bool {
+        let mut tx = self.begin().await;
+        let locked = tx.thumbnails().lock_source(tenant, blob(source), kek).await;
+        locked.expect("lock_source")
+    }
+
+    /// Runs `change` on a transaction of its own and commits.
+    pub async fn change<F>(&self, change: F)
+    where
+        F: for<'t> FnOnce(
+            &'t mut dyn Tx,
+        ) -> std::pin::Pin<
+            Box<dyn std::future::Future<Output = Result<(), AppError>> + Send + 't>,
+        >,
+    {
+        let mut tx = self.begin().await;
+        change(tx.as_mut()).await.expect("change");
+        tx.commit().await.expect("commit");
+    }
+
     /// Every source of `tenant` with a record, read in pages of `limit`.
     pub async fn sources(&self, tenant: TenantId, limit: u16) -> Vec<BlobId> {
         let mut tx = self.begin().await;
@@ -234,7 +258,7 @@ async fn insert_blob(tx: &mut dyn Tx, tenant: TenantId, n: u128) {
 
 /// The cases, in the order of [`thumbnail_contract_tests!`](crate::thumbnail_contract_tests).
 pub mod cases {
-    use rustdrive_domain::{ThumbnailReason, ThumbnailSize};
+    use rustdrive_domain::{KekState, KekVersion, ThumbnailReason, ThumbnailSize};
 
     use super::{World, blob, ready, without_picture};
 
@@ -393,6 +417,68 @@ pub mod cases {
             let collected = w.collect(picked).await;
             assert!(collected.expect("collect"), "{picked:#x} once dropped");
         }
+    }
+
+    /// TH8: the job's commit stores a picture only for a source that is active and referenced.
+    pub async fn a_source_may_have_a_thumbnail_while_active_and_referenced(w: &World) {
+        let first = KekVersion::FIRST;
+        assert!(!w.may_store(w.a, 1, first).await, "unreferenced");
+        let (a, b) = (w.a, w.b);
+        w.change(|tx| {
+            Box::pin(async move {
+                for n in [1, 2] {
+                    tx.blobs().add_refs(a, blob(n), 1).await?;
+                }
+                tx.blobs().add_refs(b, blob(0x201), 1).await?;
+                tx.blobs().destroy(a, blob(2)).await
+            })
+        })
+        .await;
+        let cases = [
+            (w.a, 1, first, true, "active and referenced"),
+            (w.a, 2, first, false, "shredded"),
+            (w.a, 9, first, false, "unknown"),
+            (w.a, 0x201, first, false, "another tenant's"),
+            (w.b, 0x201, first, true, "the other tenant's own"),
+            (w.a, 1, first.next(), false, "an unknown KEK"),
+        ];
+        for (tenant, source, kek, expected, what) in cases {
+            assert_eq!(w.may_store(tenant, source, kek).await, expected, "{what}");
+        }
+    }
+
+    /// TH8: nor once a KEK that wraps the source's key or the picture's is destroyed (a tenant
+    /// shred), even when the picture was wrapped by the fresh KEK the shred activated.
+    pub async fn a_source_under_a_destroyed_kek_may_have_no_thumbnail(w: &World) {
+        let (a, b, first) = (w.a, w.b, KekVersion::FIRST);
+        let fresh = super::TenantKek {
+            tenant: a,
+            version: first.next(),
+            wrapped: Some(vec![2]),
+            kms_key_id: "master".into(),
+            state: KekState::Active,
+            created_at: super::AT,
+        };
+        w.change(|tx| {
+            Box::pin(async move {
+                tx.blobs().add_refs(a, blob(1), 1).await?;
+                tx.blobs().add_refs(b, blob(0x201), 1).await?;
+                tx.tenants()
+                    .set_kek_state(a, first, KekState::Destroyed)
+                    .await?;
+                tx.tenants().insert_kek(&fresh).await
+            })
+        })
+        .await;
+        assert!(!w.may_store(w.a, 1, first).await, "under a destroyed KEK");
+        assert!(
+            !w.may_store(w.a, 1, first.next()).await,
+            "the source's KEK is destroyed"
+        );
+        assert!(
+            w.may_store(w.b, 0x201, first).await,
+            "the other tenant's KEK stays"
+        );
     }
 }
 

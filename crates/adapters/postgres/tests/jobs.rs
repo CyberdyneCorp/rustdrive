@@ -718,3 +718,62 @@ async fn stats_group_ready_running_and_dead_jobs_by_kind_across_tenants() {
     assert_eq!((doomed.ready, doomed.running, doomed.dead), (0, 0, 1));
     assert_eq!(stats.len(), 3);
 }
+
+/// Thumbnails TH13: the oldest succeeded jobs of one tenant and kind, updated before the cut,
+/// go; running, queued and dead ones, other kinds and other tenants stay.
+#[tokio::test]
+async fn prune_deletes_only_a_tenants_old_succeeded_jobs_of_a_kind() {
+    let Some((db, _)) = fresh_db(4).await else {
+        return;
+    };
+    let (a, b) = (seed_tenant(&db, 0xA).await, seed_tenant(&db, 0xB).await);
+    let uow = PgUnitOfWork::new(&db);
+    let start = Timestamp::now_utc();
+    let mut done = Vec::new();
+    for (n, (tenant, kind)) in [
+        (a, "thumbnail"),
+        (a, "thumbnail"),
+        (a, "thumbnail"),
+        (a, "other"),
+        (b, "thumbnail"),
+    ]
+    .into_iter()
+    .enumerate()
+    {
+        let id = enqueue(&uow, &new_job(tenant, kind, 3)).await;
+        let at = start + Duration::from_secs(n as u64);
+        let job = claim(&uow, "w", &limits(kind, 5), at, LEASE).await.unwrap();
+        let mut tx = uow.begin().await.unwrap();
+        assert!(tx.jobs().succeed(job.key(), "w", at).await.unwrap());
+        tx.commit().await.unwrap();
+        done.push(id);
+    }
+    let queued = enqueue(&uow, &new_job(a, "thumbnail", 3)).await;
+    let cut = start + Duration::from_secs(10);
+    let mut tx = uow.begin().await.unwrap();
+    let pruned = tx
+        .jobs()
+        .prune_succeeded(a, "thumbnail", cut, 2)
+        .await
+        .unwrap();
+    tx.commit().await.unwrap();
+    assert_eq!(pruned, 2);
+    let left: BTreeSet<Uuid> = sqlx::query_scalar("SELECT id FROM jobs")
+        .fetch_all(db.pool())
+        .await
+        .unwrap()
+        .into_iter()
+        .collect();
+    let expected: BTreeSet<Uuid> = [done[2], done[3], done[4], queued]
+        .into_iter()
+        .map(|id| id.as_uuid())
+        .collect();
+    assert_eq!(left, expected, "the two oldest of A's thumbnail jobs went");
+    let mut tx = uow.begin().await.unwrap();
+    let early = tx
+        .jobs()
+        .prune_succeeded(a, "thumbnail", start, 100)
+        .await
+        .unwrap();
+    assert_eq!(early, 0, "nothing finished before the start");
+}

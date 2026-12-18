@@ -22,15 +22,15 @@ Release 1 is groups 1 to 6, release 2 group 7. **Wave A:** groups 1 and 2 in par
 
 ## 3. Making, keeping and dropping
 
-- [ ] 3.1 Request use case (access through `download`, hit, pending, none, one queued job per content); verify it is 404 and audited without access, 410 after a shred, not found while quarantined and served once released, and that two requests queue one job
-- [ ] 3.2 The `thumbnail` job: stream, decode, encrypt, store, commit under the locks of TH8; recorded refusals, the last attempt that only records, the hour's wait, cleanup of old job rows; verify with fakes each outcome, no second decode of a refused file, a retry after a new decoder version, and two copies of a file sharing one thumbnail
-- [ ] 3.3 `drop_thumbnails` in `content/accounting.rs`, called by the blob shred and GC; verify both leave no row and no readable key, rotation re-wraps thumbnails, a confidential source's thumbnail has no locator, and usage counters do not change
-- [ ] 3.4 Races (Postgres): a blob shred, a tenant shred and a version delete with GC, each while the job is between decode and commit; verify no readable thumbnail remains in any order
-- [ ] 3.5 Legal holds: a held version keeps its thumbnail through GC, a refused shred changes none, a purge is allowed; verify in the path sweep (3.6)
-- [ ] 3.6 `scripts/deletion_paths.toml` (P15 and P18 extended, P32, P33), `drop_thumbnails` added to what `check_deletion_paths.py` finds; verify its unit tests fail on an unregistered call, and `deletion_paths.rs` has a case per new row
-- [ ] 3.7 `rustdrive admin thumbnails purge [--tenant]`; verify a resumed purge, the audit entry, and that a later view makes the picture again
-- [ ] 3.8 Metrics contract, recording and a dashboard row; verify the contract and scrape tests
-- [ ] 3.9 Docs: `docs/keys.md`, `docs/privacy.md`, `docs/retention.md`, `docs/quotas.md`, `docs/ops/gc.md`
+- [x] 3.1 Request use case (access through `download`, hit, pending, none, one queued job per content); verify it is 404 and audited without access, 410 after a shred, not found while quarantined and served once released, and that two requests queue one job
+- [x] 3.2 The `thumbnail` job: stream, decode, encrypt, store, commit under the locks of TH8; recorded refusals, the last attempt that only records, the hour's wait, cleanup of old job rows; verify with fakes each outcome, no second decode of a refused file, a retry after a new decoder version, and two copies of a file sharing one thumbnail
+- [x] 3.3 `drop_thumbnails` in `content/accounting.rs`, called by the blob shred and GC; verify both leave no row and no readable key, rotation re-wraps thumbnails, a confidential source's thumbnail has no locator, and usage counters do not change
+- [x] 3.4 Races (Postgres): a blob shred, a tenant shred and a version delete with GC, each while the job is between decode and commit; verify no readable thumbnail remains in any order
+- [x] 3.5 Legal holds: a held version keeps its thumbnail through GC, a refused shred changes none, a purge is allowed; verify in the path sweep (3.6)
+- [x] 3.6 `scripts/deletion_paths.toml` (P15 and P18 extended, P32, P33), `drop_thumbnails` added to what `check_deletion_paths.py` finds; verify its unit tests fail on an unregistered call, and `deletion_paths.rs` has a case per new row
+- [x] 3.7 `rustdrive admin thumbnails purge [--tenant]`; verify a resumed purge, the audit entry, and that a later view makes the picture again
+- [x] 3.8 Metrics contract, recording and a dashboard row; verify the contract and scrape tests
+- [x] 3.9 Docs: `docs/keys.md`, `docs/privacy.md`, `docs/retention.md`, `docs/quotas.md`, `docs/ops/gc.md`
 
 ## 4. REST
 

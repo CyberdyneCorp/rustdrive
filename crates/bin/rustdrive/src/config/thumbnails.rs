@@ -72,6 +72,8 @@ impl ThumbnailsConfig {
     pub fn settings(&self) -> ThumbnailSettings {
         ThumbnailSettings {
             enabled: self.enabled,
+            // Set by the wiring from the embedded module (`crate::thumbnails`).
+            decoder: None,
             max_source_bytes: self.max_source_bytes,
             max_pixels: self.max_pixels,
             memory_bytes: self.memory_bytes,
@@ -141,6 +143,7 @@ mod tests {
             c.ensure_thumbnail_settings().unwrap();
             let expected = ThumbnailSettings {
                 enabled: false,
+                decoder: None,
                 max_source_bytes: 8 * MIB,
                 max_pixels: 20_000_000,
                 memory_bytes: 128 * MIB,

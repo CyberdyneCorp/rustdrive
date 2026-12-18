@@ -98,6 +98,8 @@ fn register(
     super::audit_verify::register(registry, config, db)?;
     // Quotas (change quotas-usage-metering, group 3).
     super::quotas::register(registry, config, db)?;
+    // Thumbnails (change thumbnails-previews, group 3).
+    super::thumbnails::register(registry, config, db)?;
     Ok(())
 }
 

@@ -259,6 +259,30 @@ impl JobQueue for FakeTx {
         Ok(by_kind.into_values().collect())
     }
 
+    async fn prune_succeeded(
+        &mut self,
+        tenant: TenantId,
+        kind: &str,
+        before: Timestamp,
+        limit: u16,
+    ) -> Result<u64, AppError> {
+        let table = &mut self.state().jobs;
+        let mut done: Vec<(Timestamp, JobId)> = table
+            .jobs
+            .values()
+            .filter(|j| j.tenant == tenant && j.kind == kind && j.state == JobState::Succeeded)
+            .filter(|j| j.updated_at < before)
+            .map(|j| (j.updated_at, j.id))
+            .collect();
+        done.sort_unstable();
+        done.truncate(usize::from(limit));
+        for (_, id) in &done {
+            table.jobs.remove(id);
+            table.dedup_keys.remove(id);
+        }
+        Ok(done.len() as u64)
+    }
+
     async fn requeue(
         &mut self,
         tenant: TenantId,
@@ -426,5 +450,50 @@ mod tests {
             dead.items[0].last_error.as_deref(),
             Some(LEASE_EXPIRED_ON_LAST_ATTEMPT)
         );
+    }
+
+    #[tokio::test]
+    async fn prune_deletes_only_a_tenants_old_succeeded_jobs_of_a_kind() {
+        let world = FakeWorld::new();
+        let (a, b) = (world.tenant(), world.other_tenant());
+        let start = world.clock.now();
+        let mut ids = Vec::new();
+        for (n, (tenant, kind)) in [(a, "t"), (a, "t"), (a, "t"), (a, "o"), (b, "t")]
+            .into_iter()
+            .enumerate()
+        {
+            let id = JobId::from_uuid(Uuid::from_u128(100 + n as u128));
+            let shared = world.uow.shared_state();
+            shared.lock().await.jobs.jobs.insert(
+                id,
+                Job {
+                    id,
+                    tenant,
+                    kind: kind.into(),
+                    payload: serde_json::json!({}),
+                    state: JobState::Succeeded,
+                    attempts: 1,
+                    max_attempts: 3,
+                    run_at: start,
+                    locked_by: None,
+                    locked_until: None,
+                    last_error: None,
+                    created_at: start,
+                    updated_at: start + std::time::Duration::from_secs(n as u64),
+                    traceparent: None,
+                },
+            );
+            ids.push(id);
+        }
+        let mut tx = world.uow.begin().await.unwrap();
+        let cut = start + std::time::Duration::from_secs(10);
+        assert_eq!(tx.jobs().prune_succeeded(a, "t", cut, 2).await.unwrap(), 2);
+        assert_eq!(
+            tx.jobs().prune_succeeded(a, "t", start, 9).await.unwrap(),
+            0
+        );
+        tx.commit().await.unwrap();
+        let left: Vec<JobId> = world.uow.state().await.jobs.jobs.into_keys().collect();
+        assert_eq!(left, ids[2..]);
     }
 }

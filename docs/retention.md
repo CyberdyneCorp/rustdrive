@@ -220,7 +220,7 @@ What remains against the last groups is evidence: every change of a hold is in t
 
 Every transaction that deletes content for good, shreds a key or moves a subtree first takes the organization's row in `tenant_retention`, shared; placing, extending or lifting a hold takes it exclusively. So a hold waits for the deletions in flight (at most one part each) and every later one sees it. `crates/application/src/retention/gate.rs` holds the check and documents the lock order.
 
-Every way to delete content is registered in `scripts/deletion_paths.toml` with how it treats held content. `scripts/check_deletion_paths.py` fails CI when the code has a deletion that is not registered, and `crates/adapters/postgres/tests/deletion_paths.rs` runs each registered path against held content.
+Every way to delete content is registered in `scripts/deletion_paths.toml` with how it treats held content. Thumbnails are derived copies, not evidence ([thumbnails.md](thumbnails.md#encryption-and-lifetime)): a held version keeps its content referenced, so its thumbnail stays through blob GC; a refused shred leaves the thumbnail as it is; and the operator's purge (P32) may drop the thumbnail of held content, which stays readable and gets its thumbnail again at the next view. A picture whose commit does not happen is deleted at once (P33): nothing names it. `scripts/check_deletion_paths.py` fails CI when the code has a deletion that is not registered, and `crates/adapters/postgres/tests/deletion_paths.rs` runs each registered path against held content.
 
 Organizations without holds pay for one extra row read per deleted item; the measured cost is in [reference-runs](ops/reference-runs/README.md#deletion-gate-overhead).
 

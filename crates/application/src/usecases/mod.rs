@@ -22,6 +22,7 @@ pub mod search;
 pub mod sharing;
 pub mod subjects;
 pub mod tenancy;
+pub mod thumbnails;
 pub mod tree;
 pub mod upload;
 pub mod versions;

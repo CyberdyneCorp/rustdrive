@@ -1,10 +1,67 @@
 //! The thumbnail decoder of this build (thumbnails design TH4). The image and CI embed it
 //! (`RUSTDRIVE_THUMBNAIL_MODULE` at build time); a plain `cargo build` does not, and a worker
 //! of such a build says at startup that thumbnails are off.
+//!
+//! The module is compiled once per process ([`renderer`]); the API asks for its version too
+//! ([`with_decoder`]), so a request knows whether a stored refusal came from an older decoder.
 
 use std::fmt;
+use std::sync::{Arc, OnceLock};
 
+use rustdrive_application::Settings;
+use rustdrive_thumbnails_wasmtime::{ThumbnailLimits, WasmThumbnailRenderer};
+
+use crate::config::Config;
 use crate::roles::{Role, RoleSet};
+
+/// The embedded module, compiled once: `None` without a module, or when it does not load.
+static COMPILED: OnceLock<Option<WasmThumbnailRenderer>> = OnceLock::new();
+
+fn compiled() -> Option<&'static WasmThumbnailRenderer> {
+    COMPILED
+        .get_or_init(|| match WasmThumbnailRenderer::embedded(ThumbnailLimits::default()) {
+            Ok(renderer) => renderer,
+            Err(err) => {
+                tracing::error!(error = %err, "thumbnails are off: the embedded decoder does not load");
+                None
+            }
+        })
+        .as_ref()
+}
+
+/// The `thumbnails.*` limits the renderer applies.
+fn limits(config: &Config) -> ThumbnailLimits {
+    let settings = config.thumbnails.settings();
+    ThumbnailLimits {
+        max_source_bytes: settings.max_source_bytes,
+        max_pixels: settings.max_pixels,
+        memory_bytes: settings.memory_bytes,
+        timeout: settings.timeout,
+        fuel: None,
+    }
+}
+
+/// The renderer under the configured limits; `None` while thumbnails are off or the build
+/// embeds no decoder.
+pub fn renderer(config: &Config) -> Option<Arc<WasmThumbnailRenderer>> {
+    if !config.thumbnails.enabled {
+        return None;
+    }
+    match compiled()?.with_limits(limits(config)) {
+        Ok(renderer) => Some(Arc::new(renderer)),
+        Err(err) => {
+            tracing::error!(error = %err, "thumbnails are off: the decoder does not take the limits");
+            None
+        }
+    }
+}
+
+/// `settings` with the decoder's version, which turns thumbnails on (TH12).
+pub fn with_decoder(mut settings: Settings, config: &Config) -> Settings {
+    use rustdrive_application::ports::ThumbnailRenderer as _;
+    settings.thumbnails.decoder = renderer(config).map(|r| r.decoder_version());
+    settings
+}
 
 /// Whether this build can make thumbnails.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -72,6 +129,18 @@ mod tests {
             Decoder::of(Some(b"\0asm")).to_string(),
             "thumbnail decoder embedded (4 bytes)"
         );
+    }
+
+    #[test]
+    fn the_decoder_version_follows_the_module_and_the_switch() {
+        let mut config = Config::default();
+        let settings = with_decoder(config.app_settings(), &config);
+        let embedded = rustdrive_thumbnails_wasmtime::embedded_module().is_some();
+        assert_eq!(settings.thumbnails.decoder.is_some(), embedded);
+        config.thumbnails.enabled = false;
+        let off = with_decoder(config.app_settings(), &config);
+        assert_eq!(off.thumbnails.decoder, None, "off: no decoder is loaded");
+        assert!(renderer(&config).is_none());
     }
 
     #[test]

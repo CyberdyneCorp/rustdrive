@@ -93,6 +93,8 @@ class DeletionPaths(unittest.TestCase):
             ("s.blobs.delete(&key)", "blobs.delete"),
             ("anything_else.delete(&key)", "anything_else.delete"),
             ("delete_subtree_rows(tx, t, id)", ".delete_subtree_rows"),
+            ("drop_thumbnails(tx, t, &sources)", ".drop_thumbnails"),
+            ("content::drop_thumbnails(tx.as_mut(), t, &[id])", ".drop_thumbnails"),
         ]:
             with self.subTest(call):
                 self.add(f"{APP}/usecases/usage/mod.rs", f"async fn tidy() {{\n    {call}.await;\n}}\n")
@@ -159,6 +161,11 @@ class DeletionPaths(unittest.TestCase):
         self.add(f"{APP}/fakes/tree_repo.rs", f"fn f() {{ {delete}; }}")
         self.add("crates/adapters/postgres/tests/tree.rs", f"fn f() {{ {delete}; }}")
         self.assertEqual(violations(self.root), [])
+
+    def test_the_thumbnail_rows_name_their_drops(self) -> None:
+        path = f"{APP}/usecases/thumbnails/purge.rs"
+        self.change(path, lambda code: code.replace("drop_thumbnails(tx.as_mut()", "forget(tx.as_mut()", 1))
+        self.assertIn(f"stale: {path}::purge_batch .drop_thumbnails (P32) is not in the code", self.one())
 
     def test_the_table_has_thirty_rows(self) -> None:
         self.assertEqual((FIRST_ROWS[0], FIRST_ROWS[-1], len(FIRST_ROWS)), ("P1", "P30", 30))

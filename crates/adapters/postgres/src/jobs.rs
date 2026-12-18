@@ -454,6 +454,36 @@ impl JobQueue for PgTx {
             .collect())
     }
 
+    /// The batch is chosen once (a materialized CTE): an `IN (… LIMIT …)` subquery may be
+    /// evaluated again per row and delete more than the limit.
+    async fn prune_succeeded(
+        &mut self,
+        tenant: TenantId,
+        kind: &str,
+        before: Timestamp,
+        limit: u16,
+    ) -> Result<u64, AppError> {
+        let done = sqlx::query!(
+            r#"WITH doomed AS MATERIALIZED (
+                   SELECT id FROM jobs
+                   WHERE tenant_id = $1 AND state = 'succeeded' AND kind = $2
+                     AND updated_at < $3
+                   ORDER BY updated_at, id
+                   LIMIT $4
+                   FOR UPDATE SKIP LOCKED)
+               DELETE FROM jobs j USING doomed d
+               WHERE j.tenant_id = $1 AND j.id = d.id"#,
+            tenant.as_uuid(),
+            kind,
+            before,
+            i64::from(limit),
+        )
+        .execute(self.conn())
+        .await
+        .map_err(db_err)?;
+        Ok(done.rows_affected())
+    }
+
     async fn requeue(
         &mut self,
         tenant: TenantId,

@@ -42,6 +42,7 @@ class VersionAccounting(unittest.TestCase):
         self.write(f"{APP}/content/accounting.rs", "tx.blobs().add_refs(t, b, 1);\n")
         self.write(f"{APP}/content/tests.rs", "tx.blobs().add_refs(t, b, 1);\n")
         self.write(f"{APP}/usecases/keys/testing.rs", "tx.blobs().add_refs(t, b, 1);\n")
+        self.write(f"{APP}/thumbnails/contract.rs", "tx.blobs().add_refs(t, b, 1);\n")
         self.write(f"{APP}/fakes/blob_repo.rs", "self.add_refs(t, b, 1);\n")
         self.write("crates/adapters/postgres/tests/blobs.rs", "tx.add_refs(t, b, 1);\n")
         self.write(f"{APP}/ports/blob_repo.rs", "async fn add_refs(&mut self);\n")

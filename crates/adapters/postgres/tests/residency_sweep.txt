@@ -37,6 +37,7 @@ kind keys.rotate
 kind quotas.plan_sync_tenant
 kind site.build
 kind site.unpublish
+kind thumbnail
 kind virus_scan
 kind webhook.deliver
 kind webhook.replay
