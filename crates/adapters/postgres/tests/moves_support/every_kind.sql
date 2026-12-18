@@ -36,6 +36,7 @@ DECLARE
     site uuid := gen_random_uuid();
     snap uuid := gen_random_uuid();
     hold uuid := gen_random_uuid();
+    thumb uuid := gen_random_uuid();
 BEGIN
     INSERT INTO tenants (id, org_id, name, short_id, kms_key_id, convergence_secret_wrapped,
                          locator_secret_wrapped, object_secret_wrapped)
@@ -84,6 +85,18 @@ BEGIN
     VALUES (t, file, d, folder, 'file', 'a.txt', (folder_path || '.' || replace(file::text, '-', ''))::ltree, 2, 'text/plain', 3, v, 'alice');
     INSERT INTO versions (tenant_id, id, node_id, number, blob_id, size, mime_type, created_by)
     VALUES (t, v, file, 1, b, 3, 'text/plain', 'alice');
+    -- Thumbnails (migration 1500): absent on a shard seeded before it. The picture is a blob of
+    -- its own, without a locator; a second size records a failure.
+    IF to_regclass('public.thumbnails') IS NOT NULL THEN
+        INSERT INTO blobs (tenant_id, id, locator, object_key, size, refcount, wrapped_dek,
+                           kek_version, cipher, segment_size)
+        VALUES (t, thumb, NULL, 't/' || tag || '/thumb', 2, 1, '\x0c', 2, 'xchacha20poly1305',
+                65536);
+        INSERT INTO thumbnails (tenant_id, source_blob_id, size, state, blob_id, width, height,
+                                reason, decoder_version, retry_at)
+        VALUES (t, b, 512, 'ready', thumb, 2, 1, NULL, 1, NULL),
+               (t, b, 256, 'failed', NULL, NULL, NULL, 'timeout', 1, now() + interval '1 hour');
+    END IF;
     -- Retention and legal hold (migration 1400): absent on a shard seeded before it. The
     -- tenant's `tenant_retention` row comes from its trigger and counts the hold.
     IF to_regclass('public.legal_holds') IS NOT NULL THEN
