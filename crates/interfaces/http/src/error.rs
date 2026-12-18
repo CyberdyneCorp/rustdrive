@@ -120,6 +120,7 @@ pub(crate) fn status_of(code: ErrorCode) -> (StatusCode, WireCode) {
         C::ConfirmationInvalid => (StatusCode::CONFLICT, WireCode::ConfirmationInvalid),
         C::SlugTaken => (StatusCode::CONFLICT, WireCode::SlugTaken),
         C::Retained => (StatusCode::CONFLICT, WireCode::Retained),
+        C::NoThumbnail => (StatusCode::NOT_FOUND, WireCode::NoThumbnail),
         C::TenantMoving => (StatusCode::SERVICE_UNAVAILABLE, WireCode::TenantMoving),
         // A refused transaction the router could not retry elsewhere (phase 8 T5): internal.
         C::ShardUnavailable | C::TenantNotHere => {
@@ -284,6 +285,17 @@ mod tests {
         let retained = (StatusCode::CONFLICT, WireCode::Retained);
         assert_eq!(status_of(ErrorCode::Retained), retained);
         assert!(!is_failure(&AppError::retained(), StatusCode::CONFLICT));
+    }
+
+    /// Thumbnails TH9: a readable file without a thumbnail is a 404 of its own, not a failure.
+    #[test]
+    fn a_missing_thumbnail_is_a_404_with_its_own_code() {
+        let none = (StatusCode::NOT_FOUND, WireCode::NoThumbnail);
+        assert_eq!(status_of(ErrorCode::NoThumbnail), none);
+        assert!(!is_failure(
+            &AppError::no_thumbnail(),
+            StatusCode::NOT_FOUND
+        ));
     }
 
     #[test]

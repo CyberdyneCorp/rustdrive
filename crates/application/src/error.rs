@@ -82,10 +82,13 @@ pub enum ErrorCode {
     /// A legal hold or a minimum retention keeps the content (409, retention R6). Nothing was
     /// deleted. The answer never names a hold.
     Retained,
+    /// A file the caller may read has no thumbnail: not a supported picture, refused by the
+    /// decoder, or thumbnails are off (404, thumbnails TH6 and TH9).
+    NoThumbnail,
 }
 
 impl ErrorCode {
-    pub const ALL: [ErrorCode; 46] = [
+    pub const ALL: [ErrorCode; 47] = [
         ErrorCode::InvalidRequest,
         ErrorCode::Unauthenticated,
         ErrorCode::InsufficientScope,
@@ -132,6 +135,7 @@ impl ErrorCode {
         ErrorCode::TenantNotHere,
         ErrorCode::QuotaExceeded,
         ErrorCode::Retained,
+        ErrorCode::NoThumbnail,
     ];
 
     pub fn as_str(self) -> &'static str {
@@ -182,6 +186,7 @@ impl ErrorCode {
             ErrorCode::TenantNotHere => "tenant_not_here",
             ErrorCode::QuotaExceeded => "quota_exceeded",
             ErrorCode::Retained => "retained",
+            ErrorCode::NoThumbnail => "no_thumbnail",
         }
     }
 }
@@ -493,6 +498,12 @@ impl AppError {
             ErrorCode::Retained,
             "this content is kept by your organization's retention rules",
         )
+    }
+
+    /// 404 `no_thumbnail`: the caller may read the file, which has no thumbnail (thumbnails
+    /// TH6). Only for a readable file: without access the answer stays `not_found`.
+    pub fn no_thumbnail() -> Self {
+        Self::new(ErrorCode::NoThumbnail, "the file has no thumbnail")
     }
 
     /// 409 `confirmation_invalid`: the token was used, expired, or confirms another request
@@ -865,6 +876,16 @@ mod tests {
         ] {
             assert_eq!(AppError::from(err).code(), ErrorCode::InvalidRequest);
         }
+    }
+
+    #[test]
+    fn a_missing_thumbnail_has_its_own_code() {
+        let e = AppError::no_thumbnail();
+        assert_eq!(e.code(), ErrorCode::NoThumbnail);
+        assert_eq!(e.code().as_str(), "no_thumbnail");
+        assert_eq!(e.code().client_facing(), ErrorCode::NoThumbnail);
+        assert!(!e.code().is_unavailable());
+        assert!(e.extra().is_none() && e.retry_after().is_none());
     }
 
     #[test]
