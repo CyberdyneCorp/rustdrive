@@ -1108,6 +1108,31 @@ export interface paths {
         patch?: never;
         trace?: never;
     };
+    "/v1/files/{fileId}/thumbnail": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        /**
+         * Get a file's thumbnail: a JPEG of its current version, at most 512 pixels on the longer
+         *     side, upright and without the original's metadata.
+         * @description Needs read access, like a download: 404 without it, 410 `content_destroyed` after a shred.
+         *     The first request queues the job that makes it and answers 202 with `Retry-After`; ask
+         *     again then. A file without a thumbnail (`hasThumbnail` false, a picture the decoder
+         *     refused, or thumbnails turned off) answers 404 `no_thumbnail`. Send the `ETag` in
+         *     `If-None-Match` to get 304 while the picture is unchanged.
+         */
+        get: operations["getFileThumbnail"];
+        put?: never;
+        post?: never;
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
     "/v1/files/{fileId}/transfer-ownership": {
         parameters: {
             query?: never;
@@ -1697,6 +1722,29 @@ export interface paths {
         };
         /** Download a file through a share link; counts against the link's download cap. */
         get: operations["downloadLinkContent"];
+        put?: never;
+        post?: never;
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
+    "/v1/s/{token}/thumbnail": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        /**
+         * View a file's thumbnail through a share link without a download cap.
+         * @description The link's own checks apply as for a download (password, expiry, subtree, the creator's
+         *     access). A link with a download cap shows none: 404 `no_thumbnail`. A view neither counts as
+         *     a download nor writes an audit entry. 202 with `Retry-After` while it is being made; never
+         *     stored by caches.
+         */
+        get: operations["getLinkThumbnail"];
         put?: never;
         post?: never;
         delete?: never;
@@ -2611,6 +2659,11 @@ export interface components {
             driveId: string;
             /** @description Changes on every change of the node; send it in `If-Match`. */
             etag: string;
+            /**
+             * @description Whether `GET /v1/files/{fileId}/thumbnail` may be asked: thumbnails are on and the
+             *     file's type and size qualify. A promise of an attempt, not of a picture.
+             */
+            hasThumbnail?: boolean;
             /** Format: uuid */
             id: string;
             kind: components["schemas"]["FileKind"];
@@ -3580,6 +3633,11 @@ export interface components {
         };
         /** @description A node as an anonymous link holder sees it: no drive, owner or audit fields. */
         PublicNode: {
+            /**
+             * @description Whether `GET /v1/s/{token}/thumbnail` may be asked for this node: never on a link with
+             *     a download cap.
+             */
+            hasThumbnail?: boolean;
             /** Format: uuid */
             id: string;
             kind: components["schemas"]["FileKind"];
@@ -7468,6 +7526,53 @@ export interface operations {
             };
         };
     };
+    getFileThumbnail: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path: {
+                fileId: string;
+            };
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            /** @description The thumbnail */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "image/jpeg": components["schemas"]["Binary"];
+                };
+            };
+            /** @description Being made: ask again after `Retry-After` seconds */
+            202: {
+                headers: {
+                    /** @description Seconds to wait */
+                    "Retry-After"?: number;
+                    [name: string]: unknown;
+                };
+                content?: never;
+            };
+            /** @description Not modified */
+            304: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content?: never;
+            };
+            /** @description Error */
+            default: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/problem+json": components["schemas"]["Problem"];
+                };
+            };
+        };
+    };
     transferOwnership: {
         parameters: {
             query?: never;
@@ -9010,6 +9115,53 @@ export interface operations {
                 content: {
                     "application/octet-stream": components["schemas"]["Binary"];
                 };
+            };
+            /** @description Error */
+            default: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/problem+json": components["schemas"]["Problem"];
+                };
+            };
+        };
+    };
+    getLinkThumbnail: {
+        parameters: {
+            query?: {
+                /** @description A file inside the linked subtree; the linked file when absent. */
+                nodeId?: string;
+            };
+            header?: {
+                /** @description The link's password, if it has one */
+                "rustdrive-link-password"?: string | null;
+            };
+            path: {
+                /** @description The link's token */
+                token: string;
+            };
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            /** @description The thumbnail */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "image/jpeg": components["schemas"]["Binary"];
+                };
+            };
+            /** @description Being made: ask again after `Retry-After` seconds */
+            202: {
+                headers: {
+                    /** @description Seconds to wait */
+                    "Retry-After"?: number;
+                    [name: string]: unknown;
+                };
+                content?: never;
             };
             /** @description Error */
             default: {

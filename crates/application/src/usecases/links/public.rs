@@ -1,5 +1,6 @@
 //! What an anonymous holder of a link token may do: open the link (the linked node or a node
-//! inside it), list a folder of it, and download a file of it.
+//! inside it), list a folder of it, download a file of it, and view a file's thumbnail when
+//! the link has no download cap.
 //!
 //! Resolution, in order, every step answering before the next one runs:
 //!
@@ -32,6 +33,7 @@ use crate::ports::tree_repo::ChildQuery;
 use crate::tenancy::routed_row;
 use crate::usecases::Services;
 use crate::usecases::download::{self, FileContent, Opened};
+use crate::usecases::thumbnails::{self, ThumbnailAnswer};
 
 /// One public request through a link.
 #[derive(Debug)]
@@ -149,6 +151,34 @@ pub async fn download_through_link(
     tx.events().append(&event).await?;
     tx.commit().await?;
     Ok(LinkDownload { content, opened })
+}
+
+/// `hasThumbnail` of `node` reached through `link`: the link has no download cap and the file
+/// offers one (thumbnails TH10).
+pub fn link_offers_thumbnail(s: &Services, link: &ShareLink, node: &Node) -> bool {
+    link.gives_thumbnails() && s.settings.thumbnails.offers(node)
+}
+
+/// The thumbnail of the requested file through a link without a download cap (thumbnails
+/// TH10), after the link's own checks. A view neither counts as a download nor writes an audit
+/// entry.
+///
+/// Fails like [`open_link`], with `no_thumbnail` on a link with a download cap, and then like
+/// a download (`invalid_request` for a folder, `content_destroyed` after a shred) or a
+/// signed-in request for a thumbnail (`no_thumbnail`).
+pub async fn thumbnail_through_link(
+    s: &Services,
+    req: &LinkRequest,
+) -> Result<ThumbnailAnswer, AppError> {
+    let OpenedLink { link, node } = open_link(s, req).await?;
+    if !link.gives_thumbnails() {
+        return Err(AppError::no_thumbnail());
+    }
+    if node.kind != NodeKind::File {
+        return Err(AppError::invalid("only files have content"));
+    }
+    let content = download::load(s, link.tenant, node.id, None).await?;
+    thumbnails::answer(s, &content).await
 }
 
 /// The link the token names, if it can still be used: 404 unknown, 410 revoked, expired or

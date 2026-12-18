@@ -45,9 +45,9 @@ fn document_is_openapi_3_1_with_bearer_security() {
     // phase 5 adds the change stream, 7 webhook, 5 hook, 4 binding and 2 egress operations;
     // tui-console adds the 8 read-only operator operations; quotas add `getUsage`, 6 tenant
     // admin usage operations and the operator's usage snapshots; retention adds 5 policy and 6
-    // legal-hold operations.
+    // legal-hold operations; thumbnails add the file's and the share link's thumbnail.
     assert_eq!(
-        operations, 150,
+        operations, 152,
         "every operation of phases 1 to 6 and the operator API"
     );
     assert!(doc["components"]["schemas"]["Problem"].is_object());

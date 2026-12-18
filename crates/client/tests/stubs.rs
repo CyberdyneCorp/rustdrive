@@ -155,6 +155,10 @@ async fn content_calls(c: &Client) -> Vec<(&'static str, Result<()>)> {
                 .map(drop),
         ),
         ("downloadFile", c.download(id(1), &download).await.map(drop)),
+        (
+            "getFileThumbnail",
+            c.file_thumbnail(id(1), None).await.map(drop),
+        ),
         ("uploadOptions", c.upload_options().await.map(drop)),
         ("createUpload", c.create_upload(&upload).await.map(drop)),
         ("uploadOffset", c.upload_offset(id(3)).await.map(drop)),
@@ -327,6 +331,12 @@ async fn link_calls(c: &Client) -> Vec<(&'static str, Result<()>)> {
         (
             "downloadLinkContent",
             c.download_link_content(PUBLIC_TOKEN, None, &PublicContentQuery::default())
+                .await
+                .map(drop),
+        ),
+        (
+            "getLinkThumbnail",
+            c.link_thumbnail(PUBLIC_TOKEN, None, &PublicContentQuery::default())
                 .await
                 .map(drop),
         ),
@@ -996,6 +1006,13 @@ async fn public_operations_need_no_bearer_token() {
             "downloadLinkContent",
             anonymous
                 .download_link_content(PUBLIC_TOKEN, None, &PublicContentQuery::default())
+                .await
+                .map(drop),
+        ),
+        (
+            "getLinkThumbnail",
+            anonymous
+                .link_thumbnail(PUBLIC_TOKEN, None, &PublicContentQuery::default())
                 .await
                 .map(drop),
         ),

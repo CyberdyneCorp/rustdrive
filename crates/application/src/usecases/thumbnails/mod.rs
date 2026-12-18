@@ -36,6 +36,8 @@ use crate::usecases::download::{self, FileContent};
 
 mod job;
 mod purge;
+#[cfg(any(test, feature = "fakes"))]
+pub mod testing;
 #[cfg(test)]
 mod tests;
 

@@ -51,6 +51,7 @@ use rustdrive_application::ports::{
 use rustdrive_application::tenancy::TenantRouter;
 use rustdrive_application::usecases::download::testing::{SeededFile, seed_file};
 use rustdrive_application::usecases::keys::testing::provision_keys;
+use rustdrive_application::usecases::thumbnails::testing as thumbnails;
 use rustdrive_application::{RequestContext, UnitOfWork};
 use rustdrive_auth_pyloros::{PylorosRebac, PylorosRebacConfig};
 use rustdrive_domain::{
@@ -452,6 +453,8 @@ struct NodeFixture {
     shared: Node,
     dest: Node,
     file: SeededFile,
+    /// A picture, with thumbnails on: an allowed request queues its thumbnail (202).
+    photo: Node,
     trashed: Node,
 }
 
@@ -461,7 +464,8 @@ const ORGANIZER_TOKEN: &str = "organizer";
 impl NodeFixture {
     async fn new(backend: &Backend, role: NodeRole) -> Self {
         let graph = Recorder::new(backend.port());
-        let world = world_over(backend, &graph);
+        let mut world = world_over(backend, &graph);
+        thumbnails::turn_on(&mut world);
         let subject = |r: NodeRole| {
             let (index, name) = r.account();
             backend.user(index, name)
@@ -478,9 +482,14 @@ impl NodeFixture {
         let trashed = seed_file(&world, &shared, "old.txt", &[b"old"], 64)
             .await
             .node;
+        let photo = thumbnails::seed_photo(&world, &shared, "photo.png")
+            .await
+            .node;
 
         let mut tuples = relationships::ownership(&drive).unwrap();
-        tuples.extend(parents(&[&root, &shared, &dest, &file.node, &trashed]));
+        tuples.extend(parents(&[
+            &root, &shared, &dest, &file.node, &photo, &trashed,
+        ]));
         for r in NodeRole::ALL {
             if let Some(grant) = r.grant() {
                 let to = user(&world, &subject(r));
@@ -509,6 +518,7 @@ impl NodeFixture {
             shared,
             dest,
             file,
+            photo,
             trashed,
         }
     }
@@ -670,6 +680,9 @@ fn node_rows() -> Vec<NodeRow> {
         }),
         row("downloadFile", Read, |f, _| {
             Call::get(f.file_path("/content"))
+        }),
+        row("getFileThumbnail", Read, |f, _| {
+            Call::get(format!("/v1/files/{}/thumbnail", f.photo.id))
         }),
         row("listVersions", Read, |f, _| {
             Call::get(f.file_path("/versions"))
@@ -2138,9 +2151,10 @@ async fn operator_operations_answer_to_operators_only_on_pyloros() {
 
 /// Public token routes: no caller role is involved, the token alone decides (their negative
 /// tests are in the share-link and file-request suites).
-const TOKEN_ADDRESSED: [&str; 4] = [
+const TOKEN_ADDRESSED: [&str; 5] = [
     "openLink",
     "downloadLinkContent",
+    "getLinkThumbnail",
     "openFileRequest",
     "uploadToFileRequest",
 ];

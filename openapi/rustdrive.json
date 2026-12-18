@@ -5001,6 +5001,72 @@
         ]
       }
     },
+    "/v1/files/{fileId}/thumbnail": {
+      "get": {
+        "tags": [
+          "files"
+        ],
+        "summary": "Get a file's thumbnail: a JPEG of its current version, at most 512 pixels on the longer\nside, upright and without the original's metadata.",
+        "description": "Needs read access, like a download: 404 without it, 410 `content_destroyed` after a shred.\nThe first request queues the job that makes it and answers 202 with `Retry-After`; ask\nagain then. A file without a thumbnail (`hasThumbnail` false, a picture the decoder\nrefused, or thumbnails turned off) answers 404 `no_thumbnail`. Send the `ETag` in\n`If-None-Match` to get 304 while the picture is unchanged.",
+        "operationId": "getFileThumbnail",
+        "parameters": [
+          {
+            "name": "fileId",
+            "in": "path",
+            "required": true,
+            "schema": {
+              "type": "string",
+              "format": "uuid"
+            }
+          }
+        ],
+        "responses": {
+          "200": {
+            "description": "The thumbnail",
+            "content": {
+              "image/jpeg": {
+                "schema": {
+                  "$ref": "#/components/schemas/Binary"
+                }
+              }
+            }
+          },
+          "202": {
+            "description": "Being made: ask again after `Retry-After` seconds",
+            "headers": {
+              "Retry-After": {
+                "schema": {
+                  "type": "integer",
+                  "format": "int32",
+                  "minimum": 0
+                },
+                "description": "Seconds to wait"
+              }
+            }
+          },
+          "304": {
+            "description": "Not modified"
+          },
+          "default": {
+            "description": "Error",
+            "content": {
+              "application/problem+json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Problem"
+                }
+              }
+            }
+          }
+        },
+        "security": [
+          {
+            "bearer": [
+              "rustdrive:read"
+            ]
+          }
+        ]
+      }
+    },
     "/v1/files/{fileId}/transfer-ownership": {
       "post": {
         "tags": [
@@ -7556,6 +7622,84 @@
                 "schema": {
                   "$ref": "#/components/schemas/Binary"
                 }
+              }
+            }
+          },
+          "default": {
+            "description": "Error",
+            "content": {
+              "application/problem+json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Problem"
+                }
+              }
+            }
+          }
+        }
+      }
+    },
+    "/v1/s/{token}/thumbnail": {
+      "get": {
+        "tags": [
+          "links"
+        ],
+        "summary": "View a file's thumbnail through a share link without a download cap.",
+        "description": "The link's own checks apply as for a download (password, expiry, subtree, the creator's\naccess). A link with a download cap shows none: 404 `no_thumbnail`. A view neither counts as\na download nor writes an audit entry. 202 with `Retry-After` while it is being made; never\nstored by caches.",
+        "operationId": "getLinkThumbnail",
+        "parameters": [
+          {
+            "name": "token",
+            "in": "path",
+            "description": "The link's token",
+            "required": true,
+            "schema": {
+              "type": "string"
+            }
+          },
+          {
+            "name": "rustdrive-link-password",
+            "in": "header",
+            "description": "The link's password, if it has one",
+            "required": false,
+            "schema": {
+              "type": [
+                "string",
+                "null"
+              ]
+            }
+          },
+          {
+            "name": "nodeId",
+            "in": "query",
+            "description": "A file inside the linked subtree; the linked file when absent.",
+            "required": false,
+            "schema": {
+              "type": "string",
+              "format": "uuid"
+            }
+          }
+        ],
+        "responses": {
+          "200": {
+            "description": "The thumbnail",
+            "content": {
+              "image/jpeg": {
+                "schema": {
+                  "$ref": "#/components/schemas/Binary"
+                }
+              }
+            }
+          },
+          "202": {
+            "description": "Being made: ask again after `Retry-After` seconds",
+            "headers": {
+              "Retry-After": {
+                "schema": {
+                  "type": "integer",
+                  "format": "int32",
+                  "minimum": 0
+                },
+                "description": "Seconds to wait"
               }
             }
           },
@@ -10332,6 +10476,10 @@
           "etag": {
             "type": "string",
             "description": "Changes on every change of the node; send it in `If-Match`."
+          },
+          "hasThumbnail": {
+            "type": "boolean",
+            "description": "Whether `GET /v1/files/{fileId}/thumbnail` may be asked: thumbnails are on and the\nfile's type and size qualify. A promise of an attempt, not of a picture."
           },
           "id": {
             "type": "string",
@@ -13111,6 +13259,10 @@
           "modifiedAt"
         ],
         "properties": {
+          "hasThumbnail": {
+            "type": "boolean",
+            "description": "Whether `GET /v1/s/{token}/thumbnail` may be asked for this node: never on a link with\na download cap."
+          },
           "id": {
             "type": "string",
             "format": "uuid"

@@ -30,6 +30,7 @@ impl Attacker {
             node_id: Some(a.file),
         };
         let download = c.download_link_content(UNKNOWN_TOKEN, None, &content).await;
+        let thumbnail = c.link_thumbnail(UNKNOWN_TOKEN, None, &content).await;
         vec![
             not_found(
                 "listLinks",
@@ -47,6 +48,11 @@ impl Attacker {
                 "downloadLinkContent",
                 "unknown token, A's file",
                 download.map(drop),
+            ),
+            not_found(
+                "getLinkThumbnail",
+                "unknown token, A's file",
+                thumbnail.map(drop),
             ),
         ]
     }

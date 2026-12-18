@@ -9,6 +9,7 @@ A share link opens a file or folder to anyone holding its URL, without an accoun
 | `DELETE /v1/links/{linkId}` | `rustdrive:write`, `manage` on the linked node | Revoke a link |
 | `GET /v1/s/{token}` | anyone with the token | The linked node, or a node inside it, with one page of children |
 | `GET /v1/s/{token}/content` | anyone with the token | Download a file of the link; counts against the download cap |
+| `GET /v1/s/{token}/thumbnail` | anyone with the token | A file's thumbnail, on a link without a download cap; not a download |
 
 Managing links follows the usual access rule ([authz](../authz.md)): without read access to the node the answer is **404**, with read but not `manage` it is **403**.
 
@@ -27,7 +28,7 @@ The answer is **201** with `link` (the settings, as listed), `token` (32 random 
 
 ## Opening a link
 
-`GET /v1/s/{token}` needs no bearer token. It resolves the token locally, from the link's row and the tree, without asking the ReBAC graph, except for one check: the link's creator must still hold `manage` on the linked node. The answer (`Cache-Control: no-store`) holds the link's `role`, `rootId` (the linked node), `node` (the node asked for), one page of `children` for a folder, `nextPageToken`, `downloadsLeft` and `expiresAt`. Nodes carry only their id, name, kind, MIME type, size and modification time.
+`GET /v1/s/{token}` needs no bearer token. It resolves the token locally, from the link's row and the tree, without asking the ReBAC graph, except for one check: the link's creator must still hold `manage` on the linked node. The answer (`Cache-Control: no-store`) holds the link's `role`, `rootId` (the linked node), `node` (the node asked for), one page of `children` for a folder, `nextPageToken`, `downloadsLeft` and `expiresAt`. Nodes carry only their id, name, kind, MIME type, size, modification time and `hasThumbnail` ([thumbnails](#thumbnails)), which is false for every node of a link with a download cap.
 
 - `?nodeId=` opens a node inside the linked folder: the linked node or any live descendant. Anything else (an ancestor, a sibling, another drive, a trashed or quarantined node) answers **404**, as if it did not exist.
 - `?pageSize=` (1 to 1000, default 100) and `?pageToken=` page the children; a page token only continues the folder that issued it.
@@ -58,6 +59,14 @@ No error answer contains node data.
 ## Downloading
 
 `GET /v1/s/{token}/content` streams the current version of the linked file, or of the file `?nodeId=` names inside a linked folder, with the headers of an ordinary download ([downloads](downloads.md)), except that it sends `Accept-Ranges: none` and `Cache-Control: no-store`: ranges and conditional requests are not served through links, and a `Range` header gets the whole file with 200. It resolves the link exactly like an open, opens the content, then counts the download (so a storage failure costs no download): the download that would exceed `maxDownloads` answers **410** `link_gone`, also when two downloads race for the last one. A folder answers **400** `invalid_request`. Every download writes an audited `link.downloaded` event (link id, node, client address, time) that is never in the change feed.
+
+## Thumbnails
+
+`GET /v1/s/{token}/thumbnail` answers the thumbnail of the linked file, or of the file `?nodeId=` names inside a linked folder, like the signed-in route ([files](files.md#thumbnails)): **200** with the JPEG, **202** with `Retry-After: 1` while it is being made, **404** `no_thumbnail` for a file without one, **410** `content_destroyed` after a shred, **400** `invalid_request` for a folder. It resolves the link exactly like an open: password (**401**), expiry and revocation (**410**), the creator's access (**410**) and the subtree (**404**) apply in the same order.
+
+- **A link with a download cap shows no thumbnail**: `hasThumbnail` is false on its nodes, and the route answers **404** `no_thumbnail`. A 512-pixel picture of a photo or a scanned page is a usable copy that would not count against the cap.
+- **A view is not a download**: it does not count against anything and writes no audit entry, so opening a folder of 100 photos writes nothing.
+- **Nothing stores it**: `Cache-Control: no-store` and no `ETag`, so no conditional requests through links. `X-Content-Type-Options: nosniff` as on every thumbnail.
 
 ## Managing links
 

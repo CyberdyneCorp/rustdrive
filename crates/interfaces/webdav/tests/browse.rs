@@ -8,6 +8,7 @@ use axum::http::header::WWW_AUTHENTICATE;
 use common::{Dav, empty, from_peer, propfind};
 use rustdrive_application::credentials::CredentialScope;
 use rustdrive_application::fakes::{FakeWorld, TestAuthz};
+use rustdrive_application::usecases::thumbnails::testing::{make_thumbnail, seed_photo};
 use rustdrive_application::usecases::upload::testing::upload_bytes;
 use rustdrive_domain::{EventKind, Node};
 
@@ -221,4 +222,31 @@ async fn an_undetermined_graph_answer_is_503_never_a_denial() {
         );
     }
     assert_eq!(dav.nodes("a.txt").await.len(), 1, "nothing was trashed");
+}
+
+/// Thumbnails are not files (thumbnails TH14, task 4.3): making one leaves a folder's listing
+/// as it was.
+#[tokio::test]
+async fn thumbnails_leave_listings_unchanged() {
+    let dav = Dav::new().await;
+    let (_, root) = dav.world.personal_drive("alice").await;
+    let ctx = dav.world.ctx("alice");
+    upload_bytes(&dav.world, &ctx, root.id, "notes.md", b"hello").await;
+    let photo = seed_photo(&dav.world, &root, "photo.png").await;
+    let alice = dav.login("alice", ALL);
+    let before = dav.send(propfind("/dav/personal/", &alice, "1")).await;
+    assert_eq!(before.status, StatusCode::MULTI_STATUS);
+    assert_eq!(
+        before.hrefs(),
+        [
+            "/dav/personal/",
+            "/dav/personal/notes.md",
+            "/dav/personal/photo.png"
+        ]
+    );
+
+    make_thumbnail(&dav.world, &ctx, photo.node.id).await;
+    let after = dav.send(propfind("/dav/personal/", &alice, "1")).await;
+    assert_eq!(after.status, StatusCode::MULTI_STATUS);
+    assert_eq!(after.text(), before.text());
 }

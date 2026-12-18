@@ -32,8 +32,8 @@ pub(crate) use guard::rate_client;
 pub use manage::{CreateLink, CreatedLink, create_link, list_links, revoke_link};
 pub use password_checks::PasswordChecks;
 pub use public::{
-    LinkDownload, LinkRequest, OpenedLink, download_through_link, list_link_children, open_link,
-    unknown_link,
+    LinkDownload, LinkRequest, OpenedLink, download_through_link, link_offers_thumbnail,
+    list_link_children, open_link, thumbnail_through_link, unknown_link,
 };
 
 /// The `links` configuration section.
