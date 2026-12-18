@@ -3,8 +3,11 @@
 from __future__ import annotations
 
 import unittest
+from pathlib import Path
 
-from check_advisories import packages, violations
+from check_advisories import lock_files, packages, violations
+
+ROOT = Path(__file__).resolve().parent.parent
 
 LOCK = """
 [[package]]
@@ -56,3 +59,10 @@ class Advisories(unittest.TestCase):
 
 if __name__ == "__main__":
     unittest.main()
+
+
+class LockFiles(unittest.TestCase):
+    def test_every_lock_file_is_checked_the_thumbnail_decoders_too(self) -> None:
+        found = lock_files(ROOT)
+        for lock in ["Cargo.lock", "crates/adapters/thumbnails-wasmtime/guest/Cargo.lock"]:
+            self.assertIn(ROOT / lock, found)

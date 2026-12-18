@@ -137,11 +137,29 @@ cargo test --release -p rustdrive-postgres --test retention_cost -- --ignored --
 
 It takes about 40 minutes and creates and drops its own databases.
 
+## Thumbnail decoding
+
+Thumbnails are decoded in a WebAssembly sandbox in the worker ([thumbnails.md](../../thumbnails.md)). Task 1.4 of the change `thumbnails-previews` measures the design's table in a container limited to 2 CPUs: decode, shrink to 512 px and encode, one thread, the default limits.
+
+| Target | Limit | Where it is measured |
+| --- | --- | --- |
+| A 12 MP JPEG, the whole render | under 1 s | `crates/adapters/thumbnails-wasmtime/examples/thumbnail_bench.rs` |
+
+```bash
+cargo build --locked --release --target wasm32-unknown-unknown \
+  --manifest-path crates/adapters/thumbnails-wasmtime/guest/Cargo.toml
+export RUSTDRIVE_THUMBNAIL_MODULE=$PWD/crates/adapters/thumbnails-wasmtime/guest/target/wasm32-unknown-unknown/release/rustdrive_thumbnailer.wasm
+cargo run --release -p rustdrive-thumbnails-wasmtime --example thumbnail_bench 5
+```
+
+The run's directory holds the command used to limit the container and the table it printed.
+
 ## Runs
 
 | Run | Commit | Where | Result |
 | --- | --- | --- | --- |
 | [Quota overhead, 16 December 2026](quotas-2026-12-16-c8006e04/report.json) | `c8006e04` | Nightly run 49709025039, GitHub-hosted runner | Passed. Median p95 2,154 ms with quotas and 2,249 ms without (-4.2 %, within the spread of the runs), no 5xx answer, no failed check |
 | [Deletion gate overhead, 16 December 2026](retention-2026-12-16-ec2aad88/report.json) | `ec2aad88` | Laptop (Apple M2 Max, PostgreSQL 17.12 in Docker), shared with other work | Passed. Files: +2.1 % with no hold (runs from -4.4 to +3.2 %), +9.1 % with a held folder (+7.1 to +9.7 %), +16.7 % with a held user (+15.0 to +21.4 %). Folders only: +6.5 % (+5.5 to +9.2 %), +19.1 % (+15.2 to +21.1 %), +27.6 % (+25.9 to +30.4 %). The report shows no limit for the held user: it was added to the test after this run |
+| [Thumbnail decoding, 18 December 2026](thumbnails-2026-12-18-f543cbf1/results.md) | `f543cbf1` | Laptop (Apple M2 Max, Docker limited to 2 CPUs and 2 GiB), shared with other work | Passed. 12 MP JPEG 0.16 s and 42 MiB; 48 MP 0.61 s and 166 MiB; a 48 MP progressive JPEG over the 256 MiB limit (`memory`); the 30,000 x 30,000 PNG bomb refused in under 1 ms. Not yet on an amd64 server |
 
 No phase-7 reference-cluster run yet.

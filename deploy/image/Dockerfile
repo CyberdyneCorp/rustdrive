@@ -10,7 +10,10 @@
 #   deps        `cargo chef cook`: every dependency of the binary, compiled into a layer. The
 #               layer depends on the recipe alone, so helm.yml's GitHub cache (BuildKit exports
 #               layers, never cache mounts) restores it when only workspace code changed
-#   builder     the workspace on top of deps
+#   thumbnailer the thumbnail decoder (crates/adapters/thumbnails-wasmtime/guest), a
+#               WebAssembly module with its own lock file, the same on every architecture
+#   builder     the workspace on top of deps, with the decoder embedded: its build.rs fails
+#               when RUSTDRIVE_THUMBNAIL_MODULE names no module, so no image ships without it
 #   runtime     distroless cc, the binary only, non-root UID 65532; what the Helm chart runs
 #   test-tools  runtime plus the test_issuer example, for the kind test cluster only
 #
@@ -48,8 +51,18 @@ FROM chef AS deps
 COPY --from=planner /src/recipe.json recipe.json
 RUN cargo chef cook --release --locked -p rustdrive --bin rustdrive --recipe-path recipe.json
 
+FROM chef AS thumbnailer
+RUN rustup target add wasm32-unknown-unknown
+COPY crates/adapters/thumbnails-wasmtime/guest /thumbnailer
+RUN cargo build --release --locked --target wasm32-unknown-unknown \
+      --manifest-path /thumbnailer/Cargo.toml --target-dir /thumbnailer/target \
+    && mkdir -p /out \
+    && cp /thumbnailer/target/wasm32-unknown-unknown/release/rustdrive_thumbnailer.wasm /out/thumbnailer.wasm
+
 FROM deps AS builder
 COPY . .
+COPY --from=thumbnailer /out/thumbnailer.wasm /thumbnailer/thumbnailer.wasm
+ENV RUSTDRIVE_THUMBNAIL_MODULE=/thumbnailer/thumbnailer.wasm
 RUN cargo build --release --locked -p rustdrive --bin rustdrive \
     && mkdir -p /out \
     && cp target/release/rustdrive /out/rustdrive

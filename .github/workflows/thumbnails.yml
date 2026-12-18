@@ -1,0 +1,60 @@
+name: Thumbnails
+
+# The thumbnail decoder (thumbnails design TH4, docs/thumbnails.md): builds the guest crate
+# (crates/adapters/thumbnails-wasmtime/guest, its own workspace and lock file) for
+# wasm32-unknown-unknown, runs its golden tests natively, then the sandbox suite with the module
+# embedded and RUSTDRIVE_REQUIRE_THUMBNAIL_MODULE set, so a missing module fails the decoder
+# tests (zero imports included) instead of skipping them. The image workflows build the module
+# in the Dockerfile's `thumbnailer` stage.
+
+on:
+  pull_request:
+  push:
+    branches: [main]
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+concurrency:
+  group: thumbnails-${{ github.ref }}
+  cancel-in-progress: true
+
+env:
+  CARGO_TERM_COLOR: always
+  CARGO_INCREMENTAL: "0"
+  RUST_BACKTRACE: "1"
+  GUEST: crates/adapters/thumbnails-wasmtime/guest/Cargo.toml
+
+jobs:
+  thumbnails:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 30
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+      - uses: ./.github/actions/setup-rust
+      - name: Add the wasm32-unknown-unknown target
+        run: rustup target add wasm32-unknown-unknown
+      # The guest's target directory sits under ./target, which the Rust cache restores.
+      - name: Guest lints and golden tests
+        run: |
+          cargo fmt --check --manifest-path "$GUEST"
+          cargo clippy --locked --all-targets --manifest-path "$GUEST" -- -D warnings
+          cargo clippy --locked --target wasm32-unknown-unknown --manifest-path "$GUEST" -- -D warnings
+          cargo test --locked --manifest-path "$GUEST"
+        env:
+          CARGO_TARGET_DIR: target/thumbnailer
+      - name: Build the decoder module
+        run: |
+          cargo build --locked --release --target wasm32-unknown-unknown --manifest-path "$GUEST"
+          module="$CARGO_TARGET_DIR/wasm32-unknown-unknown/release/rustdrive_thumbnailer.wasm"
+          ls -l "$module"
+          echo "RUSTDRIVE_THUMBNAIL_MODULE=$module" >> "$GITHUB_ENV"
+        env:
+          CARGO_TARGET_DIR: ${{ github.workspace }}/target/thumbnailer
+      - name: Sandbox suite with the module embedded
+        run: |
+          cargo test --locked -p rustdrive-thumbnails-wasmtime
+          cargo test --locked -p rustdrive --bin rustdrive thumbnails
+        env:
+          RUSTDRIVE_REQUIRE_THUMBNAIL_MODULE: "1"

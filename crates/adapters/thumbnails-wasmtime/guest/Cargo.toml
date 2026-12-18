@@ -1,0 +1,61 @@
+# The thumbnail decoder (thumbnails design TH3, TH4): pure-Rust decoders compiled to a core
+# WebAssembly module with no imports, which rustdrive-thumbnails-wasmtime embeds and runs.
+# Not a member of the main workspace: it builds for wasm32-unknown-unknown with its own lock
+# file, which scripts/check_advisories.py checks with every other.
+#
+#   cargo build --locked --release --target wasm32-unknown-unknown \
+#     --manifest-path crates/adapters/thumbnails-wasmtime/guest/Cargo.toml
+#   cargo test --locked --manifest-path crates/adapters/thumbnails-wasmtime/guest/Cargo.toml
+#
+# docs/thumbnails.md describes the module's exports.
+[package]
+name = "rustdrive-thumbnailer"
+description = "Decodes JPEG, PNG, WebP and GIF into a 512-pixel JPEG, inside a sandbox."
+version = "0.0.0"
+edition = "2024"
+rust-version = "1.96"
+license = "LicenseRef-Proprietary"
+publish = false
+
+[lib]
+crate-type = ["cdylib", "rlib"]
+
+[dependencies]
+# Default features off: only these four decoders (and their encoders, which the JPEG output
+# and the tests use). `moxcms` is the colour management `image` already depends on.
+image = { version = "=0.25.10", default-features = false, features = ["jpeg", "png", "webp", "gif"] }
+moxcms = "=0.8.2"
+
+[dev-dependencies]
+# Writes the CMYK JPEG of the golden tests; `image` cannot.
+jpeg-encoder = { version = "=0.7.1", default-features = false, features = ["std"] }
+
+[lints.rust]
+missing_debug_implementations = "warn"
+
+[lints.clippy]
+# The threshold is the repository's clippy.toml, as in the main workspace.
+all = { level = "warn", priority = -1 }
+pedantic = { level = "warn", priority = -1 }
+cognitive_complexity = "warn"
+unwrap_used = "warn"
+must_use_candidate = "allow"
+missing_errors_doc = "allow"
+missing_panics_doc = "allow"
+
+[workspace]
+
+# The decoders are slow unoptimized; the golden tests decode a 12-megapixel photo.
+[profile.dev.package."*"]
+opt-level = 3
+
+[profile.dev]
+opt-level = 1
+
+[profile.release]
+opt-level = 3
+lto = true
+codegen-units = 1
+panic = "abort"
+strip = true
+debug = false

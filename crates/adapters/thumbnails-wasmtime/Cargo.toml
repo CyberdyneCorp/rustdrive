@@ -1,0 +1,31 @@
+[package]
+name = "rustdrive-thumbnails-wasmtime"
+description = "Thumbnails of untrusted pictures, decoded by a WebAssembly module without imports in a wasmtime sandbox."
+version.workspace = true
+edition.workspace = true
+rust-version.workspace = true
+license.workspace = true
+publish.workspace = true
+build = "build.rs"
+
+[lints]
+workspace = true
+
+[dependencies]
+async-trait.workspace = true
+bytes.workspace = true
+futures.workspace = true
+rustdrive-application.workspace = true
+rustdrive-domain.workspace = true
+thiserror.workspace = true
+tokio = { workspace = true, features = ["rt", "time"] }
+wasmtime.workspace = true
+
+[dev-dependencies]
+# Writes the test pictures; the decoder's own version (guest/Cargo.toml).
+image = { version = "=0.25.10", default-features = false, features = ["jpeg", "png", "webp", "gif"] }
+# The progressive JPEG of the measurement (examples/thumbnail_bench.rs); the decoder's version.
+jpeg-encoder = { version = "=0.7.1", default-features = false, features = ["std"] }
+tokio = { workspace = true, features = ["macros", "rt-multi-thread", "time"] }
+# The test modules that misbehave, in text form; the version of wasmtime's wasm-encoder.
+wat = { version = "=1.254.2", default-features = false }

@@ -52,6 +52,7 @@ type RoleTasks = JoinSet<anyhow::Result<()>>;
 pub async fn serve(config: Config, roles: RoleSet, migrate_on_start: bool) -> anyhow::Result<()> {
     roles.ensure_available()?;
     config.validate_for(&roles)?;
+    crate::thumbnails::log_startup(&roles);
     let shards = open_shards(&config, &roles, migrate_on_start).await?;
 
     let (stop_tx, stop_rx) = watch::channel(false);
