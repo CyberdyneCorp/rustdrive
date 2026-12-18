@@ -129,10 +129,14 @@ sites = ["crates/application/src/usecases/file_requests/upload.rs::undo .delete_
 
 [[path]]
 id = "P15"
-title = "Crypto-shred one blob"
+title = "Crypto-shred one blob, with its thumbnails"
 gate = "refuse"
 entry = ["crates/application/src/usecases/keys/shred.rs::shred_blob"]
-sites = ["crates/application/src/usecases/keys/shred.rs::shred_blob .destroy"]
+sites = [
+    "crates/application/src/usecases/keys/shred.rs::shred_blob .destroy",
+    # The gate refuses before anything changes, thumbnails included (thumbnails TH8).
+    "crates/application/src/usecases/keys/shred.rs::shred_blob .drop_thumbnails",
+]
 
 [[path]]
 id = "P16"
@@ -154,11 +158,12 @@ sites = [
 
 [[path]]
 id = "P18"
-title = "Blob garbage collection"
+title = "Blob garbage collection, dropping the thumbnails of the row it deletes"
 gate = "allow"
 entry = ["crates/application/src/content/gc/sweep.rs::collect"]
 sites = [
     "crates/adapters/postgres/src/blobs.rs::finish_collection sql:blobs",
+    "crates/application/src/content/gc/sweep.rs::collect_one .drop_thumbnails",
     "crates/application/src/content/gc/sweep.rs::collect_one store.delete",
 ]
 
@@ -285,6 +290,22 @@ title = "User or tenant deletion"
 gate = "unreachable"
 none = "does not exist; one that is added must ask the gate, and the database refuses it meanwhile"
 
+[[path]]
+id = "P32"
+title = "Operator purge of thumbnails"
+gate = "allow"
+# Thumbnails are derived copies, never evidence: the held content stays (thumbnails TH8, TH12).
+entry = ["crates/application/src/usecases/thumbnails/purge.rs::purge_thumbnails"]
+sites = ["crates/application/src/usecases/thumbnails/purge.rs::purge_batch .drop_thumbnails"]
+
+[[path]]
+id = "P33"
+title = "A thumbnail's object removed when its commit does not happen"
+gate = "allow"
+# Never committed: no row names the object.
+entry = ["crates/application/src/usecases/thumbnails/job.rs::run"]
+sites = ["crates/application/src/usecases/thumbnails/job.rs::discard store.delete"]
+
 [[part]]
 why = "a delete in parts: P5 to P8 ask the gate in commit_part, P4 before it merges"
 sites = [
@@ -309,6 +330,10 @@ sites = ["migrations/0006_versions.sql cascade:versions"]
 [[part]]
 why = "the repository's side of P9"
 sites = ["crates/adapters/postgres/src/versions_write.rs::delete sql:versions"]
+
+[[part]]
+why = "the thumbnails' side of P15, P18 and P32: a picture's key and its one reference"
+sites = ["crates/application/src/content/accounting.rs::drop_thumbnails .destroy"]
 
 [[part]]
 why = "the repository's side of P15 to P17"

@@ -76,6 +76,57 @@ The `ThumbnailRenderer` port (`crates/application/src/ports/thumbnail_renderer.r
 - **Side channels.** Timing and speculative-execution attacks between instances in one process are not in scope; the module can read no clock to measure them.
 - **The original.** The sandbox protects the server from the file, not the file from the people who may read it. Thumbnails have the same access, encryption and lifetime as their content (design TH7 to TH10).
 
+## When a thumbnail is made
+
+Nothing happens at upload. The first time somebody who may read a file asks for its thumbnail, the answer is the picture if there is one; otherwise a `thumbnail` job is queued, one per content and size however many ask, and the answer is "pending" (202 with `Retry-After` over REST). Files stored before the upgrade are handled the same way, so there is no backfill. A file waiting for its virus scan cannot be looked up, so it is first decoded once its scan passes.
+
+A thumbnail belongs to the content, not to the file: copies, restored versions and identical uploads share it, and a copy is served at once. The request checks access exactly as a download does: 404 with an audited denial without read access, 410 `content_destroyed` after a shred. A readable file without a thumbnail answers 404 `no_thumbnail`: it does not qualify (its declared type, or for a generic type its extension, is not one of the four formats, or it is over the size limit), thumbnails are off, its decode was refused, or a failure is within its hour.
+
+The job reads the content, decodes it with no transaction open, encrypts the picture in memory and stores it with one write, then commits:
+
+- **A refusal that is the file's fault** is recorded and never decoded again by the same decoder; a release with a newer `DECODER_VERSION` tries it once more on the next request.
+- **A timeout or an error** (storage, the sandbox) fails the attempt, which is retried with backoff. A job has three attempts; the third decodes nothing and records `timeout` or `error`, so a file that kills workers is not decoded forever. A request after an hour queues a new job.
+- **The commit** locks the content's row and the keys that wrap its key and the picture's, and stores the picture only while the content is live, referenced and readable. A picture whose commit does not happen is deleted from the store at once. The same commit deletes up to 100 of the tenant's `thumbnail` jobs that succeeded more than a day ago.
+
+## Encryption and lifetime
+
+A picture is an ordinary blob of the tenant: a random key wrapped by the tenant's KEK, a random object name and no dedup locator, so nothing outside the database shows that two files are identical, and confidential folders' thumbnails are never shared. Key rotation re-wraps it like any blob. It is not counted in anyone's quota; the operators' physical bytes include it ([quotas.md](quotas.md#what-counts)).
+
+One function ends thumbnails, `drop_thumbnails` in `crates/application/src/content/accounting.rs`: it deletes the record, destroys the picture's key and releases its one reference, in the transaction of the change that ends the content:
+
+| When | What happens |
+| --- | --- |
+| The content's key is shredded ([keys.md](keys.md#crypto-shredding)) | The thumbnail is dropped with it; a tenant shred needs nothing more, the picture's key being wrapped by the same KEKs |
+| Blob GC deletes the content's row ([ops/gc.md](ops/gc.md)) | The thumbnail is dropped; the picture's object is collected after the grace period |
+| An operator purges | Below |
+
+A legal hold keeps the content referenced, so its thumbnail stays; a refused shred changes nothing, and a purge may drop the thumbnail of held content, which can be made again ([retention.md](retention.md)).
+
+## Turning off and purging
+
+`thumbnails.enabled = false` turns them off: no file offers one, none is queued or made, and requests answer `no_thumbnail`. Stored thumbnails stay until their content goes or until they are purged. A build without the decoder module behaves the same.
+
+```text
+rustdrive admin thumbnails purge --tenant <org>
+rustdrive admin thumbnails purge          # every tenant active on every configured shard
+```
+
+The purge drops the thumbnails in batches of 500 contents, each in a transaction of its own with an audited, hidden `thumbnails.purged` event (`records`, `pictures`) by `operator:cli`; a purge that finds nothing records one with zero. An interrupted purge loses nothing: run it again to finish. Purging while thumbnails are on is also how to have them made again. It prints one line per tenant:
+
+```text
+tenant org-acme: 1520 thumbnails purged (1498 pictures), 4 batches
+```
+
+## Metrics
+
+| Metric | Labels | Role |
+| --- | --- | --- |
+| `rustdrive_thumbnails_made_total` | `outcome`: `ready` or a reason above, `error` | worker |
+| `rustdrive_thumbnail_duration_seconds` | | worker, after a decode |
+| `rustdrive_thumbnail_requests_total` | `result`: `hit`, `pending`, `none` | api |
+
+The Workers dashboard has a Thumbnails row ([observability](ops/observability.md#dashboards)).
+
 ## Building
 
 The module is built outside the main workspace, with its own lock file, and embedded into the binary by the adapter's `build.rs`:
@@ -111,3 +162,15 @@ RUSTDRIVE_THUMBNAIL_MODULE=... cargo run --release -p rustdrive-thumbnails-wasmt
 ```
 
 Every test input is generated by the tests themselves; [ci.md](ci.md#thumbnailsyml-every-pull-request-and-push-to-main) lists what each suite proves.
+
+The request, the job and the drops:
+
+```sh
+# Fakes: access, quarantine, one job per content, each outcome, the hour's wait, sharing,
+# shreds and GC, rotation, the purge.
+cargo test -p rustdrive-application usecases::thumbnails
+# PostgreSQL: a blob shred, a tenant shred and a delete with GC before, during and after the
+# job, and at the same time; every deletion path against held content.
+RUSTDRIVE_TEST_DATABASE_URL=... cargo test -p rustdrive-postgres \
+  --test thumbnail_races --test deletion_paths --test thumbnails
+```

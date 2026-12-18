@@ -45,6 +45,8 @@ pub mod operator;
 pub mod quotas;
 
 pub mod retention;
+// Thumbnails: the `thumbnail` job.
+pub mod thumbnails;
 
 use std::sync::Arc;
 
@@ -166,7 +168,7 @@ fn services_over(
         search: postgres::search_index(db),
         schemas: Arc::new(JsonSchemaValidator::new()),
         routes: rustdrive_application::tenancy::RoutingKeys::local(),
-        settings: config.app_settings(),
+        settings: crate::thumbnails::with_decoder(config.app_settings(), config),
     }
 }
 

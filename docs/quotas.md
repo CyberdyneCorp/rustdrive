@@ -19,8 +19,11 @@ A tenant's **pending** bytes are the declared lengths of its unfinished resumabl
 
 Not counted: metadata documents, labels, annotations, comments, hook outputs, IPFS pins,
 Arweave archives (charged to tenant credits), published sites (they serve stored versions),
-events and audit rows, and S3 multipart parts until the upload completes. A crypto-shredded
-version keeps counting until it is deleted.
+events and audit rows, S3 multipart parts until the upload completes, and
+[thumbnails](thumbnails.md#encryption-and-lifetime): nobody uploaded them, and a view must not
+use up the viewer's quota, so making one changes no usage, also at the limit. They are stored
+blobs, so the physical figures include them. A crypto-shredded version keeps counting until it
+is deleted.
 
 ## Who it counts against: the uploader
 

@@ -61,10 +61,16 @@ restart them. CI and the reference cluster run in `enforce`.
 4. **Delete.** For each claimed blob, under a per-object lock that every upload of the same
    content also takes, the object is deleted, unless an active blob of the tenant names the same
    object key, and then the row. A crash in between leaves the row `collecting`; the next pass
-   finishes it.
+   finishes it. The same transaction drops the content's
+   [thumbnail](../thumbnails.md#encryption-and-lifetime): its record goes, its picture's key is
+   destroyed and its one reference released, so the picture is itself a candidate, collected
+   after another grace period. The foreign keys from `thumbnails` do not cascade, so a row with
+   a thumbnail cannot be deleted any other way.
 
 A blob is never collected while a version references it: the claim rechecks the count in the
-same transaction, and the trigger refuses a new reference to a blob already claimed.
+same transaction, and the trigger refuses a new reference to a blob already claimed. A
+thumbnail's picture counts one reference, held by its record, so it lives as long as its
+content (the grace period included) or until an operator purges thumbnails.
 
 ### Holds
 

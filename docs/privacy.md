@@ -33,6 +33,8 @@ What the software does is fixed, so that a decision is always a person's:
 2. **A person decides.** If erasure prevails, someone with that permission lifts the hold with a reason, which stays in the audit log with their name. Then the content can be deleted or shredded at once: the 7 days that automatic deletion waits after a release do not bind a person.
 3. **Other content is not affected.** Lifting a hold frees everything only it covered. To erase one file and keep the rest, place a new hold on the rest before lifting the old one.
 
+Thumbnails are derived copies of image files, encrypted like them ([thumbnails.md](thumbnails.md#encryption-and-lifetime)). Shredding a file's content makes its thumbnail unreadable in the same transaction, and deleting the content for good deletes the thumbnail with it. They never leave the installation. An operator can delete every thumbnail of a tenant, or of all tenants, with `rustdrive admin thumbnails purge`; the files stay, and the thumbnails are made again when someone next looks.
+
 Deleted content can remain in backups of the database and of the object store until those expire. Shredding makes the stored objects unreadable, but a database backup from before it still holds the wrapped keys, so keep backups no longer than needed.
 
 Every archive, anchor, publish and key destruction is recorded in the tenant's audit log ([audit.md](audit.md)).

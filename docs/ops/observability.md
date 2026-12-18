@@ -204,6 +204,9 @@ dashboards and alerts may name only metrics listed there (`scripts/check_metrics
 | `rustdrive_legal_holds_active` | gauge | `shard` | worker |
 | `rustdrive_retention_paused` | gauge | `shard` | worker |
 | `rustdrive_retention_clock_skew_seconds` | gauge | `shard` | worker |
+| `rustdrive_thumbnails_made_total` | counter | `outcome` | worker |
+| `rustdrive_thumbnail_duration_seconds` | histogram | | worker (after a decode) |
+| `rustdrive_thumbnail_requests_total` | counter | `result` | api |
 | `rustdrive_db_pool_connections` | gauge | `pool`, `state`, `shard` | api, s3, dav, mcp, worker |
 | `rustdrive_ready` | gauge | `dependency` | every role |
 | `rustdrive_audit_verify_failures_total` | counter | `reason` | worker |
@@ -244,7 +247,7 @@ Grafana dashboards (JSON, Prometheus data source) are in
 | File | Title | Shows |
 | --- | --- | --- |
 | `api.json` | Rustdrive / API | Requests by role and status, 5xx ratio, top routes, requests by node, folder listing p50/p99 against the 150 ms target, p99 by route, SSE streams, database pools, readiness |
-| `workers.json` | Rustdrive / Workers | Singleton holders per task, webhook deliveries and auto-disables, hook runs, durations, fuel and unavailability, audit verify failures |
+| `workers.json` | Rustdrive / Workers | Singleton holders per task, webhook deliveries and auto-disables, hook runs, durations, fuel and unavailability, audit verify failures, thumbnail decodes by outcome and duration, thumbnail requests by answer |
 | `storage.json` | Rustdrive / Storage throughput | Download and upload throughput by interface and by node, 24 h volume |
 | `authz.json` | Rustdrive / Authorization | Backend check duration and rate, decision-cache hit ratio, replica reads |
 | `jobs.json` | Rustdrive / Job queue | Ready, oldest ready and running jobs by kind, finished jobs by outcome, dead letters |

@@ -41,6 +41,7 @@ owners:
   tui-console: the read-only operator API (interfaces/http/src/auth/operator.rs)
   quotas: change quotas-usage-metering, plan sync, reconcile and refusals (application/src/quota/metrics.rs)
   retention: change retention-legal-hold-worm, pause, clock guard, pruning, holds and refusals (application/src/retention/metrics.rs)
+  thumbnails: change thumbnails-previews, decodes and requests (application/src/thumbnails/metrics.rs)
 
 metrics:
   # HTTP requests (the layer in interfaces/http/src/metrics_layer.rs), recorded on every role that
@@ -406,6 +407,37 @@ metrics:
     roles: [worker]
     owner: retention
     help: How far the database's clock is from this worker's, or behind where it was
+
+  # Thumbnails (application/src/thumbnails/metrics.rs, design TH13). The worker counts each decode
+  # of the `thumbnail` job by how it ended; the API counts each answer to a readable file. No label
+  # names a tenant or a file.
+  - name: rustdrive_thumbnails_made_total
+    type: counter
+    unit: none
+    labels: [outcome]
+    label_values:
+      outcome: [ready, unsupported, damaged, too_large, memory, timeout, crashed, error]
+    roles: [worker]
+    owner: thumbnails
+    help: Thumbnail decodes, by how they ended
+  - name: rustdrive_thumbnail_duration_seconds
+    type: histogram
+    unit: seconds
+    labels: []
+    buckets: [0.01, 0.05, 0.1, 0.25, 0.5, 1, 2.5, 5, 10, 30]
+    roles: [worker]
+    owner: thumbnails
+    condition: a thumbnail was decoded on this node
+    help: Duration of one thumbnail decode, the file's read included
+  - name: rustdrive_thumbnail_requests_total
+    type: counter
+    unit: none
+    labels: [result]
+    label_values:
+      result: [hit, pending, none]
+    roles: [api]
+    owner: thumbnails
+    help: Thumbnail requests for readable files, by answer
 
   # Database pools (postgres/src/db.rs).
   - name: rustdrive_db_pool_connections

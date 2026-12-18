@@ -18,6 +18,8 @@ pub mod quota;
 pub mod usage;
 // Retention and legal hold (change retention-legal-hold-worm).
 pub mod retention;
+// Thumbnails (change thumbnails-previews).
+pub mod thumbnails;
 
 use clap::Subcommand;
 
@@ -58,6 +60,9 @@ pub enum AdminCommand {
     /// An organization's legal holds (read only).
     #[command(subcommand)]
     Hold(retention::HoldCommand),
+    /// Thumbnails: delete them, for one tenant or all.
+    #[command(subcommand)]
+    Thumbnails(thumbnails::ThumbnailsCommand),
 }
 
 pub async fn run(config: &Config, command: AdminCommand) -> anyhow::Result<()> {
@@ -73,5 +78,6 @@ pub async fn run(config: &Config, command: AdminCommand) -> anyhow::Result<()> {
         AdminCommand::Usage(cmd) => usage::run(config, cmd).await,
         AdminCommand::Retention(cmd) => retention::run(config, cmd).await,
         AdminCommand::Hold(cmd) => retention::run_hold(config, cmd).await,
+        AdminCommand::Thumbnails(cmd) => thumbnails::run(config, cmd).await,
     }
 }
