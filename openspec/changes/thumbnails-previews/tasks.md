@@ -4,7 +4,7 @@ Release 1 is groups 1 to 6, release 2 group 7. **Wave A:** groups 1 and 2 in par
 
 ## 1. Sandbox and decoders
 
-- [x] 1.1 Move `wasmtime` and `wasmtime-wasi` to 48.0.11 (TH4); verify the hook sandbox, pipeline and crash tests pass unchanged, and `scripts/check_advisories.py` lists no open wasmtime advisory (done in PR #99)
+- [x] 1.1 Move `wasmtime` and `wasmtime-wasi` to the 48 LTS line (TH4); verify the hook sandbox, pipeline and crash tests pass unchanged, and `scripts/check_advisories.py` lists no open wasmtime advisory (48.0.11 in PR #99, 48.0.12 in PR #100)
 - [ ] 1.2 Guest crate outside the workspace with its own lock file: JPEG, PNG, WebP and GIF by signature, header check, orientation, sRGB, white background, 512 px JPEG; verify the built module has zero imports, and golden tests for each format, all eight orientations, a Display P3 and a CMYK JPEG, transparency, a picture smaller than 512 px, and an output without EXIF or GPS
 - [ ] 1.3 Adapter `thumbnails-wasmtime` implementing `ThumbnailRenderer`: fresh instance per file, memory and time limits, streamed input, checked output; verify one test per limit, a module that loops forever stopped within a second of its deadline, a module that returns junk refused, and 500 mutated and truncated samples that each end in a picture or a reason
 - [ ] 1.4 Measure the table of the design in the Coolify image limited to 2 CPUs; verify the results in `docs/ops/reference-runs/`, and that a 12 MP JPEG takes under 1 s, or revisit TH6 with the owner

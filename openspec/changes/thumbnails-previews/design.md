@@ -42,7 +42,7 @@ Thumbnails came to 8 to 37 KB for pictures and up to 75 KB for a dense form. At 
 
 ## Decisions
 
-Each decision states the recommended answer. **[Owner]** marks those only the product owner can make; they are listed again under [Questions for the owner](#questions-for-the-owner).
+Each decision states the recommended answer. **[Owner]** marks those only the product owner could make. **The owner accepted every recommended answer on 18 December 2026** ([Owner decisions](#owner-decisions)).
 
 ### TH1. Pictures first, PDF second, the rest left out [Owner]
 
@@ -99,7 +99,7 @@ The hook sandbox is a separate process because tenants choose its code. Here the
 
 Release 1's module pulls in 24 crates, all MIT, Apache-2.0, BSD or Zlib.
 
-**wasmtime** is on 48.0.11 since PR #99: a [long-term-support release](https://github.com/bytecodealliance/wasmtime/blob/main/docs/stability-release.md) (24 months; ordinary releases get 2) without known advisories. `scripts/check_advisories.py` checks every lock file daily, so it covers the decoder's too.
+**wasmtime** is on the 48 line (48.0.11 in PR #99, 48.0.12 in PR #100 for RUSTSEC-2026-0691 to -0693): a [long-term-support release](https://github.com/bytecodealliance/wasmtime/blob/main/docs/stability-release.md) (24 months; ordinary releases get 2). `scripts/check_advisories.py` checks every lock file daily, so it covers the decoder's too.
 
 **Build.** The guest is a crate outside the workspace, with its own lock file. `build.rs` embeds the module named by an environment variable, which the image and CI set, so the product stays one binary. Without it (a plain `cargo build`) thumbnails are off and startup says so.
 
@@ -235,7 +235,10 @@ Risk-register items touched: "WASM hook escape or resource abuse" (same engine, 
 Shard migration 1500 creates one empty table, with no change to existing ones. An upgrade does nothing until somebody opens a folder. Mixed versions are safe for reading: an older worker never claims the new job kind, and thumbnails stay pending. An older worker's GC, however, would fail on a source that has a thumbnail, because of the foreign key, and retry on later passes until it is upgraded: nothing is lost. An older node's blob shred would leave the thumbnail's key alive, so turn the feature on only once every node is upgraded; the release note says to start with `thumbnails.enabled = false` on multi-node installations.
 Rolling back: purge first, then go back.
 
-## Questions for the owner
+## Owner decisions
+
+Accepted as recommended on 18 December 2026:
+
 
 1. **Which files get pictures (TH1)?** Recommended: photos and images first; PDF first page next, after a check on real files; no video or Office.
 2. **iPhone HEIC photos (TH2)?** Recommended: not now. The format is covered by patents; ask a lawyer first. They keep an icon.
