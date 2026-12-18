@@ -432,3 +432,17 @@ fn a_decompression_bomb_is_refused_from_its_header() {
     assert_eq!(render(&small, 512, 9_999), Err(Refusal::TooLarge));
     assert!(render(&small, 512, 10_000).is_ok());
 }
+
+#[test]
+fn a_progressive_jpeg_decodes() {
+    let picture = quarters(96, 64);
+    let mut input = Vec::new();
+    let mut encoder = jpeg_encoder::Encoder::new(&mut input, 95);
+    encoder.set_progressive(true);
+    encoder
+        .encode(&picture, 96, 64, jpeg_encoder::ColorType::Rgb)
+        .unwrap();
+    let (output, decoded) = ok(&input);
+    assert_eq!((output.width, output.height), (96, 64));
+    assert_quarters(&decoded, [RED, GREEN, BLUE, YELLOW]);
+}
