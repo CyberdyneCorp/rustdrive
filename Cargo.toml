@@ -141,8 +141,8 @@ rustdrive-hooks-protocol = { version = "0.1.0", path = "crates/adapters/hooks-pr
 rustdrive-hooks-wasmtime = { version = "0.1.0", path = "crates/adapters/hooks-wasmtime" }
 rustdrive-hooks-client = { version = "0.1.0", path = "crates/adapters/hooks-client" }
 rustdrive-egress = { version = "0.1.0", path = "crates/adapters/egress" }
-wasmtime = { version = "=48.0.11", default-features = false, features = ["anyhow", "async", "cranelift", "component-model", "parallel-compilation", "runtime", "std"] }
-wasmtime-wasi = { version = "=48.0.11", default-features = false, features = ["p2"] }
+wasmtime = { version = "=48.0.12", default-features = false, features = ["anyhow", "async", "cranelift", "component-model", "parallel-compilation", "runtime", "std"] }
+wasmtime-wasi = { version = "=48.0.12", default-features = false, features = ["p2"] }
 tokio-util = { version = "0.7.20", features = ["codec"] }
 # The console's tables end a cut cell with an ellipsis at a grapheme boundary (crates/tui).
 unicode-segmentation = "1.13.3"
