@@ -13,12 +13,12 @@ Release 1 is groups 1 to 6, release 2 group 7. **Wave A:** groups 1 and 2 in par
 
 ## 2. Schema, domain and ports
 
-- [ ] 2.1 Migration 1500 with the `thumbnails` table (foreign keys without cascade); verify a migration test on a populated database and a second run that applies nothing
-- [ ] 2.2 Manifest rule; verify `move_manifest.rs` and `online_schema.rs` pass, and fail with the rule removed
-- [ ] 2.3 Domain: states, reasons, which files qualify, `ErrorCode::NoThumbnail`, the event `thumbnails.purged` (hidden, audited); verify table tests, including a generic type with an image extension, an SVG named `.png` and the size limit
-- [ ] 2.4 `ThumbnailRepo` and `ThumbnailRenderer` ports, fakes, Postgres adapter with `.sqlx` entries; verify one shared test suite gives the same answers on the fake and Postgres
-- [ ] 2.5 Configuration `thumbnails.*` with bounds; verify config tests for defaults and refusals
-- [ ] 2.6 Docs: settings in `docs/operations.md`, the migration in `docs/ops/upgrades.md`
+- [x] 2.1 Migration 1500 with the `thumbnails` table (foreign keys without cascade); verify a migration test on a populated database and a second run that applies nothing
+- [x] 2.2 Manifest rule; verify `move_manifest.rs` and `online_schema.rs` pass, and fail with the rule removed
+- [x] 2.3 Domain: states, reasons, which files qualify, `ErrorCode::NoThumbnail`, the event `thumbnails.purged` (hidden, audited); verify table tests, including a generic type with an image extension, an SVG named `.png` and the size limit
+- [x] 2.4 `ThumbnailRepo` and `ThumbnailRenderer` ports, fakes, Postgres adapter with `.sqlx` entries; verify one shared test suite gives the same answers on the fake and Postgres
+- [x] 2.5 Configuration `thumbnails.*` with bounds; verify config tests for defaults and refusals
+- [x] 2.6 Docs: settings in `docs/operations.md`, the migration in `docs/ops/upgrades.md`
 
 ## 3. Making, keeping and dropping
 
