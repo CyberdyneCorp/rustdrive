@@ -266,6 +266,12 @@ impl BlobRepo for FakeTx {
     }
 
     async fn finish_collection(&mut self, tenant: TenantId, id: BlobId) -> Result<bool, AppError> {
+        // The foreign keys of `thumbnails` (1500) do not cascade: `drop_thumbnails` goes first.
+        if self.state().thumbnails.references(tenant, id) {
+            return Err(AppError::internal(
+                "blobs: a thumbnail still names the blob",
+            ));
+        }
         let table = &mut self.state().blobs;
         let collecting = table
             .blobs

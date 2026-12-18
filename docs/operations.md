@@ -285,8 +285,15 @@ A secret written into the TOML file stops the process with an error. Secrets are
 | `retention.max_clock_skew_seconds` | `300` | | The largest difference between the database's clock and the worker's with which the trash purge, version pruning and blob GC still delete. From `1` to `3600`. The alert `RustdriveRetentionClockSkew` has the default as its threshold: keep them equal |
 | `retention.paused` | `false` | | `true` stops all automatic permanent deletion: the trash purge, version pruning and blob GC delete nothing. Set it before the first start of a restored database |
 | `retention.prune_interval_seconds` | `3600` | | How often the `versions.prune` singleton looks for versions past their policy. From `60` to `86400` |
+| `thumbnails.enabled` | `true` | | Thumbnails of pictures, made the first time a file is viewed. `false`: no file offers one (`hasThumbnail` is false), the thumbnail routes answer `404 no_thumbnail` and nothing is queued; stored thumbnails stay until purged. On a multi-node installation start an upgrade with `false` and turn it on once every node runs the new release ([upgrades](ops/upgrades.md#thumbnails-shard-migration-1500)) |
+| `thumbnails.max_source_bytes` | `67108864` (64 MiB) | | The largest file decoded; a larger one keeps its type icon. From `1048576` to `1073741824`, below `thumbnails.memory_bytes` |
+| `thumbnails.max_pixels` | `50000000` | | The most pixels a picture may declare in its header; a larger one is refused before anything is decoded. From `1000000` to `500000000` |
+| `thumbnails.memory_bytes` | `268435456` (256 MiB) | | The decoding sandbox's memory, the file included; a decode that needs more is refused as `memory`. From `33554432` to `4294967296` |
+| `thumbnails.timeout_ms` | `10000` | | How long one decode may run before it is stopped and recorded as `timeout` (tried again after an hour). From `100` to `120000` |
 
 The workers read the `retention.*` settings, and the API role `retention.shorten_delay_hours`; set them alike on every node. A worker reads `retention.paused` at startup, so changing it takes a restart of the workers. What stops while it is set, and what does not, is in [retention.md](retention.md#when-automatic-deletion-stops).
+
+The `thumbnails.*` settings are read by every role: the API decides `hasThumbnail` and whether to queue a job, the worker decodes; set them alike on every node. At most two decodes run at once per shard, which `jobs.kinds.thumbnail.max_running` changes; each holds up to `thumbnails.memory_bytes` for at most `thumbnails.timeout_ms`.
 
 ## Health and readiness
 

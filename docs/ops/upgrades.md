@@ -102,3 +102,25 @@ abort them with `rustdrive migrate --abort-online-moves`
   move's clean-up and the departed purge delete.
 - Tests: `crates/adapters/postgres/tests/migrations_retention.rs` (a populated shard, plain SQL
   as the API role) and `retention.rs`.
+
+## Thumbnails (shard migration 1500)
+
+| | What changes |
+| --- | --- |
+| 1500 | Creates the empty table `thumbnails`: one row per content and size, naming the picture's blob, or why there is none. Its two keys to `blobs` (the content and the picture) do not cascade. |
+
+- An upgrade makes no thumbnail: one is made the first time somebody opens a folder with the
+  picture in it. Nothing is back-filled and uploads do not change.
+- 1500 waits at most 10 s for its locks on `tenants` and `blobs`, which it holds, blocking writes
+  to them, until it commits, milliseconds later. A run that times out changes nothing: run
+  `rustdrive migrate` again.
+- `thumbnails.enabled` is `true` by default, after an upgrade too. On an installation with more
+  than one node, start with `thumbnails.enabled = false` and turn it on once every node runs the
+  new release: an older node's blob shred would leave a thumbnail's key alive, and an older
+  worker's blob GC fails, and retries on its next pass, on content that has a thumbnail.
+- Going back to the previous release: purge the thumbnails first
+  (`rustdrive admin thumbnails purge`), then go back. The table stays.
+- The table holds tenant rows: a tenant move copies it (rule `Copy`) and an online move
+  replicates it; the pictures' objects stay where they are, since shards share the bucket.
+- Tests: `crates/adapters/postgres/tests/migrations_thumbnails.rs` (a populated shard, the keys
+  and checks as the API role) and `thumbnails.rs`.

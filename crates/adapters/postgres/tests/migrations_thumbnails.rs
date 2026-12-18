@@ -129,22 +129,10 @@ async fn neither_blob_of_a_thumbnail_can_be_deleted_while_its_row_is_there() {
     }
 }
 
-#[tokio::test]
-async fn a_row_keeps_to_its_state() {
-    let Some(db) = shard_db().await else { return };
-    let t = tenant(0xC1);
-    seed(&db, t, 0).await;
-    let (source, picture) = blobs(&db, t).await;
-    let insert = |values: &str| {
-        format!(
-            "INSERT INTO thumbnails (tenant_id, source_blob_id, size, state, blob_id, width,
-                                     height, reason, decoder_version, retry_at)
-             VALUES ('{t}', '{source}', 128, {values})"
-        )
-    };
-    let clear = format!("DELETE FROM thumbnails WHERE tenant_id = '{t}'");
-    let mut api = api_conn(&db).await;
-    for (what, values, expected) in [
+/// The values after `(tenant, source, size)` of rows in each state and of rows that break one,
+/// with the SQLSTATE each gets.
+fn rows(source: Uuid, picture: Uuid) -> Vec<(&'static str, String, Option<&'static str>)> {
+    vec![
         (
             "ready",
             format!("'ready', '{picture}', 1, 1, NULL, 1, NULL"),
@@ -215,7 +203,25 @@ async fn a_row_keeps_to_its_state() {
             format!("'ready', '{}', 1, 1, NULL, 1, NULL", Uuid::nil()),
             REFERENCED,
         ),
-    ] {
+    ]
+}
+
+#[tokio::test]
+async fn a_row_keeps_to_its_state() {
+    let Some(db) = shard_db().await else { return };
+    let t = tenant(0xC1);
+    seed(&db, t, 0).await;
+    let (source, picture) = blobs(&db, t).await;
+    let insert = |values: &str| {
+        format!(
+            "INSERT INTO thumbnails (tenant_id, source_blob_id, size, state, blob_id, width,
+                                     height, reason, decoder_version, retry_at)
+             VALUES ('{t}', '{source}', 128, {values})"
+        )
+    };
+    let clear = format!("DELETE FROM thumbnails WHERE tenant_id = '{t}'");
+    let mut api = api_conn(&db).await;
+    for (what, values, expected) in rows(source, picture) {
         assert_eq!(sqlstate(&mut api, "BEGIN").await, None);
         // The seeded row holds the picture: a picture belongs to one thumbnail.
         assert_eq!(sqlstate(&mut api, &clear).await, None);
@@ -223,15 +229,21 @@ async fn a_row_keeps_to_its_state() {
         assert_eq!(outcome.as_deref(), expected, "{what}");
         assert_eq!(sqlstate(&mut api, "ROLLBACK").await, None);
     }
-    // Another tenant's source is out of reach: the keys hold the tenant.
-    let other = tenant(0xC2);
+}
+
+#[tokio::test]
+async fn the_keys_hold_the_tenant_and_a_picture_belongs_to_one_thumbnail() {
+    let Some(db) = shard_db().await else { return };
+    let (t, other) = (tenant(0xC1), tenant(0xC2));
+    seed(&db, t, 0).await;
     seed(&db, other, 0).await;
+    let (source, picture) = blobs(&db, t).await;
+    let mut api = api_conn(&db).await;
     let foreign = format!(
         "INSERT INTO thumbnails (tenant_id, source_blob_id, size, state, reason, decoder_version)
          VALUES ('{other}', '{source}', 128, 'refused', 'damaged', 1)"
     );
     assert_eq!(sqlstate(&mut api, &foreign).await.as_deref(), REFERENCED);
-    // A second thumbnail naming the same picture.
     let shared = format!(
         "INSERT INTO thumbnails (tenant_id, source_blob_id, size, state, blob_id, width, height,
                                  decoder_version)

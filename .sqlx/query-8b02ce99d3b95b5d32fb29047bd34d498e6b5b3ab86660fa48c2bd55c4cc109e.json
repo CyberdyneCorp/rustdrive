@@ -1,0 +1,30 @@
+{
+  "db_name": "PostgreSQL",
+  "query": "SELECT DISTINCT source_blob_id FROM thumbnails\n               WHERE tenant_id = $1 AND ($2::uuid IS NULL OR source_blob_id > $2)\n               ORDER BY source_blob_id\n               LIMIT $3",
+  "describe": {
+    "columns": [
+      {
+        "ordinal": 0,
+        "name": "source_blob_id",
+        "type_info": "Uuid",
+        "origin": {
+          "Table": {
+            "table": "thumbnails",
+            "name": "source_blob_id"
+          }
+        }
+      }
+    ],
+    "parameters": {
+      "Left": [
+        "Uuid",
+        "Uuid",
+        "Int8"
+      ]
+    },
+    "nullable": [
+      false
+    ]
+  },
+  "hash": "8b02ce99d3b95b5d32fb29047bd34d498e6b5b3ab86660fa48c2bd55c4cc109e"
+}

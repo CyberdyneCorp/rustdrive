@@ -22,6 +22,7 @@ An audit entry comes from an event that was written in the same transaction as t
 | Tenant creation | `tenant.created` |
 | Key rotation and crypto-shredding | `key.rotation_started`, `key.rotated`, `key.dek_shredded`, `key.kek_shredded` |
 | Admin actions | `admin.job_requeued`, `admin.audit_verified`, `admin.audit_exported` |
+| An operator's purge of thumbnails (hidden from the change feed) | `thumbnails.purged` |
 | A broken chain found by the periodic verification (hidden from the change feed) | `audit.verify_failed` |
 
 A use case can also mark any other event as audited (`NewEvent::audited`). For example, a change to a folder's confidential flag is a `file.updated` event marked this way. The list of kinds lives in `crates/domain/src/event.rs` (`always_audited`).

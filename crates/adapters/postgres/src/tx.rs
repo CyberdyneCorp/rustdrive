@@ -416,6 +416,11 @@ impl Tx for PgTx {
         self
     }
 
+    // Thumbnails.
+    fn thumbnails(&mut self) -> &mut dyn rustdrive_application::ports::ThumbnailRepo {
+        self
+    }
+
     fn ipfs_pins(&mut self) -> &mut dyn rustdrive_application::ports::IpfsPinRepo {
         self
     }

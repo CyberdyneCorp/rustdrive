@@ -78,6 +78,8 @@ mod site_snapshots;
 mod sites;
 mod stars;
 mod tenants;
+// Thumbnails.
+mod thumbnails;
 mod uploads;
 mod usage;
 mod usage_reports;

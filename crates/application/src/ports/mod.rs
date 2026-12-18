@@ -7,14 +7,15 @@
 //!   `comment_repo`, `webhook_*`, `hook_*_repo`, `egress_settings_repo`, and phase 6's
 //!   `ipfs_pin_repo`, `remote_pinning_settings_repo`, `arweave_archive_repo`, `credits_repo`,
 //!   `confirmation_token_repo`, `anchoring_settings_repo`, `audit_anchor_repo`, `site_repo`,
-//!   `site_snapshot_repo`, `retention_repo`, `retention_due`, `legal_hold_repo`): methods take
+//!   `site_snapshot_repo`, `retention_repo`, `retention_due`, `legal_hold_repo`,
+//!   `thumbnail_repo`): methods take
 //!   `&mut self` and run inside one database transaction, reached through [`crate::uow::Tx`]. Every method
 //!   takes the [`TenantId`] it acts on, except the few cross-tenant work lists of singletons
 //!   and the token lookups of public links, which say so.
 //! - **Services** (`blob_store`, `kms`, `auth`, `authz`, `rebac`, `event_bus`, `rate_limiter`,
 //!   `virus_scan`, `audit_log`, `singleton_lock`, `hook_runner`, `egress_client`, `clock`,
 //!   `id_gen`, `health`, phase 6's `ipfs`, `remote_pinning` and `arweave`, phase 7's
-//!   `wal_positions`,
+//!   `wal_positions`, the thumbnails' `thumbnail_renderer`,
 //!   `search_index`, `schema_validator`):
 //!   shared `Arc<dyn ..>` objects outside any transaction.
 //!
@@ -120,6 +121,9 @@ pub mod usage_reconcile;
 pub mod legal_hold_repo;
 pub mod retention_due;
 pub mod retention_repo;
+// Thumbnails (change `thumbnails-previews`).
+pub mod thumbnail_renderer;
+pub mod thumbnail_repo;
 
 pub use annotation_repo::{AnnotationFilter, AnnotationRepo};
 pub use audit_log::AuditLog;
@@ -222,3 +226,8 @@ pub use retention_due::{DueContent, ExpiredTrash, PrunableFiles, RetentionDue, T
 pub use retention_repo::{
     DeletionScope, NewPolicyRevision, RetentionRepo, ScopePolicy, TenantRetention,
 };
+// Thumbnails.
+pub use thumbnail_renderer::{
+    MAX_THUMBNAIL_BYTES, RenderedThumbnail, Rendering, ThumbnailRenderer,
+};
+pub use thumbnail_repo::ThumbnailRepo;
