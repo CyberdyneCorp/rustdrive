@@ -4,7 +4,9 @@
 use std::collections::BTreeMap;
 
 use async_trait::async_trait;
-use rustdrive_domain::{BlobId, TenantId, Thumbnail, ThumbnailSize, ThumbnailState};
+use rustdrive_domain::{
+    BlobId, BlobState, KekState, KekVersion, TenantId, Thumbnail, ThumbnailSize, ThumbnailState,
+};
 
 use super::blob_repo::BlobTable;
 use super::{FakeState, FakeTx};
@@ -71,6 +73,27 @@ impl ThumbnailRepo for FakeTx {
             .rows
             .get(&(tenant, source, size))
             .copied())
+    }
+
+    /// The fake has no row locks: a transaction holds the whole state.
+    async fn lock_source(
+        &mut self,
+        tenant: TenantId,
+        source: BlobId,
+        kek: KekVersion,
+    ) -> Result<bool, AppError> {
+        let state = self.state();
+        let readable = |version: KekVersion| {
+            let kek = state.tenants.keks.get(&(tenant, version));
+            kek.is_some_and(|k| k.state != KekState::Destroyed)
+        };
+        let source_ok = state.blobs.blobs.get(&source).is_some_and(|b| {
+            b.tenant == tenant
+                && b.state == BlobState::Active
+                && b.refcount > 0
+                && readable(b.kek_version)
+        });
+        Ok(source_ok && readable(kek))
     }
 
     async fn record(&mut self, thumbnail: &Thumbnail) -> Result<bool, AppError> {

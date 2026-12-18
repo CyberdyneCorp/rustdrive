@@ -175,6 +175,17 @@ pub trait JobQueue: Send {
     /// Kinds with none of them are left out.
     async fn stats(&mut self, now: Timestamp) -> Result<Vec<KindStats>, AppError>;
 
+    /// Deletes up to `limit` of the tenant's succeeded jobs of `kind` last updated before
+    /// `before`, oldest first; returns how many. Kinds that run once per thing viewed (the
+    /// `thumbnail` job) keep their table small with it.
+    async fn prune_succeeded(
+        &mut self,
+        tenant: TenantId,
+        kind: &str,
+        before: Timestamp,
+        limit: u16,
+    ) -> Result<u64, AppError>;
+
     /// Moves a dead job back to queued with fresh attempts; `None` if not found or not dead.
     async fn requeue(
         &mut self,

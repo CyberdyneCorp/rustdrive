@@ -9,7 +9,7 @@
 //! cascade).
 
 use async_trait::async_trait;
-use rustdrive_domain::{BlobId, TenantId, Thumbnail, ThumbnailSize};
+use rustdrive_domain::{BlobId, KekVersion, TenantId, Thumbnail, ThumbnailSize};
 
 use crate::error::AppError;
 
@@ -22,6 +22,19 @@ pub trait ThumbnailRepo: Send {
         source: BlobId,
         size: ThumbnailSize,
     ) -> Result<Option<Thumbnail>, AppError>;
+
+    /// Locks `source`'s blob row, the tenant's KEK that wraps its key and the tenant's KEK
+    /// `kek` (which wraps the picture's) until the transaction ends, against a shred, a
+    /// collection or a release of its last reference (TH8), and tells whether a thumbnail of it
+    /// may be stored: the source is active and referenced, and neither KEK is destroyed. After
+    /// a tenant shred the picture's KEK may be the fresh one: the source's tells. `false` when
+    /// a row is missing.
+    async fn lock_source(
+        &mut self,
+        tenant: TenantId,
+        source: BlobId,
+        kek: KekVersion,
+    ) -> Result<bool, AppError>;
 
     /// Records the outcome of a decode, replacing a refused or failed record of the same source
     /// and size (a retry, or a newer decoder). `false`, and nothing changes, when a ready one is

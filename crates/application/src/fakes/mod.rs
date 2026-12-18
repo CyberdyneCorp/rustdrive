@@ -97,7 +97,7 @@ mod usage_reports;
 mod retention_due;
 mod retention_repo;
 // Thumbnails.
-mod thumbnail_renderer;
+pub mod thumbnail_renderer;
 mod thumbnail_repo;
 
 use std::collections::{BTreeMap, BTreeSet};
