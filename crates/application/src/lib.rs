@@ -21,6 +21,7 @@
 //! - [`operator`]: the read-only operator API's use cases (tui-console K11–K14).
 //! - [`quota`]: storage accounting, quota refusals and level events (quotas Q8–Q13).
 //! - [`retention`]: retention and legal hold settings.
+//! - [`thumbnails`]: thumbnail settings and the repository's contract suite.
 
 pub mod audit;
 pub mod auth;
@@ -44,6 +45,7 @@ pub mod quota;
 pub mod rebac_contract;
 pub mod retention;
 pub mod tenancy;
+pub mod thumbnails;
 pub mod trace_context;
 pub mod uow;
 pub mod usecases;

@@ -96,6 +96,9 @@ mod usage_reports;
 // Retention and legal hold.
 mod retention_due;
 mod retention_repo;
+// Thumbnails.
+mod thumbnail_renderer;
+mod thumbnail_repo;
 
 use std::collections::{BTreeMap, BTreeSet};
 use std::sync::Arc;
@@ -180,6 +183,8 @@ pub use remote_pinning_settings_repo::RemotePinningTable;
 pub use retention_repo::{RetentionTable, StoredRevision};
 pub use site_repo::SiteTable;
 pub use site_snapshot_repo::SiteSnapshotTable;
+pub use thumbnail_renderer::FakeThumbnailRenderer;
+pub use thumbnail_repo::ThumbnailTable;
 pub use usage_repo::{QuotaRow, UsageTable, UserRow};
 pub use usage_reports::UsageReportTable;
 
@@ -250,6 +255,8 @@ pub struct FakeState {
     pub usage_reports: UsageReportTable,
     // Retention and legal hold.
     pub retention: RetentionTable,
+    // Thumbnails.
+    pub thumbnails: ThumbnailTable,
     // Phase 8.
     /// Tenants the fake shard does not hold as `active` (every other tenant is `active`).
     pub residency: BTreeMap<TenantId, FakeResidency>,
@@ -539,6 +546,10 @@ impl Tx for FakeTx {
     }
 
     fn legal_holds(&mut self) -> &mut dyn crate::ports::LegalHoldRepo {
+        self
+    }
+
+    fn thumbnails(&mut self) -> &mut dyn crate::ports::ThumbnailRepo {
         self
     }
 

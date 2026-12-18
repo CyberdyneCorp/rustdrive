@@ -210,7 +210,10 @@ fn s3s_config(settings: &S3Settings) -> S3Config {
 pub fn s3_error(err: &AppError) -> S3Error {
     use ErrorCode as C;
     let code = match err.code() {
-        C::NotFound | C::Quarantined | C::ContentDestroyed => S3ErrorCode::NoSuchKey,
+        // No S3 path asks for a thumbnail (TH14); mapped for completeness.
+        C::NotFound | C::Quarantined | C::ContentDestroyed | C::NoThumbnail => {
+            S3ErrorCode::NoSuchKey
+        }
         C::Unauthenticated | C::PasswordRequired => S3ErrorCode::InvalidAccessKeyId,
         // A rejecting upload hook's reason is the message (decision C13 of phase 5).
         // S3 answers `AccessDenied` for a locked object too (retention R20).
@@ -446,6 +449,7 @@ mod tests {
             (AppError::not_found(), S3ErrorCode::NoSuchKey),
             (AppError::forbidden("no"), S3ErrorCode::AccessDenied),
             (AppError::retained(), S3ErrorCode::AccessDenied),
+            (AppError::no_thumbnail(), S3ErrorCode::NoSuchKey),
             (
                 AppError::new(ErrorCode::Unavailable, "authz down"),
                 S3ErrorCode::ServiceUnavailable,

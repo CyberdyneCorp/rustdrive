@@ -209,7 +209,7 @@ mod tests {
     #[test]
     fn the_published_tables_follow_the_manifest() {
         let tables = published_tables();
-        assert_eq!(tables.len(), 65, "64 copied tables and the markers");
+        assert_eq!(tables.len(), 66, "65 copied tables and the markers");
         assert_eq!(tables.first(), Some(&("tenants", "id")));
         assert_eq!(tables.last(), Some(&(MARKERS, "tenant_id")));
         for unpublished in [
@@ -234,7 +234,7 @@ mod tests {
         assert!(sql.starts_with(
             "CREATE PUBLICATION \"rd_move_0\" FOR TABLE ONLY public.\"tenants\" WHERE (\"id\" = '"
         ));
-        assert_eq!(sql.matches(&uuid).count(), 65);
+        assert_eq!(sql.matches(&uuid).count(), 66);
         assert!(sql.ends_with("WITH (publish = 'insert, update, delete')"));
         assert!(!sql.to_lowercase().contains("truncate"));
     }
@@ -276,7 +276,7 @@ mod tests {
         let other = expected(TenantId::from_uuid(Uuid::from_u128(8)));
         assert_eq!(
             differences(&want, &other).len(),
-            65,
+            66,
             "another tenant's filter"
         );
         let mut quiet = want.clone();

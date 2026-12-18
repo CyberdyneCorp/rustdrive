@@ -38,7 +38,7 @@ use crate::ports::{
     EgressSettingsRepo, HookBindingRepo, HookComponentRepo, HookRunRepo, WebhookDeliveryRepo,
     WebhookRepo,
 };
-use crate::ports::{LegalHoldRepo, RetentionDue, RetentionRepo};
+use crate::ports::{LegalHoldRepo, RetentionDue, RetentionRepo, ThumbnailRepo};
 use crate::ports::{QuotaRepo, UsageRepo, UsageReports, UsageSnapshotRepo};
 
 #[async_trait]
@@ -159,6 +159,10 @@ pub trait Tx: Send {
     fn retention_due(&mut self) -> &mut dyn RetentionDue;
     /// Legal holds and their targets.
     fn legal_holds(&mut self) -> &mut dyn LegalHoldRepo;
+
+    // Thumbnails.
+    /// What is known about each content's thumbnail.
+    fn thumbnails(&mut self) -> &mut dyn ThumbnailRepo;
 
     /// The adapter's own transaction, for adapter code a use case hands this transaction to
     /// (the Postgres `BlobHolds` of phase 7, S11, queries the phase-6 tables in the GC's claim

@@ -208,6 +208,9 @@ event_kinds! {
     LegalHoldPlaced => "legal_hold.placed", Hidden, true;
     LegalHoldChanged => "legal_hold.changed", Hidden, true;
     LegalHoldReleased => "legal_hold.released", Hidden, true;
+    // Thumbnails (TH12): an operator's purge, audited and never in the feed or webhooks, which
+    // say nothing about thumbnails.
+    ThumbnailsPurged => "thumbnails.purged", Hidden, true;
 }
 
 impl fmt::Display for EventKind {
@@ -570,6 +573,15 @@ mod tests {
             assert_eq!(kind.feed_visibility(), FeedVisibility::Hidden, "{name}");
             assert!(kind.always_audited(), "{name}");
         }
+    }
+
+    #[test]
+    fn a_thumbnail_purge_is_audited_and_never_in_the_feed() {
+        let kind = EventKind::parse("thumbnails.purged").unwrap();
+        assert_eq!(kind, EventKind::ThumbnailsPurged);
+        assert_eq!(kind.as_str(), "thumbnails.purged");
+        assert_eq!(kind.feed_visibility(), FeedVisibility::Hidden);
+        assert!(kind.always_audited());
     }
 
     #[test]

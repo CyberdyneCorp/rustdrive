@@ -38,7 +38,7 @@ use rustdrive_application::tenancy::moves::{
     MoveDeps, MoveSettings, Mover, MoverTask, Progress, TenantMoves, UnwiredReplicator,
 };
 use rustdrive_application::usecases::tenancy::Provisioner;
-use rustdrive_application::{Services, Settings};
+use rustdrive_application::{ErrorCode, Services, Settings};
 use rustdrive_domain::shard::{Shard, ShardId};
 use rustdrive_domain::{OrgId, Role, SubjectId, TenantId};
 use rustdrive_postgres::catalog::{CatalogDb, PgMoveStore, PgShardMoveControl, PgTenantDirectory};
@@ -301,7 +301,8 @@ fn services(db: &Database) -> Services {
     }
 }
 
-/// Chains every pending audited event of `db`.
+/// Chains every pending audited event of `db`. A running worker chains the same events, so
+/// a lost race (a conflict) only means it got there first: try again.
 async fn settle(db: &Database) {
     let writer = AuditWriter::new(
         Arc::new(PgAuditLog::new(db)),
@@ -317,7 +318,15 @@ async fn settle(db: &Database) {
             signing_key: KmsKeyId("audit-key".into()),
         },
     );
-    while writer.tick().await.unwrap().appended > 0 {}
+    for _ in 0..50 {
+        match writer.tick().await {
+            Ok(tick) if tick.appended == 0 => return,
+            Ok(_) => {}
+            Err(err) if err.code() == ErrorCode::Conflict => {}
+            Err(err) => panic!("chaining the audit log failed: {err:?}"),
+        }
+    }
+    panic!("the audit log did not settle");
 }
 
 /// `tenant`'s pending relationship writes on `shard`, in commit order.

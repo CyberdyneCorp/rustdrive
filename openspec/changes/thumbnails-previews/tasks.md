@@ -5,20 +5,20 @@ Release 1 is groups 1 to 6, release 2 group 7. **Wave A:** groups 1 and 2 in par
 ## 1. Sandbox and decoders
 
 - [x] 1.1 Move `wasmtime` and `wasmtime-wasi` to the 48 LTS line (TH4); verify the hook sandbox, pipeline and crash tests pass unchanged, and `scripts/check_advisories.py` lists no open wasmtime advisory (48.0.11 in PR #99, 48.0.12 in PR #100)
-- [ ] 1.2 Guest crate outside the workspace with its own lock file: JPEG, PNG, WebP and GIF by signature, header check, orientation, sRGB, white background, 512 px JPEG; verify the built module has zero imports, and golden tests for each format, all eight orientations, a Display P3 and a CMYK JPEG, transparency, a picture smaller than 512 px, and an output without EXIF or GPS
-- [ ] 1.3 Adapter `thumbnails-wasmtime` implementing `ThumbnailRenderer`: fresh instance per file, memory and time limits, streamed input, checked output; verify one test per limit, a module that loops forever stopped within a second of its deadline, a module that returns junk refused, and 500 mutated and truncated samples that each end in a picture or a reason
-- [ ] 1.4 Measure the table of the design in the Coolify image limited to 2 CPUs; verify the results in `docs/ops/reference-runs/`, and that a 12 MP JPEG takes under 1 s, or revisit TH6 with the owner
+- [x] 1.2 Guest crate outside the workspace with its own lock file: JPEG, PNG, WebP and GIF by signature, header check, orientation, sRGB, white background, 512 px JPEG; verify the built module has zero imports, and golden tests for each format, all eight orientations, a Display P3 and a CMYK JPEG, transparency, a picture smaller than 512 px, and an output without EXIF or GPS
+- [x] 1.3 Adapter `thumbnails-wasmtime` implementing `ThumbnailRenderer`: fresh instance per file, memory and time limits, streamed input, checked output; verify one test per limit, a module that loops forever stopped within a second of its deadline, a module that returns junk refused, and 500 mutated and truncated samples that each end in a picture or a reason
+- [x] 1.4 Measure the table of the design in the Coolify image limited to 2 CPUs; verify the results in `docs/ops/reference-runs/`, and that a 12 MP JPEG takes under 1 s, or revisit TH6 with the owner
 - [ ] 1.5 Build: `build.rs` embeds the module, the Dockerfile and CI build it, an image without it fails to build; `scripts/check_advisories.py` covers the guest's lock file; verify both image architectures make a thumbnail, and a plain `cargo build` starts with thumbnails off and a log line
-- [ ] 1.6 Docs: `docs/thumbnails.md` (formats, limits, the sandbox and what it does not protect against), `docs/ci.md`
+- [x] 1.6 Docs: `docs/thumbnails.md` (formats, limits, the sandbox and what it does not protect against), `docs/ci.md`
 
 ## 2. Schema, domain and ports
 
-- [ ] 2.1 Migration 1500 with the `thumbnails` table (foreign keys without cascade); verify a migration test on a populated database and a second run that applies nothing
-- [ ] 2.2 Manifest rule; verify `move_manifest.rs` and `online_schema.rs` pass, and fail with the rule removed
-- [ ] 2.3 Domain: states, reasons, which files qualify, `ErrorCode::NoThumbnail`, the event `thumbnails.purged` (hidden, audited); verify table tests, including a generic type with an image extension, an SVG named `.png` and the size limit
-- [ ] 2.4 `ThumbnailRepo` and `ThumbnailRenderer` ports, fakes, Postgres adapter with `.sqlx` entries; verify one shared test suite gives the same answers on the fake and Postgres
-- [ ] 2.5 Configuration `thumbnails.*` with bounds; verify config tests for defaults and refusals
-- [ ] 2.6 Docs: settings in `docs/operations.md`, the migration in `docs/ops/upgrades.md`
+- [x] 2.1 Migration 1500 with the `thumbnails` table (foreign keys without cascade); verify a migration test on a populated database and a second run that applies nothing
+- [x] 2.2 Manifest rule; verify `move_manifest.rs` and `online_schema.rs` pass, and fail with the rule removed
+- [x] 2.3 Domain: states, reasons, which files qualify, `ErrorCode::NoThumbnail`, the event `thumbnails.purged` (hidden, audited); verify table tests, including a generic type with an image extension, an SVG named `.png` and the size limit
+- [x] 2.4 `ThumbnailRepo` and `ThumbnailRenderer` ports, fakes, Postgres adapter with `.sqlx` entries; verify one shared test suite gives the same answers on the fake and Postgres
+- [x] 2.5 Configuration `thumbnails.*` with bounds; verify config tests for defaults and refusals
+- [x] 2.6 Docs: settings in `docs/operations.md`, the migration in `docs/ops/upgrades.md`
 
 ## 3. Making, keeping and dropping
 

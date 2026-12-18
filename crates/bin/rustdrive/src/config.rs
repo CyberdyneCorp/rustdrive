@@ -88,6 +88,11 @@ mod retention;
 
 pub use retention::RetentionConfig;
 
+// Thumbnails (change `thumbnails-previews`).
+mod thumbnails;
+
+pub use thumbnails::ThumbnailsConfig;
+
 pub use shards::{
     CatalogConfig, MoveConfig, ShardConfig, ShardConnection, TenancyConfig, WorkerConfig,
 };
@@ -150,6 +155,7 @@ pub struct Config {
     pub quotas: QuotasConfig,
     pub usage: UsageConfig,
     pub retention: RetentionConfig,
+    pub thumbnails: ThumbnailsConfig,
 }
 
 #[derive(Debug, Deserialize, Serialize)]
@@ -879,6 +885,7 @@ impl Config {
             sites: self.sites.settings(self.arweave.price_margin_percent),
             quotas: self.quotas.settings(),
             retention: self.retention.settings(),
+            thumbnails: self.thumbnails.settings(),
         }
     }
 
@@ -1019,6 +1026,7 @@ impl Config {
         self.operator.ensure_valid()?;
         self.ensure_quota_settings()?;
         self.ensure_retention_settings()?;
+        self.ensure_thumbnail_settings()?;
         self.ensure_resource_settings(roles)
     }
 
@@ -1758,6 +1766,7 @@ mod tests {
         assert_eq!(ours.event_retention, app.event_retention);
         assert_eq!(ours.idempotency_ttl, app.idempotency_ttl);
         assert_eq!(ours.audit_verify, app.audit_verify);
+        assert_eq!(ours.thumbnails, app.thumbnails);
     }
 
     #[test]

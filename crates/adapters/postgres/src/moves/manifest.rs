@@ -160,6 +160,9 @@ pub const MANIFEST: &[Entry] = &[
     copy("groups"),
     copy("group_members"),
     copy("blobs"),
+    // Thumbnails (TH15): a row per source blob, naming the picture's blob; objects stay in the
+    // shared bucket.
+    copy("thumbnails"),
     Entry {
         with: &["nodes", "versions"],
         ..entry("drives", Rule::Copy, Purge::WithRoots)

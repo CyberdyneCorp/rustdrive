@@ -107,6 +107,8 @@ pub struct Settings {
     pub quotas: crate::quota::QuotaSettings,
     /// Policy delays, the clock guard, the pause and the pruning interval of retention.
     pub retention: crate::retention::RetentionSettings,
+    /// Whether thumbnails are on, and the limits of a decode.
+    pub thumbnails: crate::thumbnails::ThumbnailSettings,
 }
 
 impl Settings {
@@ -137,6 +139,7 @@ impl Default for Settings {
             sites: sites::publish::SiteSettings::default(),
             quotas: crate::quota::QuotaSettings::default(),
             retention: crate::retention::RetentionSettings::default(),
+            thumbnails: crate::thumbnails::ThumbnailSettings::default(),
         }
     }
 }

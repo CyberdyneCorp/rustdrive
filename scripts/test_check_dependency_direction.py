@@ -138,6 +138,26 @@ class HooksKeepWasmtimeOffTheApiNodes(unittest.TestCase):
             ],
         )
 
+    def test_the_thumbnail_renderer_links_wasmtime_and_only_the_port(self) -> None:
+        kinds = {**self.KINDS, "rustdrive-thumbnails-wasmtime": "adapter"}
+        allowed = {
+            "rustdrive-thumbnails-wasmtime": (
+                {"rustdrive-application", "rustdrive-domain"},
+                {"wasmtime"},
+            )
+        }
+        self.assertEqual(violations(allowed, kinds), [])
+        reaching = {
+            "rustdrive-thumbnails-wasmtime": (
+                {"rustdrive-application", "rustdrive-domain", "rustdrive-postgres"},
+                {"wasmtime"},
+            )
+        }
+        self.assertEqual(
+            violations(reaching, kinds),
+            ["rustdrive-thumbnails-wasmtime must not depend on ['rustdrive-postgres']"],
+        )
+
     def test_the_egress_guard_may_not_use_another_adapter(self) -> None:
         graph = {"rustdrive-egress": ({"rustdrive-application", "rustdrive-hooks-client"}, set())}
         found = violations(graph, self.KINDS)

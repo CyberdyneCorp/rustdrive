@@ -22,13 +22,19 @@ members = [
     "crates/adapters/hooks-protocol",
     "crates/adapters/hooks-wasmtime",
     "crates/adapters/hooks-client",
+    "crates/adapters/thumbnails-wasmtime",
     "crates/adapters/egress",
     "crates/adapters/ipfs-kubo",
     "crates/adapters/arweave",
     "crates/interfaces/sites",
 ]
 # WebAssembly hook components (wasm32-wasip2), built one by one by scripts/build_hooks.sh.
-exclude = ["examples/hooks", "crates/adapters/hooks-wasmtime/tests/fixtures"]
+exclude = [
+    "examples/hooks",
+    "crates/adapters/hooks-wasmtime/tests/fixtures",
+    # The thumbnail decoder (wasm32-unknown-unknown), with its own lock file.
+    "crates/adapters/thumbnails-wasmtime/guest",
+]
 
 [workspace.package]
 version = "0.1.0"
@@ -140,6 +146,7 @@ schemars = { version = "1.2.3", features = ["uuid1"] }
 rustdrive-hooks-protocol = { version = "0.1.0", path = "crates/adapters/hooks-protocol" }
 rustdrive-hooks-wasmtime = { version = "0.1.0", path = "crates/adapters/hooks-wasmtime" }
 rustdrive-hooks-client = { version = "0.1.0", path = "crates/adapters/hooks-client" }
+rustdrive-thumbnails-wasmtime = { version = "0.1.0", path = "crates/adapters/thumbnails-wasmtime" }
 rustdrive-egress = { version = "0.1.0", path = "crates/adapters/egress" }
 wasmtime = { version = "=48.0.12", default-features = false, features = ["anyhow", "async", "cranelift", "component-model", "parallel-compilation", "runtime", "std"] }
 wasmtime-wasi = { version = "=48.0.12", default-features = false, features = ["p2"] }

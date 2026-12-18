@@ -37,6 +37,7 @@ pub mod shard;
 pub mod sharing;
 pub mod site;
 pub mod tenant;
+pub mod thumbnail;
 pub mod tree;
 pub mod upload;
 pub mod version;
@@ -86,6 +87,10 @@ pub use sharing::{
     Grant, ScopedSubject, ShareRole, Subject, SubjectKind, SubjectRecord, ensure_owner_remains,
 };
 pub use tenant::{Cipher, KekState, KekVersion, KeyRotation, RotationState, Tenant, TenantKek};
+pub use thumbnail::{
+    RETRY_AFTER_FAILURE, Thumbnail, ThumbnailOutcome, ThumbnailReason, ThumbnailSize,
+    ThumbnailState,
+};
 pub use tree::{DepthLimit, Placement};
 pub use upload::{CHUNK_MULTIPLE, Upload, UploadPart, UploadState, UploadTarget};
 pub use version::Version;

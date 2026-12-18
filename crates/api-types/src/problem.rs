@@ -110,6 +110,9 @@ pub enum ErrorCode {
     /// 409: the organization's retention rules keep this content, so it cannot be deleted for
     /// good or made unreadable. Nothing was deleted.
     Retained,
+    /// 404: the file exists and the caller may read it, but it has no thumbnail. Show its type
+    /// icon instead.
+    NoThumbnail,
 }
 
 /// One place a document breaks its schema.

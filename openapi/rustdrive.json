@@ -10279,7 +10279,8 @@
           "tenant_moving",
           "shard_unavailable",
           "quota_exceeded",
-          "retained"
+          "retained",
+          "no_thumbnail"
         ]
       },
       "File": {

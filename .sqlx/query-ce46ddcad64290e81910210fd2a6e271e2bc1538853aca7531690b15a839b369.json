@@ -1,0 +1,24 @@
+{
+  "db_name": "PostgreSQL",
+  "query": "INSERT INTO thumbnails (tenant_id, source_blob_id, size, state, blob_id, width,\n                                       height, reason, decoder_version, retry_at, created_at)\n               VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9, $10, $11)\n               ON CONFLICT (tenant_id, source_blob_id, size) DO UPDATE\n               SET state = EXCLUDED.state, blob_id = EXCLUDED.blob_id,\n                   width = EXCLUDED.width, height = EXCLUDED.height,\n                   reason = EXCLUDED.reason, decoder_version = EXCLUDED.decoder_version,\n                   retry_at = EXCLUDED.retry_at, created_at = EXCLUDED.created_at\n               WHERE thumbnails.state <> 'ready'",
+  "describe": {
+    "columns": [],
+    "parameters": {
+      "Left": [
+        "Uuid",
+        "Uuid",
+        "Int4",
+        "Text",
+        "Uuid",
+        "Int4",
+        "Int4",
+        "Text",
+        "Int4",
+        "Timestamptz",
+        "Timestamptz"
+      ]
+    },
+    "nullable": []
+  },
+  "hash": "ce46ddcad64290e81910210fd2a6e271e2bc1538853aca7531690b15a839b369"
+}
