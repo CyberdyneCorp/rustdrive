@@ -51,6 +51,8 @@ mod tests {
         for enabled in [true, false] {
             let mut config = Config::default();
             config.thumbnails.enabled = enabled;
+            // The decoding handler builds a blob store, which needs a valid endpoint.
+            config.blob.endpoint = Some("https://127.0.0.1:1".into());
             let mut registry = JobRegistry::new();
             register(&mut registry, &config, &db).unwrap();
             let handler = registry.handler(THUMBNAIL_KIND).expect("registered");
