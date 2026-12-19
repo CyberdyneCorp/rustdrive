@@ -235,6 +235,10 @@ The operator commands of the same binary print plain text:
 
 ![TUI Admin Retention: a folder's policy with a change that waits for its time](docs/images/tui-admin-retention.png)
 
+The preview of a WebP file shows the server's thumbnail in half-block cells, marked as reduced; the original is not downloaded (a frame of `crates/tui/tests/replay_preview.rs`):
+
+![TUI preview of a WebP file: its reduced picture in half-block cells, then its metadata](docs/images/tui-preview-thumbnail.png)
+
 ![TUI Home, high-contrast theme](docs/images/tui-high-contrast.png)
 
 ## Quick start

@@ -392,6 +392,19 @@ pub struct FileDetails {
     pub size: u64,
     /// One document per namespace the caller may read, by namespace name.
     pub metadata: Vec<MetadataDoc>,
+    /// The server offers a thumbnail (`hasThumbnail`): an attempt, not a promise of a picture.
+    pub has_thumbnail: bool,
+}
+
+/// What `GET /v1/files/{id}/thumbnail` answered.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum ThumbnailAnswer {
+    /// The picture: a JPEG of at most 512 pixels on its longer side.
+    Ready(Vec<u8>),
+    /// Being made; ask again after `retry_after`.
+    Pending { retry_after: Duration },
+    /// None for this file (404 `no_thumbnail`): refused, failed within the hour, or off.
+    None,
 }
 
 /// One metadata namespace's document, formatted as indented JSON for display.

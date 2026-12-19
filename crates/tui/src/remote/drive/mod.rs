@@ -11,8 +11,8 @@ use uuid::Uuid;
 use super::{
     AnnotationRow, AuditReport, Caller, CreatedFileRequest, CreatedLink, DeviceCode, FileDetails,
     FileRequestRow, Grant, LocalFolder, NewFileRequest, NewGrant, NewLink, RemoteEntry,
-    RemoteFolder, RemoteResult, SearchPage, ShareLink, Step, StorageUsage, Transfer, Upload,
-    unsupported,
+    RemoteFolder, RemoteResult, SearchPage, ShareLink, Step, StorageUsage, ThumbnailAnswer,
+    Transfer, Upload, unsupported,
 };
 
 /// The drive calls the screens make. Every answer only ever contains nodes the caller can
@@ -45,6 +45,9 @@ pub trait DriveRemote: Send + Sync + fmt::Debug {
         let _ = (file, limit);
         unsupported("reading a file's bytes")
     }
+
+    /// The thumbnail of a file's current version; ask only when `has_thumbnail` is true.
+    async fn thumbnail(&self, file: Uuid) -> RemoteResult<ThumbnailAnswer>;
 
     /// A file's annotations, oldest first.
     async fn annotations(&self, file: Uuid) -> RemoteResult<Vec<AnnotationRow>>;
