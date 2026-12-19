@@ -178,6 +178,37 @@ docker exec SERVER_CONTAINER rustdrive admin quota plan --tenant ORG_ID --plan t
 
 The first plan you configure limits every organization: one without a plan of its own gets `free`.
 
+## 9. Thumbnails and memory
+
+Thumbnails are on by default. The `server` container makes them in its worker, in a sandbox ([thumbnails](../thumbnails.md)), the first time somebody opens a folder of photos; nothing happens at upload. At most two decodes run at once, and one needs at most 256 MiB.
+
+Measured with this file unchanged, the image built with the decoder (`linux/arm64`), on an Apple M2 Max laptop (Docker Desktop, 12 CPUs and 7.7 GiB for its VM), 19 December 2026:
+
+| Service | Memory |
+| --- | --- |
+| `server`, idle, thumbnails on | 110 to 135 MiB just after a start, 45 to 55 MiB once settled |
+| `server`, idle, thumbnails off | 15 to 30 MiB just after a start |
+| `server`, 50 photos of 12 MP (2.2 MB JPEGs) opened at once | peak 86 MiB; all 50 thumbnails ready 6.1 s after the first request |
+| `db` | 120 MiB |
+| `rustfs` | 30 MiB |
+| `web` | 15 to 35 MiB |
+| `clamav` | 0.6 to 1 GiB |
+
+With the same laptop busy compiling, the 50 photos took 33 s and the `server` peaked at 312 MiB, right after their uploads. Pyloros, its own application, used under 20 MiB and its PostgreSQL about 50 MiB. Allow the design's worst case anyway: two decodes of 256 MiB each, for some seconds.
+
+To use less, put one of these in the `server` service's environment in `deploy/compose.coolify.yaml` and deploy:
+
+```yaml
+RUSTDRIVE_JOBS__KINDS__THUMBNAIL__MAX_RUNNING: "1"   # one decode at a time: at most 256 MiB more
+RUSTDRIVE_THUMBNAILS__ENABLED: "false"               # none offered, made or served
+```
+
+Turning them off keeps the stored ones. To delete them too, on the Coolify server:
+
+```sh
+docker exec SERVER_CONTAINER rustdrive admin thumbnails purge
+```
+
 ## Backups
 
 Coolify does not back up databases inside a compose application. Back up all three together, on a schedule, and test a restore:
