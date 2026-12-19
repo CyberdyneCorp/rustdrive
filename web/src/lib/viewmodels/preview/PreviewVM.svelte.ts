@@ -7,7 +7,9 @@ import { renderMarkdown, type SafeMarkdownHtml } from '$lib/models/preview/markd
 import type { PdfDocument, PdfLoader } from '$lib/models/preview/pdf';
 import { PREVIEW_LIMITS, previewType, type PreviewType } from '$lib/models/preview/previewType';
 import { ApiError } from '$lib/models/problem';
+import type { ThumbnailService } from '$lib/models/thumbnails/ThumbnailService';
 import { ErrorPresenterVM, type Timers } from '../ErrorPresenterVM.svelte';
+import { ThumbnailsVM } from '../thumbnails/ThumbnailsVM.svelte';
 
 /** Why a file shows its details and a download action instead of a preview. */
 export type NoPreviewReason = 'unsupported' | 'tooLarge' | 'unreadable';
@@ -21,6 +23,9 @@ export type PreviewContent =
 	| { kind: 'markdown'; html: SafeMarkdownHtml }
 	| { kind: 'pdf'; document: PdfDocument }
 	| { kind: 'none'; reason: NoPreviewReason };
+
+/** Without a thumbnail service, files show no thumbnail. */
+const NO_THUMBNAILS: ThumbnailService = { fetch: async () => ({ kind: 'none' }) };
 
 /** Changes to the shown file that replace its content: a new version, or a restored one. */
 const CONTENT_CHANGES = new Set(['version.created']);
@@ -40,6 +45,8 @@ export interface PreviewDeps {
 	downloader: Downloader;
 	objectUrls: ObjectUrls;
 	loadPdf: PdfLoader;
+	/** The file's thumbnail, shown while the original loads and when it is too large. */
+	thumbnails?: ThumbnailService;
 	renderMarkdown?: (source: string) => SafeMarkdownHtml;
 	timers?: Timers;
 }
@@ -48,7 +55,9 @@ export interface PreviewDeps {
  * One file's preview. The content comes from the download endpoint; its type decides the view
  * (`previewType`): images, audio and video as object URLs of a re-typed Blob, text as text,
  * Markdown as HTML without raw HTML, PDF through pdf.js. HTML, SVG and unknown types are never
- * previewed. `close` (or opening another file) releases the object URL and the PDF.
+ * previewed. A file with a thumbnail shows it while the original loads, and keeps it when the
+ * original is too large to preview. `close` (or opening another file) releases the object URLs
+ * and the PDF.
  *
  * Followed changes reload the content only for a new version; details changes (rename, move,
  * trash) refresh the file's details, and everything else (stars, shares, metadata, annotations,
@@ -67,6 +76,7 @@ export class PreviewVM {
 	pageFailed = $state(false);
 	readonly errors: ErrorPresenterVM;
 	readonly #deps: PreviewDeps;
+	readonly #thumbnails: ThumbnailsVM;
 	readonly #render: (source: string) => SafeMarkdownHtml;
 	/** Counts opens and closes, so a superseded load drops its result. */
 	#generation = 0;
@@ -78,6 +88,21 @@ export class PreviewVM {
 		this.#deps = deps;
 		this.#render = deps.renderMarkdown ?? renderMarkdown;
 		this.errors = new ErrorPresenterVM(deps.timers);
+		this.#thumbnails = new ThumbnailsVM({
+			service: deps.thumbnails ?? NO_THUMBNAILS,
+			objectUrls: deps.objectUrls,
+			timers: deps.timers
+		});
+	}
+
+	/** The thumbnail of the shown file, once it is loaded. */
+	get thumbnail(): string | undefined {
+		return this.file ? this.#thumbnails.url(this.file.id) : undefined;
+	}
+
+	/** The thumbnail did not decode; the preview goes on without it. */
+	dropThumbnail(): void {
+		if (this.file) this.#thumbnails.fail(this.file.id);
 	}
 
 	get pageCount(): number {
@@ -104,6 +129,7 @@ export class PreviewVM {
 				const file = await this.#deps.files.getFile(fileId);
 				if (!current()) return;
 				this.file = file;
+				this.#thumbnails.show(file);
 				const content = await this.#load(file, abort.signal);
 				if (current()) this.content = content;
 				else this.#release(content);
@@ -189,6 +215,7 @@ export class PreviewVM {
 	#reset(): number {
 		this.#abort?.abort();
 		this.#abort = null;
+		this.#thumbnails.reset();
 		this.#release(this.content);
 		this.content = null;
 		this.notFound = false;

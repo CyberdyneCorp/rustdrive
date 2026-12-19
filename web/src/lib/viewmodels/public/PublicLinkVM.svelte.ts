@@ -2,14 +2,19 @@ import { LINK_PASSWORD_HEADER, type PublicApiClient, type PublicShare } from '$l
 import type { Schema } from '$lib/api/generated';
 import type { SaveFile } from '$lib/models/drive/download';
 import { withQuery } from '$lib/models/drive/request';
+import { browserObjectUrls, type ObjectUrls } from '$lib/models/preview/content';
 import { ApiError } from '$lib/models/problem';
+import { publicThumbnails } from '$lib/models/thumbnails/ThumbnailService';
 import { ErrorPresenterVM, type Timers } from '../ErrorPresenterVM.svelte';
+import { ThumbnailsVM } from '../thumbnails/ThumbnailsVM.svelte';
 
 export type PublicNode = Schema<'PublicNode'>;
 
 export interface PublicLinkDeps {
 	api: Pick<PublicApiClient, 'shareLink' | 'request'>;
 	save: SaveFile;
+	/** For the thumbnails' `blob:` URLs; the browser's by default. */
+	objectUrls?: ObjectUrls;
 	timers?: Timers;
 }
 
@@ -31,6 +36,10 @@ function isGone(error: unknown): boolean {
  * rate-limited 429) are in `errors`, which the public page frame presents instead of the page.
  * Failures of a download or of "Load more" are in `actions`, shown inside the page so the listing
  * stays; only a 410 there (the link is gone) moves to `errors`.
+ *
+ * Files with a thumbnail show it, through the link and with its password, on a link without a
+ * download cap (thumbnails design TH10); a view is not a download. Opening another folder stops
+ * the requests of the one left and releases its pictures.
  */
 export class PublicLinkVM {
 	share = $state<PublicShare | null>(null);
@@ -43,6 +52,7 @@ export class PublicLinkVM {
 	passwordRejected = $state(false);
 	readonly errors: ErrorPresenterVM;
 	readonly actions: ErrorPresenterVM;
+	readonly thumbnails: ThumbnailsVM;
 	readonly #deps: PublicLinkDeps;
 	#token = '';
 	#password: string | undefined;
@@ -51,6 +61,12 @@ export class PublicLinkVM {
 		this.#deps = deps;
 		this.errors = new ErrorPresenterVM(deps.timers);
 		this.actions = new ErrorPresenterVM(deps.timers);
+		const link = { token: () => this.#token, password: () => this.#password };
+		this.thumbnails = new ThumbnailsVM({
+			service: publicThumbnails((...args) => deps.api.request(...args), link),
+			objectUrls: deps.objectUrls ?? browserObjectUrls,
+			timers: deps.timers
+		});
 	}
 
 	/** True once there is something to show: the node, or the password prompt. */
@@ -62,6 +78,17 @@ export class PublicLinkVM {
 	get canDownload(): boolean {
 		const left = this.share?.downloadsLeft;
 		return left === undefined || left === null || left > 0;
+	}
+
+	/** A link with a download cap shows icons only: a thumbnail would be a copy that is not counted. */
+	get showsThumbnails(): boolean {
+		const left = this.share?.downloadsLeft;
+		return this.share !== null && (left === undefined || left === null);
+	}
+
+	/** Releases the pictures; for leaving the page. */
+	close(): void {
+		this.thumbnails.reset();
 	}
 
 	async open(token: string): Promise<void> {
@@ -124,6 +151,7 @@ export class PublicLinkVM {
 	/** Loads the node at the end of `path` (the linked node when empty). */
 	async #load(path: PublicNode[]): Promise<void> {
 		const nodeId = path.at(-1)?.id;
+		this.thumbnails.reset();
 		await this.errors.run(async () => {
 			try {
 				const share = await this.#deps.api.shareLink(this.#token, { nodeId, password: this.#password });

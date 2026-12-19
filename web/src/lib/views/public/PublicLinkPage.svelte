@@ -15,6 +15,7 @@
 		const current = token;
 		untrack(() => void vm.open(current));
 	});
+	$effect(() => () => vm.close());
 </script>
 
 <PublicStatus scope="s" presenter={vm.errors} ready={vm.ready}>

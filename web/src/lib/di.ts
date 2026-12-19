@@ -21,6 +21,7 @@ import { httpMetadataApi } from './models/metadata/httpMetadataApi';
 import type { MetadataApi } from './models/metadata/MetadataApi';
 import { httpFileContent, type FileContent } from './models/preview/content';
 import { httpSearchApi } from './models/search/httpSearchApi';
+import { httpThumbnails, type ThumbnailService } from './models/thumbnails/ThumbnailService';
 import type { SearchApi } from './models/search/SearchApi';
 import { createPdfLoader, type PdfLoader } from './models/preview/pdf';
 import { httpSharingApi, type SharingApi } from './models/sharing/SharingApi';
@@ -62,6 +63,8 @@ export interface Services {
 	changes: ChangeFeed;
 	/** File previews: content from the download endpoint, and one pdf.js worker per page load. */
 	preview: { content: FileContent; loadPdf: PdfLoader };
+	/** Thumbnails of pictures, for the grid and the preview. */
+	thumbnails: ThumbnailService;
 	/** Phase-3 areas: metadata and schemas, labels, annotations, comments and search, each an HTTP client of the API. */
 	metadata: MetadataApi;
 	labels: LabelsApi;
@@ -143,6 +146,7 @@ async function build(): Promise<Services> {
 		}),
 		changes: new ChangeFeed(httpChangesApi(api, consistency)),
 		preview: { content: httpFileContent(api), loadPdf: createPdfLoader() },
+		thumbnails: httpThumbnails(api),
 		metadata: httpMetadataApi(api),
 		labels: httpLabelsApi(api),
 		annotations: httpAnnotationsApi(api),

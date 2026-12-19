@@ -5,6 +5,7 @@ import type { DriveFile } from '$lib/models/drive/types';
 import { FakeFileContent, FakeObjectUrls, fakePdfLoader } from '$lib/models/preview/FakePreview';
 import { PREVIEW_LIMITS } from '$lib/models/preview/previewType';
 import { ApiError } from '$lib/models/problem';
+import { FakeThumbnailService } from '$lib/models/thumbnails/FakeThumbnailService';
 import { FakeTimers } from '$lib/testing/fakeTimers';
 import { PreviewVM } from './PreviewVM.svelte';
 
@@ -295,3 +296,91 @@ async function waitUntil(condition: () => boolean): Promise<void> {
 	for (let i = 0; i < 50 && !condition(); i++) await new Promise((resolve) => setTimeout(resolve, 0));
 	expect(condition()).toBe(true);
 }
+
+describe('PreviewVM thumbnail', () => {
+	/** A photo with a thumbnail whose content read waits for `release`. */
+	function photo(size = 2048) {
+		const files = new FakeDriveApi();
+		const drive = files.addDrive('D');
+		const added = files.addFile(drive.rootId, 'beach.jpg', size);
+		const file: DriveFile = { ...added, mimeType: 'image/jpeg', hasThumbnail: true };
+		files.files.set(file.id, file);
+		let release: () => void = () => undefined;
+		const held = new Promise<void>((resolve) => (release = resolve));
+		const content = new FakeFileContent();
+		content.set(file.id, 'full jpeg');
+		const slow = {
+			read: async (fileId: string, options: { limit: number; signal?: AbortSignal }) => {
+				await held;
+				return content.read(fileId, options);
+			}
+		};
+		const thumbnails = new FakeThumbnailService();
+		thumbnails.ready(file.id);
+		const urls = new FakeObjectUrls();
+		const vm = new PreviewVM({
+			files,
+			content: slow,
+			downloader: { download: async () => undefined },
+			objectUrls: urls,
+			loadPdf: fakePdfLoader(1),
+			thumbnails,
+			timers: new FakeTimers()
+		});
+		return { vm, file, urls, thumbnails, release };
+	}
+
+	const answered = () => new Promise((resolve) => setTimeout(resolve, 0));
+
+	it('shows the thumbnail while the original loads, then the original', async () => {
+		const { vm, file, release } = photo();
+		const opening = vm.open(file.id);
+		await answered();
+
+		expect(vm.loading).toBe(true);
+		expect(vm.content).toBeNull();
+		expect(vm.thumbnail).toMatch(/^blob:/);
+
+		release();
+		await opening;
+		expect(vm.content?.kind).toBe('image');
+	});
+
+	it('keeps the thumbnail when the original is over the preview limit', async () => {
+		const { vm, file, release } = photo(PREVIEW_LIMITS.image + 1);
+		release();
+		await vm.open(file.id);
+		await answered();
+
+		expect(vm.content).toEqual({ kind: 'none', reason: 'tooLarge' });
+		expect(vm.thumbnail).toMatch(/^blob:/);
+	});
+
+	it('releases the thumbnail on close, and after one that did not decode', async () => {
+		const { vm, file, urls, release } = photo();
+		release();
+		await vm.open(file.id);
+		await answered();
+		const thumbnail = vm.thumbnail!;
+		vm.dropThumbnail();
+		expect(urls.revoked).toContain(thumbnail);
+		expect(vm.thumbnail).toBeUndefined();
+
+		vm.close();
+		expect(urls.live.size).toBe(0);
+	});
+
+	it('shows none without a thumbnail service, and asks again for a reopened file', async () => {
+		const { vm, add } = setup();
+		await vm.open(add('photo.png', 'png', 'image/png').id);
+		expect(vm.thumbnail).toBeUndefined();
+
+		const { vm: other, file, thumbnails, release } = photo();
+		release();
+		await other.open(file.id);
+		expect(thumbnails.calls).toEqual([file.id]);
+		other.close();
+		await other.open(file.id);
+		expect(thumbnails.calls).toEqual([file.id, file.id]);
+	});
+});

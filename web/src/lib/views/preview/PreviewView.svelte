@@ -38,6 +38,10 @@
 	};
 </script>
 
+{#snippet thumbnail(url: string)}
+	<img class="media" src={url} alt={vm.file?.name ?? ''} data-testid="preview-thumbnail" onerror={() => vm.dropThumbnail()} />
+{/snippet}
+
 <section class="preview" aria-label="File preview">
 	<header>
 		<a class="back button button-ghost" href={backHref}><Icon name="chevron-right" size={16} class="back-icon" />Back</a>
@@ -55,7 +59,10 @@
 	{#if vm.notFound}
 		<p>This file does not exist, or you do not have access to it.</p>
 	{:else if vm.content === null}
-		{#if vm.loading}<p class="loading" aria-live="polite"><Spinner label="Loading preview" showLabel /></p>{/if}
+		{#if vm.loading}
+			{#if vm.thumbnail}{@render thumbnail(vm.thumbnail)}{/if}
+			<p class="loading" aria-live="polite"><Spinner label="Loading preview" showLabel /></p>
+		{/if}
 	{:else if vm.content.kind === 'image'}
 		<AnnotationSurface {layer} tool="box">
 			<img class="media" src={vm.content.url} alt={vm.file?.name ?? ''} data-testid="preview-image" />
@@ -78,6 +85,13 @@
 		<AnnotationSurface {layer} tool="text"><MarkdownView html={vm.content.html} /></AnnotationSurface>
 	{:else if vm.content.kind === 'pdf'}
 		<PdfView {vm} {layer} />
+	{:else if vm.content.reason === 'tooLarge' && vm.thumbnail}
+		<figure class="over-limit">
+			{@render thumbnail(vm.thumbnail)}
+			<figcaption data-testid="preview-none">
+				This is a reduced picture: the file is too large to preview. Download it to see it in full.
+			</figcaption>
+		</figure>
 	{:else}
 		<p data-testid="preview-none">{NO_PREVIEW[vm.content.reason]}</p>
 	{/if}
@@ -141,6 +155,14 @@
 		max-height: 80vh;
 		margin: 0 auto;
 		border-radius: var(--radius-md);
+	}
+	.over-limit {
+		margin: 0;
+	}
+	.over-limit figcaption {
+		margin-top: var(--space-3);
+		text-align: center;
+		color: var(--color-text-muted);
 	}
 	.text {
 		margin: 0;

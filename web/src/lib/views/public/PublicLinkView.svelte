@@ -8,7 +8,17 @@
 	let { vm }: { vm: PublicLinkVM } = $props();
 	import EmptyState from '../ui/EmptyState.svelte';
 	import FileTypeIcon from '../ui/FileTypeIcon.svelte';
+	import Thumbnail from '../thumbnails/Thumbnail.svelte';
 </script>
+
+<!-- The same box for an icon and a picture, so a loading thumbnail moves nothing. -->
+{#snippet media(node: PublicNode, iconSize: number)}
+	{#if vm.showsThumbnails && node.hasThumbnail}
+		<Thumbnail file={node} thumbnails={vm.thumbnails} {iconSize} />
+	{:else}
+		<FileTypeIcon file={node} size={iconSize} />
+	{/if}
+{/snippet}
 
 {#snippet download(node: PublicNode)}
 	<button type="button" class="button-primary button-sm" aria-label={`Download ${node.name}`} disabled={!vm.canDownload || vm.actions.busy} onclick={() => void vm.download(node)}
@@ -52,11 +62,10 @@
 				<ul class="children">
 					{#each vm.children as child (child.id)}
 						<li>
+							<span class="child-media">{@render media(child, 20)}</span>
 							{#if child.kind === 'folder'}
-								<FileTypeIcon file={child} />
 								<button type="button" class="link name" onclick={() => void vm.openFolder(child)}>{child.name}</button>
 							{:else}
-								<FileTypeIcon file={child} />
 								<span class="name">{child.name}</span>
 								<span class="note">{formatSize(child.size)}</span>
 								{@render download(child)}
@@ -69,6 +78,9 @@
 				{/if}
 			{/if}
 		{:else}
+			{#if vm.showsThumbnails && share.node.hasThumbnail}
+				<div class="picture">{@render media(share.node, 48)}</div>
+			{/if}
 			<dl class="details">
 				<dt>Type</dt>
 				<dd>{share.node.mimeType ?? 'Unknown'}</dd>
@@ -141,6 +153,27 @@
 	}
 	.children li:last-child {
 		border-bottom: none;
+	}
+	.child-media {
+		display: grid;
+		place-items: center;
+		flex: none;
+		width: 2.5rem;
+		height: 2.5rem;
+		border-radius: var(--radius-sm);
+		overflow: hidden;
+	}
+	.picture {
+		display: grid;
+		place-items: center;
+		height: 16rem;
+		margin: 0 0 var(--space-5);
+		border-radius: var(--radius-md);
+		background: var(--color-bg);
+		overflow: hidden;
+	}
+	.picture :global(img) {
+		object-fit: contain;
 	}
 	.name {
 		flex: 1;

@@ -1,8 +1,9 @@
 /** @vitest-environment jsdom */
-import { render, screen } from '@testing-library/svelte';
+import { fireEvent, render, screen } from '@testing-library/svelte';
 import userEvent from '@testing-library/user-event';
-import { describe, expect, it } from 'vitest';
+import { describe, expect, it, vi } from 'vitest';
 import { ApiError } from '$lib/models/problem';
+import { FakeObjectUrls } from '$lib/models/preview/FakePreview';
 import { FakePublicShareApi } from '$lib/models/sharing/FakePublicShareApi';
 import { FakeTimers } from '$lib/testing/fakeTimers';
 import { PublicLinkVM } from '$lib/viewmodels/public/PublicLinkVM.svelte';
@@ -10,8 +11,9 @@ import PublicLinkView from './PublicLinkView.svelte';
 
 function setup(api: FakePublicShareApi) {
 	const saved: string[] = [];
-	const vm = new PublicLinkVM({ api, save: (_blob, name) => void saved.push(name), timers: new FakeTimers() });
-	return { vm, saved };
+	const objectUrls = new FakeObjectUrls();
+	const vm = new PublicLinkVM({ api, save: (_blob, name) => void saved.push(name), objectUrls, timers: new FakeTimers() });
+	return { vm, saved, objectUrls };
 }
 
 describe('PublicLinkView', () => {
@@ -92,5 +94,83 @@ describe('PublicLinkView', () => {
 		await userEvent.click(screen.getByRole('button', { name: 'Retry' }));
 		expect(saved).toEqual(['a.txt']);
 		expect(screen.queryByRole('alert')).toBeNull();
+	});
+
+	describe('thumbnails', () => {
+		/** jsdom has no IntersectionObserver, so every box counts as on screen; lets requests answer. */
+		const answered = () => new Promise((resolve) => setTimeout(resolve, 0));
+
+		it('shows the photos of a link without a cap, decoratively and with the password', async () => {
+			const api = new FakePublicShareApi('folder', 'Holiday');
+			const photo = api.addPhoto(api.root.id, 'beach.jpg');
+			api.add(api.root.id, 'file', 'notes.txt');
+			api.password = 'pw';
+			const { vm } = setup(api);
+			await vm.open('tok');
+			await vm.submitPassword('pw');
+			const { container } = render(PublicLinkView, { vm });
+			await answered();
+
+			const img = await vi.waitFor(() => {
+				const found = container.querySelector('[data-testid="thumbnail"] img');
+				if (!found) throw new Error('no picture yet');
+				return found;
+			});
+			expect(img).toHaveAttribute('alt', '');
+			await fireEvent.load(img);
+			expect(screen.queryAllByRole('img')).toEqual([]);
+			expect(api.calls.filter((call) => call.startsWith('thumbnail:'))).toEqual([`thumbnail:${photo.id}:pw`]);
+			// The names and actions read as without thumbnails, and a view is no download.
+			expect(screen.getByText('beach.jpg')).toBeInTheDocument();
+			expect(screen.getByRole('button', { name: 'Download beach.jpg' })).toBeEnabled();
+			expect(api.calls.some((call) => call.startsWith('content:'))).toBe(false);
+		});
+
+		it('shows icons only on a link with a download cap, and asks for nothing', async () => {
+			const api = new FakePublicShareApi('folder', 'Holiday');
+			api.addPhoto(api.root.id, 'beach.jpg');
+			api.downloadsLeft = 3;
+			const { vm } = setup(api);
+			await vm.open('tok');
+			const { container } = render(PublicLinkView, { vm });
+			await answered();
+
+			expect(container.querySelector('[data-testid="thumbnail"]')).toBeNull();
+			expect(container.querySelector('.type-icon[data-type="image"]')).not.toBeNull();
+			expect(api.calls.filter((call) => call.startsWith('thumbnail:'))).toEqual([]);
+		});
+
+		it('shows the picture of a linked photo above its details', async () => {
+			const api = new FakePublicShareApi('file', 'portrait.jpg');
+			api.nodes.set(api.root.id, { ...api.root, mimeType: 'image/jpeg', hasThumbnail: true });
+			const { vm } = setup(api);
+			await vm.open('tok');
+			const { container } = render(PublicLinkView, { vm });
+			await answered();
+
+			const img = await vi.waitFor(() => {
+				const found = container.querySelector('.picture [data-testid="thumbnail"] img');
+				if (!found) throw new Error('no picture yet');
+				return found;
+			});
+			expect(img).toHaveAttribute('alt', '');
+			expect(screen.getByRole('heading', { name: 'portrait.jpg' })).toBeInTheDocument();
+		});
+
+		it('stops asking for the folder left', async () => {
+			const api = new FakePublicShareApi('folder', 'Holiday');
+			const inner = api.add(api.root.id, 'folder', 'Inner');
+			const photo = api.addPhoto(api.root.id, 'beach.jpg');
+			const { vm, objectUrls } = setup(api);
+			await vm.open('tok');
+			render(PublicLinkView, { vm });
+			await answered();
+			expect(vm.thumbnails.url(photo.id)).toMatch(/^blob:/);
+
+			await vm.openFolder(inner);
+
+			expect(vm.thumbnails.url(photo.id)).toBeUndefined();
+			expect(objectUrls.live.size).toBe(0);
+		});
 	});
 });

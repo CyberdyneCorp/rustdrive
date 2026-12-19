@@ -24,7 +24,8 @@
 		content: app.preview.content,
 		downloader: app.downloads,
 		objectUrls: browserObjectUrls,
-		loadPdf: app.preview.loadPdf
+		loadPdf: app.preview.loadPdf,
+		thumbnails: app.thumbnails
 	});
 	const layer = new AnnotationLayerVM({ annotations: app.annotations, me });
 	const comments = new CommentsVM({
