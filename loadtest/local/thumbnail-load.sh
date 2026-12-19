@@ -106,7 +106,9 @@ grid_round() {
   # shellcheck disable=SC2317,SC2329 # the EXIT trap runs it
   round_cleanup() {
     local status=$?
-    for pid in "${events_pids[@]}"; do kill "$pid" 2>/dev/null && wait "$pid" 2>/dev/null || true; done
+    for pid in "${events_pids[@]}"; do
+      if kill "$pid" 2>/dev/null; then wait "$pid" 2>/dev/null || true; fi
+    done
     psql -q "$admin_url" -c "DROP DATABASE IF EXISTS $database WITH (FORCE)" >/dev/null 2>&1 || true
     (exit "$status")
     events_cleanup
@@ -169,7 +171,7 @@ grid_round() {
   [ "$refused" = 0 ] || events_fail "the receiver refused $refused deliveries"
 }
 
-[ "$#" -ge 2 ] && [ "$#" -le 3 ] || usage
+if [ "$#" -lt 2 ] || [ "$#" -gt 3 ]; then usage; fi
 command=$1
 mkdir -p "$2"
 out=$(cd "$2" && pwd)
