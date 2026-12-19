@@ -4,6 +4,14 @@
 //! metadata and annotations only. PNG and JPEG images up to [`IMAGE_LIMIT`] show inline
 //! (task B.8): through the terminal's graphics protocol, else in half-block cells; `--images
 //! cells` forces the cells and `--images off` shows metadata only.
+//!
+//! Any other file the server offers a thumbnail for (`hasThumbnail`: a picture over the limit,
+//! WebP, GIF) shows that thumbnail the same way, marked as reduced, and its original is never
+//! downloaded (thumbnails task 5.4, TH14). While the server makes it (202), the preview shows
+//! metadata at once and asks again after `Retry-After`, doubling the wait each time, at most
+//! [`THUMBNAIL_RETRIES`] times; a file without one shows metadata only.
+
+use std::time::Duration;
 
 use termite::{
     Image, ImageCellMode, ImageProtocol, ImageView, MarkdownDocument, MarkdownView, Node, Widget,
@@ -13,7 +21,9 @@ use uuid::Uuid;
 use crate::cmd::Cmd as RootCmd;
 use crate::keys::Action;
 use crate::msg::Msg as RootMsg;
-use crate::remote::{AnnotationRow, EntryKind, FileDetails, Remote, RemoteError, RemoteResult};
+use crate::remote::{
+    AnnotationRow, EntryKind, FileDetails, Remote, RemoteError, RemoteResult, ThumbnailAnswer,
+};
 use crate::screens::{ScreenId, Target};
 use crate::state::Images;
 
@@ -22,6 +32,9 @@ pub const TEXT_LIMIT: u64 = 256 * 1024;
 
 /// The largest image shown inline.
 pub const IMAGE_LIMIT: u64 = 8 * 1024 * 1024;
+
+/// How many times a thumbnail being made is asked for again before the preview gives up.
+pub const THUMBNAIL_RETRIES: u32 = 4;
 
 /// Rows the text or Markdown takes, so metadata and annotations stay in view below it.
 const TEXT_ROWS: u16 = 10;
@@ -89,6 +102,15 @@ pub enum Body {
     TooLarge,
     /// A PNG or JPEG within [`IMAGE_LIMIT`], decoded.
     Image(Image),
+    /// The server's reduced picture of a file not shown inline, decoded.
+    Thumbnail(Image),
+    /// The thumbnail is being made: `retries` asks so far, the next after `retry_after`.
+    ThumbnailPending {
+        retries: u32,
+        retry_after: Duration,
+    },
+    /// The thumbnail was still being made after [`THUMBNAIL_RETRIES`] asks: metadata only.
+    ThumbnailLate,
     /// Not text: metadata only.
     Binary,
     /// A folder or shortcut has no content.
@@ -102,6 +124,8 @@ pub enum Kind {
     Text,
     TooLarge,
     Image,
+    /// Not shown inline, but the server offers a thumbnail.
+    Thumbnail,
     Binary,
     NoContent,
 }
@@ -116,6 +140,11 @@ pub enum Msg {
     Reply {
         request: Request,
         reply: Reply,
+    },
+    /// The thumbnail asked for again for `request`, applied only if it is still the latest.
+    Thumbnail {
+        request: Request,
+        body: Body,
     },
 }
 
@@ -132,6 +161,13 @@ pub enum Cmd {
         file: Uuid,
         images: Images,
     },
+    /// Waits `wait`, then asks for the thumbnail of `file` again (its `retries + 1`th time).
+    Thumbnail {
+        request: Request,
+        file: Uuid,
+        retries: u32,
+        wait: Duration,
+    },
 }
 
 pub fn update(state: &mut State, msg: Msg) -> Vec<RootCmd> {
@@ -143,7 +179,8 @@ pub fn update(state: &mut State, msg: Msg) -> Vec<RootCmd> {
             Vec::new()
         }
         Msg::Reply { request, reply } if request == state.request => on_reply(state, reply),
-        Msg::Reply { .. } | Msg::Action(_) => Vec::new(),
+        Msg::Thumbnail { request, body } if request == state.request => on_thumbnail(state, body),
+        Msg::Reply { .. } | Msg::Thumbnail { .. } | Msg::Action(_) => Vec::new(),
     }
 }
 
@@ -171,7 +208,7 @@ fn on_reply(state: &mut State, reply: Reply) -> Vec<RootCmd> {
         Reply::Loaded(preview) => {
             state.loading = false;
             state.preview = Some(*preview);
-            Vec::new()
+            ask_again(state)
         }
         // The root shows it and hands it back as `Msg::Failed`.
         Reply::Failed(error) => vec![RootCmd::Fail {
@@ -179,6 +216,37 @@ fn on_reply(state: &mut State, reply: Reply) -> Vec<RootCmd> {
             error,
         }],
     }
+}
+
+fn on_thumbnail(state: &mut State, body: Body) -> Vec<RootCmd> {
+    match state.preview.as_mut() {
+        Some(preview) => {
+            preview.body = body;
+            ask_again(state)
+        }
+        None => Vec::new(),
+    }
+}
+
+/// While the thumbnail is being made, the command that asks for it again: after the server's
+/// `Retry-After`, doubled with each ask.
+fn ask_again(state: &State) -> Vec<RootCmd> {
+    let Some(preview) = &state.preview else {
+        return Vec::new();
+    };
+    let Body::ThumbnailPending {
+        retries,
+        retry_after,
+    } = preview.body
+    else {
+        return Vec::new();
+    };
+    vec![RootCmd::Preview(Cmd::Thumbnail {
+        request: state.request,
+        file: preview.details.id,
+        retries,
+        wait: retry_after.saturating_mul(1 << retries.min(THUMBNAIL_RETRIES)),
+    })]
 }
 
 /// How `details` is shown: text kinds within [`TEXT_LIMIT`] as text, the rest by metadata.
@@ -194,6 +262,7 @@ pub fn classify(details: &FileDetails) -> Kind {
         {
             Kind::Image
         }
+        None if details.has_thumbnail => Kind::Thumbnail,
         None => Kind::Binary,
     }
 }
@@ -237,16 +306,35 @@ fn text_kind(mime_type: Option<&str>, name: &str) -> Option<Kind> {
 }
 
 pub async fn run(cmd: Cmd, remote: &dyn Remote) -> RootMsg {
-    let Cmd::Load {
-        request,
-        file,
-        images,
-    } = cmd;
-    let reply = match load(remote, file, images).await {
-        Ok(preview) => Reply::Loaded(Box::new(preview)),
-        Err(error) => Reply::Failed(error),
-    };
-    RootMsg::Preview(Msg::Reply { request, reply })
+    match cmd {
+        Cmd::Load {
+            request,
+            file,
+            images,
+        } => {
+            let reply = match load(remote, file, images).await {
+                Ok(preview) => Reply::Loaded(Box::new(preview)),
+                Err(error) => Reply::Failed(error),
+            };
+            RootMsg::Preview(Msg::Reply { request, reply })
+        }
+        Cmd::Thumbnail {
+            request,
+            file,
+            retries,
+            wait,
+        } => {
+            tokio::time::sleep(wait).await;
+            let msg = match thumbnail_body(remote, file, retries + 1).await {
+                Ok(body) => Msg::Thumbnail { request, body },
+                Err(error) => Msg::Reply {
+                    request,
+                    reply: Reply::Failed(error),
+                },
+            };
+            RootMsg::Preview(msg)
+        }
+    }
 }
 
 async fn load(remote: &dyn Remote, file: Uuid, images: Images) -> RemoteResult<Preview> {
@@ -256,7 +344,8 @@ async fn load(remote: &dyn Remote, file: Uuid, images: Images) -> RemoteResult<P
         Kind::Markdown | Kind::Text => text_body(remote, &details, kind).await?,
         Kind::TooLarge => Body::TooLarge,
         Kind::Image if images != Images::Off => image_body(remote, &details).await?,
-        Kind::Image | Kind::Binary => Body::Binary,
+        Kind::Thumbnail if images != Images::Off => thumbnail_body(remote, details.id, 0).await?,
+        Kind::Image | Kind::Thumbnail | Kind::Binary => Body::Binary,
         Kind::NoContent => Body::NoContent,
     };
     let annotations = if details.kind == EntryKind::File {
@@ -286,6 +375,27 @@ async fn annotations(
 async fn image_body(remote: &dyn Remote, details: &FileDetails) -> RemoteResult<Body> {
     let bytes = remote.read_bytes(details.id, IMAGE_LIMIT).await?;
     Ok(Image::decode(&bytes).map_or(Body::Binary, Body::Image))
+}
+
+/// The thumbnail of `file`, asked for the `retries + 1`th time. A file without one, a picture
+/// that does not decode or a failure other than a lost session leaves metadata only.
+async fn thumbnail_body(remote: &dyn Remote, file: Uuid, retries: u32) -> RemoteResult<Body> {
+    let answer = match remote.thumbnail(file).await {
+        Err(RemoteError::Unauthenticated) => return Err(RemoteError::Unauthenticated),
+        Err(_) => ThumbnailAnswer::None,
+        Ok(answer) => answer,
+    };
+    Ok(match answer {
+        ThumbnailAnswer::Ready(bytes) => {
+            Image::decode(&bytes).map_or(Body::Binary, Body::Thumbnail)
+        }
+        ThumbnailAnswer::Pending { .. } if retries >= THUMBNAIL_RETRIES => Body::ThumbnailLate,
+        ThumbnailAnswer::Pending { retry_after } => Body::ThumbnailPending {
+            retries,
+            retry_after,
+        },
+        ThumbnailAnswer::None => Body::Binary,
+    })
 }
 
 /// The text of a file classified as text. An empty file needs no download; bytes that turn
@@ -321,7 +431,7 @@ fn preview_rows(lines: &mut Lines, preview: &Preview, images: Images) {
     let details = &preview.details;
     let mime = details.mime_type.as_deref().unwrap_or("unknown type");
     lines.label(format!("{mime}, {} bytes", details.size));
-    body_rows(lines, &preview.body, images);
+    body_rows(lines, details, &preview.body, images);
     lines.label("Metadata");
     if details.metadata.is_empty() {
         lines.label("  (none)");
@@ -344,7 +454,22 @@ fn preview_rows(lines: &mut Lines, preview: &Preview, images: Images) {
     }
 }
 
-fn body_rows(lines: &mut Lines, body: &Body, images: Images) {
+/// `image` inline, 10 rows high, described by `alt`.
+fn image_rows(lines: &mut Lines, image: &Image, images: Images, alt: String) {
+    let protocol = match images {
+        Images::Cells => ImageProtocol::Cells,
+        Images::Auto | Images::Off => ImageProtocol::Auto,
+    };
+    let view = ImageView::new(image.clone())
+        .with_fallback(ImageCellMode::HalfBlock)
+        .with_protocol(protocol)
+        .with_alt(alt)
+        .with_size(None, Some(TEXT_ROWS));
+    lines.node(|key| Node::image(key, view).identified("image"));
+}
+
+fn body_rows(lines: &mut Lines, details: &FileDetails, body: &Body, images: Images) {
+    let name = details.name.as_str();
     match body {
         Body::Markdown(source) => {
             let view = MarkdownView::new(MarkdownDocument::parse(source), TEXT_ROWS);
@@ -356,16 +481,20 @@ fn body_rows(lines: &mut Lines, body: &Body, images: Images) {
             TEXT_LIMIT / 1024
         )),
         Body::Image(image) => {
-            let protocol = match images {
-                Images::Cells => ImageProtocol::Cells,
-                Images::Auto | Images::Off => ImageProtocol::Auto,
-            };
-            let view = ImageView::new(image.clone())
-                .with_fallback(ImageCellMode::HalfBlock)
-                .with_protocol(protocol)
-                .with_alt(format!("{}×{} image", image.width(), image.height()))
-                .with_size(None, Some(TEXT_ROWS));
-            lines.node(|key| Node::image(key, view).identified("image"));
+            let alt = format!("{}×{} image", image.width(), image.height());
+            image_rows(lines, image, images, alt);
+        }
+        Body::Thumbnail(image) => {
+            lines.label(format!(
+                "Reduced picture ({}×{}), not the original.",
+                image.width(),
+                image.height()
+            ));
+            image_rows(lines, image, images, name.to_owned());
+        }
+        Body::ThumbnailPending { .. } => lines.label("Making a reduced picture..."),
+        Body::ThumbnailLate => {
+            lines.label("The reduced picture is not ready yet: metadata only.");
         }
         Body::Binary => lines.label("Binary file: metadata only."),
         Body::NoContent => lines.label("No content to preview."),
@@ -444,6 +573,7 @@ mod tests {
             mime_type: mime.map(Into::into),
             size,
             metadata: Vec::new(),
+            has_thumbnail: false,
         }
     }
 
@@ -591,6 +721,138 @@ mod tests {
                 .any(|c| matches!(c, Call::ReadBytes(_) | Call::ReadText(_))),
             "{calls:?}"
         );
+    }
+
+    #[test]
+    fn a_file_not_shown_inline_uses_its_thumbnail_when_offered() {
+        let offered = |name, mime, size| FileDetails {
+            has_thumbnail: true,
+            ..details(name, mime, size)
+        };
+        let kind = |d: FileDetails| classify(&d);
+        assert_eq!(
+            kind(offered("a.webp", Some("image/webp"), 10)),
+            Kind::Thumbnail
+        );
+        assert_eq!(
+            kind(offered("a.gif", Some("image/gif"), 10)),
+            Kind::Thumbnail
+        );
+        let large = offered("big.png", Some("image/png"), IMAGE_LIMIT + 1);
+        assert_eq!(kind(large), Kind::Thumbnail);
+        assert_eq!(kind(offered("a.png", Some("image/png"), 10)), Kind::Image);
+        assert_eq!(kind(offered("a.txt", Some("text/plain"), 10)), Kind::Text);
+        assert_eq!(kind(details("a.gif", Some("image/gif"), 10)), Kind::Binary);
+    }
+
+    #[tokio::test]
+    async fn a_thumbnail_shows_without_the_original_unless_images_are_off() {
+        use crate::remote::fake::{Call, FakeRemote};
+        let fake = FakeRemote::with_root("root");
+        let webp = fake.add_file(fake.root_id(), "a.webp", 1);
+        fake.set_content(webp, "image/webp", b"RIFF....WEBP");
+        fake.set_thumbnail(webp, Some(PNG));
+        let preview = load(&fake, webp, Images::Cells).await.unwrap();
+        assert!(
+            matches!(preview.body, Body::Thumbnail(_)),
+            "{:?}",
+            preview.body
+        );
+        let off = load(&fake, webp, Images::Off).await.unwrap();
+        assert_eq!(off.body, Body::Binary);
+        let calls = fake.calls();
+        assert_eq!(
+            calls
+                .iter()
+                .filter(|c| **c == Call::Thumbnail(webp))
+                .count(),
+            1,
+            "asked once, and not with images off: {calls:?}"
+        );
+        assert!(!calls.contains(&Call::ReadBytes(webp)), "{calls:?}");
+    }
+
+    #[tokio::test]
+    async fn no_thumbnail_a_broken_one_or_a_failure_leave_metadata_only() {
+        use crate::remote::fake::{Call, FakeRemote};
+        let fake = FakeRemote::with_root("root");
+        let refused = fake.add_file(fake.root_id(), "a.gif", 1);
+        fake.set_content(refused, "image/gif", b"GIF89a");
+        fake.set_thumbnail(refused, None);
+        let broken = fake.add_file(fake.root_id(), "b.gif", 1);
+        fake.set_content(broken, "image/gif", b"GIF89a");
+        fake.set_thumbnail(broken, Some(b"not a jpeg"));
+        let gone = fake.add_file(fake.root_id(), "c.gif", 1);
+        fake.set_content(gone, "image/gif", b"GIF89a");
+        fake.set_thumbnail(gone, Some(PNG));
+        fake.fail(
+            Call::Thumbnail(gone),
+            RemoteError::Unavailable { retry_after: None },
+        );
+        for file in [refused, broken, gone] {
+            let preview = load(&fake, file, Images::Auto).await.unwrap();
+            assert_eq!(preview.body, Body::Binary);
+        }
+        fake.fail(Call::Thumbnail(gone), RemoteError::Unauthenticated);
+        assert_eq!(
+            load(&fake, gone, Images::Auto).await,
+            Err(RemoteError::Unauthenticated)
+        );
+    }
+
+    #[tokio::test]
+    async fn a_thumbnail_being_made_is_asked_for_again_then_given_up() {
+        use crate::remote::fake::FakeRemote;
+        let fake = FakeRemote::with_root("root");
+        let gif = fake.add_file(fake.root_id(), "a.gif", 1);
+        fake.set_content(gif, "image/gif", b"GIF89a");
+        fake.set_thumbnail(gif, Some(PNG));
+        fake.delay_thumbnail(gif, 10, Duration::from_secs(1));
+        let pending = Body::ThumbnailPending {
+            retries: 0,
+            retry_after: Duration::from_secs(1),
+        };
+        assert_eq!(load(&fake, gif, Images::Auto).await.unwrap().body, pending);
+        let last = thumbnail_body(&fake, gif, THUMBNAIL_RETRIES).await.unwrap();
+        assert_eq!(last, Body::ThumbnailLate);
+    }
+
+    #[test]
+    fn each_ask_again_waits_twice_as_long_and_a_stale_answer_is_ignored() {
+        let mut state = State::default();
+        update(&mut state, Msg::Open(target("a.gif")));
+        let pending = |retries| Body::ThumbnailPending {
+            retries,
+            retry_after: Duration::from_secs(1),
+        };
+        let ask = |retries, secs| {
+            vec![RootCmd::Preview(Cmd::Thumbnail {
+                request: 1,
+                file: Uuid::from_u128(7),
+                retries,
+                wait: Duration::from_secs(secs),
+            })]
+        };
+        let reply = Msg::Reply {
+            request: 1,
+            reply: Reply::Loaded(Box::new(Preview {
+                details: details("a.gif", Some("image/gif"), 6),
+                body: pending(0),
+                annotations: Ok(Vec::new()),
+            })),
+        };
+        assert_eq!(update(&mut state, reply), ask(0, 1));
+        let again = |body| Msg::Thumbnail { request: 1, body };
+        assert_eq!(update(&mut state, again(pending(1))), ask(1, 2));
+        assert_eq!(update(&mut state, again(pending(3))), ask(3, 8));
+        assert_eq!(update(&mut state, again(Body::ThumbnailLate)), []);
+        let late_answer = Msg::Thumbnail {
+            request: 0,
+            body: Body::Binary,
+        };
+        assert_eq!(update(&mut state, late_answer), []);
+        let body = state.preview.map(|p| p.body);
+        assert_eq!(body, Some(Body::ThumbnailLate));
     }
 
     #[test]

@@ -1,19 +1,25 @@
 //! The preview's calls: `GET /v1/files/{id}?fields=...,metadata` for the details and metadata
-//! namespaces, a ranged `GET /v1/files/{id}/content` for the text, and
-//! `GET /v1/files/{id}/annotations`.
+//! namespaces, a ranged `GET /v1/files/{id}/content` for the text,
+//! `GET /v1/files/{id}/thumbnail` for a reduced picture and `GET /v1/files/{id}/annotations`.
 
-use rustdrive_client::types::MAX_PAGE_SIZE;
 use rustdrive_client::types::annotations::{Anchor, Annotation, ListAnnotationsQuery};
-use rustdrive_client::{ByteRange, Client, DownloadOptions, PartialFile, collect_all};
+use rustdrive_client::types::{ErrorCode, MAX_PAGE_SIZE};
+use rustdrive_client::{
+    ByteRange, ByteStream, Client, DownloadOptions, PartialFile, Thumbnail, collect_all,
+};
 use serde_json::Value;
 use uuid::Uuid;
 
 use crate::remote::{
-    AnnotationRow, EntryKind, FileDetails, MetadataDoc, RemoteError, RemoteResult,
+    AnnotationRow, EntryKind, FileDetails, MetadataDoc, RemoteError, RemoteResult, ThumbnailAnswer,
 };
 
 /// The properties the preview reads; `metadata` is an expansion returned only when named.
-const DETAIL_FIELDS: &str = "id,name,kind,mimeType,size,metadata";
+const DETAIL_FIELDS: &str = "id,name,kind,mimeType,size,hasThumbnail,metadata";
+
+/// The most read of a thumbnail: a 512-pixel JPEG is far smaller, so a longer answer is cut and
+/// then fails to decode rather than filling memory.
+const THUMBNAIL_LIMIT: usize = 1024 * 1024;
 
 pub async fn file_details(client: &Client, file: Uuid) -> RemoteResult<FileDetails> {
     let partial = client.get_file_fields(file, DETAIL_FIELDS).await?;
@@ -43,11 +49,34 @@ pub async fn read_bytes(client: &Client, file: Uuid, limit: u64) -> RemoteResult
         }),
         ..DownloadOptions::default()
     };
-    let mut stream = client
+    let stream = client
         .download(file, &options)
         .await?
         .ok_or_else(|| protocol("a download answered 304 without a condition"))?;
-    let limit = usize::try_from(limit).unwrap_or(usize::MAX);
+    read_capped(stream, usize::try_from(limit).unwrap_or(usize::MAX)).await
+}
+
+/// The thumbnail of `file`; 404 `no_thumbnail` is [`ThumbnailAnswer::None`].
+pub async fn thumbnail(client: &Client, file: Uuid) -> RemoteResult<ThumbnailAnswer> {
+    match client.file_thumbnail(file, None).await {
+        Ok(Thumbnail::Ready(stream)) => Ok(ThumbnailAnswer::Ready(
+            read_capped(stream, THUMBNAIL_LIMIT).await?,
+        )),
+        Ok(Thumbnail::Pending { retry_after }) => Ok(ThumbnailAnswer::Pending { retry_after }),
+        Ok(Thumbnail::NotModified) => Err(protocol("a thumbnail answered 304 without a condition")),
+        Err(error)
+            if error
+                .problem()
+                .is_some_and(|p| p.code == ErrorCode::NoThumbnail) =>
+        {
+            Ok(ThumbnailAnswer::None)
+        }
+        Err(error) => Err(error.into()),
+    }
+}
+
+/// At most the first `limit` bytes of `stream`.
+async fn read_capped(mut stream: ByteStream, limit: usize) -> RemoteResult<Vec<u8>> {
     let mut body = Vec::new();
     while body.len() < limit {
         let Some(chunk) = stream.chunk().await? else {
@@ -109,6 +138,10 @@ fn details(id: Uuid, partial: &PartialFile) -> RemoteResult<FileDetails> {
             .map(str::to_owned),
         size: partial.get("size").and_then(Value::as_u64).unwrap_or(0),
         metadata: metadata(partial.get("metadata")),
+        has_thumbnail: partial
+            .get("hasThumbnail")
+            .and_then(Value::as_bool)
+            .unwrap_or(false),
     })
 }
 
@@ -183,9 +216,11 @@ mod tests {
             "kind": "file",
             "mimeType": "application/pdf",
             "size": 4096,
+            "hasThumbnail": true,
             "metadata": {"legal": {"status": "signed"}},
         }));
         let details = details(Uuid::nil(), &file).unwrap();
+        assert!(details.has_thumbnail);
         assert_eq!(details.name, "contract.pdf");
         assert_eq!(details.kind, EntryKind::File);
         assert_eq!(details.mime_type.as_deref(), Some("application/pdf"));
@@ -199,8 +234,8 @@ mod tests {
         );
     }
 
-    /// Answers one request with `200 OK` and `body`, whatever range it asked for.
-    async fn ignoring_range(body: Vec<u8>) -> Client {
+    /// Answers one request with `status`, the `headers` lines and `body`.
+    async fn canned(status: &'static str, headers: &'static str, body: Vec<u8>) -> Client {
         use tokio::io::{AsyncReadExt, AsyncWriteExt};
         let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
         let address = listener.local_addr().unwrap();
@@ -209,7 +244,7 @@ mod tests {
             let mut request = [0_u8; 4096];
             let _ = socket.read(&mut request).await;
             let head = format!(
-                "HTTP/1.1 200 OK\r\ncontent-type: text/plain\r\ncontent-length: {}\r\n\r\n",
+                "HTTP/1.1 {status}\r\n{headers}content-length: {}\r\n\r\n",
                 body.len()
             );
             let _ = socket.write_all(head.as_bytes()).await;
@@ -217,6 +252,56 @@ mod tests {
             let _ = socket.write_all(&body).await;
         });
         Client::new(&format!("http://{address}")).unwrap()
+    }
+
+    /// Answers one request with `200 OK` and `body`, whatever range it asked for.
+    async fn ignoring_range(body: Vec<u8>) -> Client {
+        canned("200 OK", "content-type: text/plain\r\n", body).await
+    }
+
+    fn problem(status: u16, code: &str) -> Vec<u8> {
+        json!({"type": "about:blank", "title": code, "status": status, "code": code})
+            .to_string()
+            .into_bytes()
+    }
+
+    const PROBLEM: &str = "content-type: application/problem+json\r\n";
+
+    #[tokio::test]
+    async fn a_thumbnail_is_read_pending_or_none() {
+        let jpeg = vec![0xff, 0xd8, 0xff, 0xe0];
+        let ready = canned("200 OK", "content-type: image/jpeg\r\n", jpeg.clone()).await;
+        assert_eq!(
+            thumbnail(&ready, Uuid::nil()).await,
+            Ok(ThumbnailAnswer::Ready(jpeg))
+        );
+        let pending = canned("202 Accepted", "retry-after: 3\r\n", Vec::new()).await;
+        assert_eq!(
+            thumbnail(&pending, Uuid::nil()).await,
+            Ok(ThumbnailAnswer::Pending {
+                retry_after: std::time::Duration::from_secs(3)
+            })
+        );
+        let none = canned("404 Not Found", PROBLEM, problem(404, "no_thumbnail")).await;
+        assert_eq!(
+            thumbnail(&none, Uuid::nil()).await,
+            Ok(ThumbnailAnswer::None)
+        );
+        let hidden = canned("404 Not Found", PROBLEM, problem(404, "not_found")).await;
+        assert_eq!(
+            thumbnail(&hidden, Uuid::nil()).await,
+            Err(RemoteError::NotFound)
+        );
+    }
+
+    #[tokio::test]
+    async fn a_thumbnail_longer_than_its_limit_is_cut() {
+        let long = vec![0_u8; THUMBNAIL_LIMIT + 4096];
+        let client = canned("200 OK", "content-type: image/jpeg\r\n", long).await;
+        let Ok(ThumbnailAnswer::Ready(bytes)) = thumbnail(&client, Uuid::nil()).await else {
+            panic!("a picture");
+        };
+        assert_eq!(bytes.len(), THUMBNAIL_LIMIT);
     }
 
     #[tokio::test]
@@ -242,6 +327,7 @@ mod tests {
         let details = details(Uuid::nil(), &folder).unwrap();
         assert_eq!(details.kind, EntryKind::Folder);
         assert_eq!(details.metadata, []);
+        assert!(!details.has_thumbnail, "absent is false");
     }
 
     #[test]

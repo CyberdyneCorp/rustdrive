@@ -204,6 +204,10 @@ impl remote::DriveRemote for PanickingRemote {
         self.0.read_text(file, limit).await
     }
 
+    async fn thumbnail(&self, file: uuid::Uuid) -> remote::RemoteResult<remote::ThumbnailAnswer> {
+        self.0.thumbnail(file).await
+    }
+
     async fn annotations(
         &self,
         file: uuid::Uuid,

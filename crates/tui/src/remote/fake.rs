@@ -35,7 +35,7 @@ use super::{
     ActivityBatch, AnnotationRow, AuditReport, Caller, CreatedFileRequest, CreatedLink, DeviceCode,
     DriveRemote, EntryKind, FeedRemote, FileDetails, FileRequestRow, Grant, LocalFolder,
     NewFileRequest, NewGrant, NewLink, RemoteEntry, RemoteError, RemoteFolder, RemoteResult,
-    SearchHit, SearchPage, ShareLink, Step, StorageUsage, Transfer, Upload,
+    SearchHit, SearchPage, ShareLink, Step, StorageUsage, ThumbnailAnswer, Transfer, Upload,
 };
 
 /// 2026-01-01T00:00:00Z: entries are dated from here, one day apart, so frames are stable.
@@ -67,6 +67,7 @@ pub enum Call {
     FileDetails(Uuid),
     ReadText(Uuid),
     ReadBytes(Uuid),
+    Thumbnail(Uuid),
     Annotations(Uuid),
     // Sharing (`fake/sharing.rs`): by node, except removals, revocations and closings, which
     // name the grant, link or request.
@@ -341,6 +342,10 @@ impl DriveRemote for FakeRemote {
 
     async fn read_bytes(&self, file: Uuid, limit: u64) -> RemoteResult<Vec<u8>> {
         self.bytes(file, limit)
+    }
+
+    async fn thumbnail(&self, file: Uuid) -> RemoteResult<ThumbnailAnswer> {
+        self.thumbnail_answer(file)
     }
 
     async fn annotations(&self, file: Uuid) -> RemoteResult<Vec<AnnotationRow>> {

@@ -100,6 +100,8 @@ clap = { version = "4.6.10", features = ["derive", "env"] }
 figment = { version = "0.10.19", features = ["toml", "env"] }
 secrecy = { version = "0.10.3", features = ["serde"] }
 tempfile = "3.27.0"
+# Test pictures for the TUI preview (the version Termite already decodes with).
+png = { version = "0.18.1", default-features = false }
 # Crypto primitives
 aes-gcm = { version = "0.11.1", features = ["zeroize"] }
 chacha20poly1305 = { version = "0.11.0", features = ["zeroize"] }

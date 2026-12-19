@@ -1,13 +1,15 @@
-//! The fake's content area (preview): file bytes with a MIME type, metadata documents and
-//! annotations. Nodes the caller cannot read are `NotFound`, as on the server.
+//! The fake's content area (preview): file bytes with a MIME type, thumbnails, metadata
+//! documents and annotations. Nodes the caller cannot read are `NotFound`, as on the server.
 
 use std::collections::HashMap;
+use std::time::Duration;
 
 use uuid::Uuid;
 
 use super::{Call, FakeRemote, Inner};
 use crate::remote::{
     AnnotationRow, FileDetails, MetadataDoc, RemoteEntry, RemoteError, RemoteResult,
+    ThumbnailAnswer,
 };
 
 #[derive(Debug, Default)]
@@ -21,6 +23,17 @@ struct Stored {
     bytes: Vec<u8>,
     metadata: Vec<MetadataDoc>,
     annotations: Vec<AnnotationRow>,
+    /// Set when the file offers a thumbnail (`hasThumbnail`).
+    thumbnail: Option<Thumbnail>,
+}
+
+/// A thumbnail the fake offers: `pending` answers of "being made", then the picture, or
+/// `no_thumbnail` when there is none.
+#[derive(Debug, Default)]
+struct Thumbnail {
+    picture: Option<Vec<u8>>,
+    pending: u32,
+    retry_after: Duration,
 }
 
 impl FakeRemote {
@@ -41,6 +54,24 @@ impl FakeRemote {
             namespace: namespace.to_owned(),
             json: json.to_owned(),
         });
+    }
+
+    /// Offers a thumbnail for `file`: `picture`, or none (the decoder refused the file).
+    pub fn set_thumbnail(&self, file: Uuid, picture: Option<&[u8]>) {
+        let mut inner = self.lock();
+        let stored = inner.content.nodes.entry(file).or_default();
+        let thumbnail = stored.thumbnail.get_or_insert_with(Thumbnail::default);
+        thumbnail.picture = picture.map(<[u8]>::to_vec);
+    }
+
+    /// The next `times` thumbnail requests for `file` answer "being made, ask again after
+    /// `retry_after`".
+    pub fn delay_thumbnail(&self, file: Uuid, times: u32, retry_after: Duration) {
+        let mut inner = self.lock();
+        let stored = inner.content.nodes.entry(file).or_default();
+        let thumbnail = stored.thumbnail.get_or_insert_with(Thumbnail::default);
+        thumbnail.pending = times;
+        thumbnail.retry_after = retry_after;
     }
 
     pub fn add_annotation(&self, file: Uuid, annotation: AnnotationRow) {
@@ -72,6 +103,7 @@ impl FakeRemote {
             mime_type: stored.and_then(|s| s.mime_type.clone()),
             size: entry.size,
             metadata: stored.map(|s| s.metadata.clone()).unwrap_or_default(),
+            has_thumbnail: stored.is_some_and(|s| s.thumbnail.is_some()),
         })
     }
 
@@ -89,6 +121,29 @@ impl FakeRemote {
         let bytes = inner.content.nodes.get(&file).map_or(&[][..], |s| &s.bytes);
         let end = usize::try_from(limit).map_or(bytes.len(), |limit| limit.min(bytes.len()));
         Ok(bytes[..end].to_vec())
+    }
+
+    pub(super) fn thumbnail_answer(&self, file: Uuid) -> RemoteResult<ThumbnailAnswer> {
+        let mut inner = self.begin(Call::Thumbnail(file))?;
+        inner.readable(file)?;
+        let thumbnail = inner
+            .content
+            .nodes
+            .get_mut(&file)
+            .and_then(|s| s.thumbnail.as_mut());
+        Ok(match thumbnail {
+            Some(t) if t.pending > 0 => {
+                t.pending -= 1;
+                ThumbnailAnswer::Pending {
+                    retry_after: t.retry_after,
+                }
+            }
+            Some(Thumbnail {
+                picture: Some(picture),
+                ..
+            }) => ThumbnailAnswer::Ready(picture.clone()),
+            _ => ThumbnailAnswer::None,
+        })
     }
 
     pub(super) fn annotation_rows(&self, file: Uuid) -> RemoteResult<Vec<AnnotationRow>> {
@@ -171,5 +226,29 @@ mod tests {
         assert_eq!(fake.file_details(secret).await, Err(RemoteError::NotFound));
         assert_eq!(fake.read_text(secret, 10).await, Err(RemoteError::NotFound));
         assert_eq!(fake.annotations(secret).await, Err(RemoteError::NotFound));
+        assert_eq!(fake.thumbnail(secret).await, Err(RemoteError::NotFound));
+    }
+
+    #[tokio::test]
+    async fn a_thumbnail_is_pending_then_ready_and_offered_only_when_set() {
+        let fake = FakeRemote::with_root("root");
+        let photo = fake.add_file(fake.root_id(), "a.webp", 1);
+        assert!(!fake.file_details(photo).await.unwrap().has_thumbnail);
+        assert_eq!(fake.thumbnail(photo).await, Ok(ThumbnailAnswer::None));
+        fake.set_thumbnail(photo, Some(b"jpeg"));
+        fake.delay_thumbnail(photo, 1, Duration::from_secs(1));
+        assert!(fake.file_details(photo).await.unwrap().has_thumbnail);
+        assert_eq!(
+            fake.thumbnail(photo).await,
+            Ok(ThumbnailAnswer::Pending {
+                retry_after: Duration::from_secs(1)
+            })
+        );
+        assert_eq!(
+            fake.thumbnail(photo).await,
+            Ok(ThumbnailAnswer::Ready(b"jpeg".to_vec()))
+        );
+        fake.set_thumbnail(photo, None);
+        assert_eq!(fake.thumbnail(photo).await, Ok(ThumbnailAnswer::None));
     }
 }

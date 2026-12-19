@@ -1,0 +1,114 @@
+termite snapshot v1 80x24
+-- text
+| ◆ rustdrive  console                                           ◐ dark   ? help |
+| 1 Home  2 Files  3 Activity                                                    |
+|━━━━━━━━╸━━━━━━━╺━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━|
+| Browser  Transfers    [ ] switch                                               |
+| Preview: photo.webp                                                            |
+| image/webp, 16 bytes                                                           |
+| Reduced picture (64×32), not the original.                                     |
+|                    ▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀                    |
+|                    ▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀                    |
+|                    ▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀████▀▀▀▀▀▀▀▀▀                    |
+|                    ▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀████▀▀▀▀▀▀▀▀▀                    |
+|                    ▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀                    |
+|                    ▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀                    |
+|                    ▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀                    |
+|                    ▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀                    |
+|                    ▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀                    |
+|                    ▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀                    |
+| Metadata                                                                       |
+|   exif:                                                                        |
+|     {                                                                          |
+|       "camera": "X100V"                                                        |
+|     }                                                                          |
+|                                                                                |
+| q quit   Esc back   / search   : commands                                      |
+-- styles
+|ABBBBBBBBBBBCCCCCCCCCAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAADDDDDDDDDDDDDDDA|
+|EEEEEEEEFFFFFFFFFEEEEEEEEEEEEGGGGGGGGGGGGGGGGGGGGGGGGGGGGGGGGGGGGGGGGGGGGGGGGGGG|
+|HHHHHHHHHIIIIIIIHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHH|
+|JKKKKKKKJGEEEEEEEEEGGEEEEEEEEEEEEGGGGGGGGGGGGGGGGGGGGGGGGGGGGGGGGGGGGGGGGGGGGGGG|
+|GLLLLLLLLLLLLLLLLLLLGGGGGGGGGGGGGGGGGGGGGGGGGGGGGGGGGGGGGGGGGGGGGGGGGGGGGGGGGGGG|
+|GLLLLLLLLLLLLLLLLLLLLGGGGGGGGGGGGGGGGGGGGGGGGGGGGGGGGGGGGGGGGGGGGGGGGGGGGGGGGGGG|
+|GLLLLLLLLLLLLLLLLLLLLLLLLLLLLLLLLLLLLLLLLLLGGGGGGGGGGGGGGGGGGGGGGGGGGGGGGGGGGGGG|
+|GGGGGGGGGGGGGGGGGGGGMMMMMMMMMMMMMMMMMMMMMMMMMMMMMMMMMMMMMMMMGGGGGGGGGGGGGGGGGGGG|
+|GGGGGGGGGGGGGGGGGGGGNNNNNNNNNNNNNNNNNNNNNNNNNNOPQRPONNNNNNNNGGGGGGGGGGGGGGGGGGGG|
+|GGGGGGGGGGGGGGGGGGGGSSSSSSSSSSSSSSSSSSSSSSSSSTUVVVVUTSSSSSSSGGGGGGGGGGGGGGGGGGGG|
+|GGGGGGGGGGGGGGGGGGGGWWWWWWWWWWWWWWWWWWWWWWWWWXYVVVVYXWWWWWWWGGGGGGGGGGGGGGGGGGGG|
+|GGGGGGGGGGGGGGGGGGGGZZZZZZZZZZZZZZZZZZZZZZZZZZabcdbaZZZZZZZZGGGGGGGGGGGGGGGGGGGG|
+|GGGGGGGGGGGGGGGGGGGGeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeGGGGGGGGGGGGGGGGGGGG|
+|GGGGGGGGGGGGGGGGGGGGffffffffghhhhhhhhiffffffffffffffffffffffGGGGGGGGGGGGGGGGGGGG|
+|GGGGGGGGGGGGGGGGGGGGjjjklmnopqqqqqqqqrosmtujjjjjjjjjjjjjjjjjGGGGGGGGGGGGGGGGGGGG|
+|GGGGGGGGGGGGGGGGGGGGvwxyzzzzzzzzzzzzzzzzzz012344444444444444GGGGGGGGGGGGGGGGGGGG|
+|GGGGGGGGGGGGGGGGGGGG5555555555555555555555555678999999999999GGGGGGGGGGGGGGGGGGGG|
+|GLLLLLLLLGGGGGGGGGGGGGGGGGGGGGGGGGGGGGGGGGGGGGGGGGGGGGGGGGGGGGGGGGGGGGGGGGGGGGGG|
+|GLLLLLLLGGGGGGGGGGGGGGGGGGGGGGGGGGGGGGGGGGGGGGGGGGGGGGGGGGGGGGGGGGGGGGGGGGGGGGGG|
+|GLLLLLGGGGGGGGGGGGGGGGGGGGGGGGGGGGGGGGGGGGGGGGGGGGGGGGGGGGGGGGGGGGGGGGGGGGGGGGGG|
+|GLLLLLLLLLLLLLLLLLLLLLLLGGGGGGGGGGGGGGGGGGGGGGGGGGGGGGGGGGGGGGGGGGGGGGGGGGGGGGGG|
+|GLLLLLGGGGGGGGGGGGGGGGGGGGGGGGGGGGGGGGGGGGGGGGGGGGGGGGGGGGGGGGGGGGGGGGGGGGGGGGGG|
+|GGGGGGGGGGGGGGGGGGGGGGGGGGGGGGGGGGGGGGGGGGGGGGGGGGGGGGGGGGGGGGGGGGGGGGGGGGGGGGGG|
+|ABDDDDDDDDBBBDDDDDDDDBDDDDDDDDDDBDDDDDDDDDDDDAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAA|
+-- legend
+A fg=default bg=#12141c
+B fg=#8f97fb bg=#12141c bold
+C fg=#9ba2b4 bg=#12141c bold
+D fg=#9ba2b4 bg=#12141c
+E fg=#9ba2b4 bg=#0e1016
+F fg=cyan bg=idx(4) bold
+G fg=default bg=#0e1016
+H fg=idx(8) bg=#0e1016
+I fg=cyan bg=#0e1016
+J fg=default bg=#8f97fb
+K fg=#0e1016 bg=#8f97fb bold
+L fg=#e6e8ef bg=#0e1016
+M fg=#4884e6 bg=#4e8ae6
+N fg=#5490e6 bg=#5a96e6
+O fg=#5490e6 bg=#8ea7a0
+P fg=#5490e6 bg=#c3b95b
+Q fg=#6f9ac3 bg=#d6bf43
+R fg=#7d9fb2 bg=#dfc238
+S fg=#609ce6 bg=#68a4e6
+T fg=#609ce6 bg=#8caeb2
+U fg=#c7bc5b bg=#e1c538
+V fg=#facc15 bg=#0e1016
+W fg=#6eaae6 bg=#74b0e6
+X fg=#86b0c3 bg=#74b0e6
+Y fg=#dbc543 bg=#cdc35b
+Z fg=#7ab6e6 bg=#80bce6
+a fg=#a6bea0 bg=#80bce6
+b fg=#d1c65b bg=#80bce6
+c fg=#dec843 bg=#95bfc3
+d fg=#e5c938 bg=#9fc1b2
+e fg=#88c4e6 bg=#8ecae6
+f fg=#94d0e6 bg=#9ad6e6
+g fg=#94d0e6 bg=#7ec0ba
+h fg=#94d0e6 bg=#71b4a5
+i fg=#94d0e6 bg=#85c5c5
+j fg=#a0dce6 bg=#a8e4e6
+k fg=#a0dce6 bg=#7bbda5
+l fg=#a0dce6 bg=#438e53
+m fg=#a0dce6 bg=#227322
+n fg=#75b9a5 bg=#227322
+o fg=#60a784 bg=#227322
+p fg=#378543 bg=#227322
+q fg=#227522 bg=#227322
+r fg=#418e53 bg=#227322
+s fg=#80c2b5 bg=#227322
+t fg=#a0dce6 bg=#4e9863
+u fg=#a0dce6 bg=#86c7b5
+v fg=#aeeae6 bg=#6aaf84
+w fg=#7ec1a5 bg=#3a8543
+x fg=#4f9863 bg=#227022
+y fg=#317e38 bg=#227022
+z fg=#227122 bg=#227022
+0 fg=#398443 bg=#227022
+1 fg=#5fa579 bg=#227022
+2 fg=#96d5c5 bg=#468f53
+3 fg=#aeeae6 bg=#8fcfb5
+4 fg=#aeeae6 bg=#b4f0e6
+5 fg=#226e22 bg=#226d22
+6 fg=#3b8443 bg=#226d22
+7 fg=#75b88f bg=#226d22
+8 fg=#a0dfc5 bg=#499053
+9 fg=#baf6e6 bg=#70b384
