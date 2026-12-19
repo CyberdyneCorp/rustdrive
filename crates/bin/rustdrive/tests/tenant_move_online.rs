@@ -32,8 +32,9 @@
 //! The exit gate's isolation and fallback tests (tasks 9.1 and 9.4) are in
 //! `tenant_move_online/exit_gate.rs`; the fenced and online moves of a tenant with usage
 //! counters, caps, a plan and snapshots (quotas tasks 7.1 and 7.2) in
-//! `tenant_move_online/usage.rs`, and those of a tenant with retention policies and legal holds
-//! (retention task 6.1) in `tenant_move_online/retention.rs`.
+//! `tenant_move_online/usage.rs`, those of a tenant with retention policies and legal holds
+//! (retention task 6.1) in `tenant_move_online/retention.rs`, and those of a tenant with ready,
+//! refused and pending thumbnails (thumbnails task 6.1) in `tenant_move_online/thumbnails.rs`.
 //!
 //! The logical tests run one at a time and drop the replication objects a failure leaves;
 //! `.github/workflows/online-move.yml` runs them.
@@ -44,6 +45,8 @@ mod exit_gate;
 #[path = "tenant_move_online/retention.rs"]
 mod retention;
 mod support;
+#[path = "tenant_move_online/thumbnails.rs"]
+mod thumbnails;
 #[path = "tenant_move_online/usage.rs"]
 mod usage;
 

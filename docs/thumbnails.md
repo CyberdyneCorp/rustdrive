@@ -173,4 +173,8 @@ cargo test -p rustdrive-application usecases::thumbnails
 # job, and at the same time; every deletion path against held content.
 RUSTDRIVE_TEST_DATABASE_URL=... cargo test -p rustdrive-postgres \
   --test thumbnail_races --test deletion_paths --test thumbnails
+# Tenant moves: ready, refused and pending thumbnails through a fenced move and, with the
+# logical pair (scripts/pg_logical_pair.sh), an online one: checksums, pictures served on the
+# destination without a second decode, a shred there dropping them, the departed purge.
+RUSTDRIVE_TEST_DATABASE_URL=... cargo test -p rustdrive --test tenant_move_online thumbnails::
 ```
