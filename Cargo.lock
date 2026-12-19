@@ -5367,6 +5367,7 @@ dependencies = [
  "async-trait",
  "axum",
  "clap",
+ "png",
  "reqwest",
  "rustdrive-application",
  "rustdrive-client",

@@ -61,6 +61,10 @@ fn step(state: &mut State, msg: Msg) -> Vec<Cmd> {
         Msg::Browser(msg) => browser::update(&mut state.browser, msg),
         Msg::Queue(msg) => on_queue(state, msg),
         Msg::Activity(msg) => on_activity(state, msg),
+        // A thumbnail asked for again after its preview closed: the chain ends here.
+        Msg::Preview(preview::Msg::Thumbnail { .. }) if state.modal != Some(ScreenId::Preview) => {
+            Vec::new()
+        }
         Msg::Preview(msg) => preview::update(&mut state.preview, msg),
         Msg::Share(msg) => share::update(&mut state.share, msg),
         Msg::Search(msg) => search::update(&mut state.search, msg),
@@ -802,6 +806,53 @@ mod tests {
             state.share.target.as_ref().map(|t| t.name.as_str()),
             Some("a.md")
         );
+    }
+
+    #[test]
+    fn a_thumbnail_is_asked_for_again_only_while_its_preview_is_open() {
+        use std::time::Duration;
+
+        use crate::remote::{EntryKind, FileDetails};
+        let mut state = with_listing();
+        press(&mut state, "jp");
+        let request = state.preview.request;
+        let pending = || preview::Body::ThumbnailPending {
+            retries: 1,
+            retry_after: Duration::from_secs(1),
+        };
+        let loaded = preview::Reply::Loaded(Box::new(preview::Preview {
+            details: FileDetails {
+                id: uuid::Uuid::nil(),
+                name: "a.gif".into(),
+                kind: EntryKind::File,
+                mime_type: Some("image/gif".into()),
+                size: 6,
+                metadata: Vec::new(),
+                has_thumbnail: true,
+            },
+            body: preview::Body::Binary,
+            annotations: Ok(Vec::new()),
+        }));
+        update(
+            &mut state,
+            Msg::Preview(preview::Msg::Reply {
+                request,
+                reply: loaded,
+            }),
+        );
+        let again = || {
+            Msg::Preview(preview::Msg::Thumbnail {
+                request,
+                body: pending(),
+            })
+        };
+        assert!(matches!(
+            update(&mut state, again()).as_slice(),
+            [Cmd::Preview(preview::Cmd::Thumbnail { .. })]
+        ));
+        update(&mut state, Msg::Key(Key::Esc));
+        assert_eq!(state.modal, None);
+        assert_eq!(update(&mut state, again()), []);
     }
 
     #[test]
