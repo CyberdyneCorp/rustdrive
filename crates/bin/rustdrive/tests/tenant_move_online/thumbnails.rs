@@ -79,14 +79,14 @@ impl Photos {
         photos.late = photos.upload(&s, root, "late.png", PNG).await;
 
         for node in [ready, photos.refused] {
-            assert_pending(photos.ask(&s, node).await);
+            assert_pending(&photos.ask(&s, node).await);
         }
         let decoder = Arc::new(FakeThumbnailRenderer::default());
         let made = photos.run_jobs(&shards.s0, decoder.clone()).await;
         assert_eq!(made, [Finished::Succeeded, Finished::Succeeded]);
         assert_eq!(decoder.decodes(), 2);
         photos.assert_ready_and_refused(&s).await;
-        assert_pending(photos.ask(&s, photos.pending).await);
+        assert_pending(&photos.ask(&s, photos.pending).await);
         assert_eq!(queued(shards.pool(&s0()), photos.tenant()).await, 1);
         photos
     }
@@ -197,7 +197,7 @@ impl Photos {
 }
 
 #[track_caller]
-fn assert_pending(answer: Result<ThumbnailAnswer, AppError>) {
+fn assert_pending(answer: &Result<ThumbnailAnswer, AppError>) {
     assert!(matches!(answer, Ok(ThumbnailAnswer::Pending)), "{answer:?}");
 }
 
@@ -288,7 +288,7 @@ async fn served_on_the_destination(shards: &Shards, photos: &Photos) {
     let destination = photos.destination(shards);
     photos.assert_ready_and_refused(&destination).await;
     for node in [photos.pending, photos.late] {
-        assert_pending(photos.ask(&destination, node).await);
+        assert_pending(&photos.ask(&destination, node).await);
     }
     assert_eq!(queued(shards.pool(&s1()), photos.tenant()).await, 2);
     let decoder = Arc::new(FakeThumbnailRenderer::default());
@@ -403,7 +403,16 @@ async fn online_thumbnails(pair: &Pair, shards: &Shards) {
     let id = start(&moves, "org-a", VerifyMode::Full).await.id;
     drive_until(&moves, "node", id, |m| m.step >= MoveStep::CatchingUp).await;
     assert_eq!(shards.residency(&s0(), photos.tenant()).await, "active");
+    while_following(shards, &mut photos).await;
 
+    Box::pin(finish_with_thumbnails(shards, &moves, id, &photos)).await;
+    let ledger = writing.stop().await;
+    assert_moved(shards, photos.tenant(), &ledger, "thumbnails, online").await;
+}
+
+/// While the move follows the source: the pending thumbnail is made there, and another photo's
+/// job is queued.
+async fn while_following(shards: &Shards, photos: &mut Photos) {
     let source = photos.source(shards);
     let decoder = Arc::new(FakeThumbnailRenderer::default());
     let made = photos.run_jobs(&shards.s0, decoder).await;
@@ -412,9 +421,5 @@ async fn online_thumbnails(pair: &Pair, shards: &Shards) {
     photos.made.push(photos.pending);
     let root = root(&source, &photos.ctx).await;
     photos.pending = photos.upload(&source, root, "during.png", PNG).await;
-    assert_pending(photos.ask(&source, photos.pending).await);
-
-    Box::pin(finish_with_thumbnails(shards, &moves, id, &photos)).await;
-    let ledger = writing.stop().await;
-    assert_moved(shards, photos.tenant(), &ledger, "thumbnails, online").await;
+    assert_pending(&photos.ask(&source, photos.pending).await);
 }
