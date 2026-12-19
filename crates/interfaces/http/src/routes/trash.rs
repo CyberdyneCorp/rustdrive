@@ -27,7 +27,7 @@ pub(crate) async fn trash_file(
     ApiPath(id): ApiPath<Uuid>,
 ) -> ApiResult<Tagged<Json<File>>> {
     let view = uc::trash_node(&services, &ctx, NodeId::from_uuid(id)).await?;
-    Ok(tagged(&view))
+    Ok(tagged(&services, &view))
 }
 
 /// Restore a trashed file or folder.
@@ -52,7 +52,7 @@ pub(crate) async fn restore_file(
     ApiPath(id): ApiPath<Uuid>,
 ) -> ApiResult<Tagged<Json<File>>> {
     let view = uc::restore_node(&services, &ctx, NodeId::from_uuid(id)).await?;
-    Ok(tagged(&view))
+    Ok(tagged(&services, &view))
 }
 
 /// List what was trashed in a drive, newest first.
@@ -79,7 +79,7 @@ pub(crate) async fn list_trash(
     let page = page_request(after, query.page_size);
     let drive = DriveId::from_uuid(query.drive_id);
     let listed = uc::list_trash(&services, &ctx, drive, &page).await?;
-    let list = file_list(listed, |cursor| {
+    let list = file_list(&services, listed, |cursor| {
         tokens.sign(ctx.tenant, &binding, cursor, now)
     })?;
     Ok(Json(list))

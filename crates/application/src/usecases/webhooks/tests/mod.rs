@@ -9,6 +9,7 @@ mod outages;
 mod quota;
 mod receiver_doc;
 mod retention;
+mod thumbnails;
 
 use std::sync::Arc;
 

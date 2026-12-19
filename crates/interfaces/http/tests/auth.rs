@@ -406,6 +406,11 @@ fn endpoints() -> Vec<Endpoint> {
             SR,
         ),
         ep(
+            M::GET,
+            "/v1/files/0190a5e0-0000-7000-8000-000000000001/thumbnail",
+            SR,
+        ),
+        ep(
             M::POST,
             "/v1/files/0190a5e0-0000-7000-8000-000000000001/trash",
             SW,
@@ -832,8 +837,9 @@ fn sharing_endpoints() -> Vec<Endpoint> {
 /// The operations a client may call without a bearer token: the share-link and file-request
 /// routes, whose credential is the token in the path. File requests take an optional bearer
 /// token (sign-in requests need it).
-const PUBLIC_OPERATIONS: [&str; 4] = [
+const PUBLIC_OPERATIONS: [&str; 5] = [
     "downloadLinkContent",
+    "getLinkThumbnail",
     "openFileRequest",
     "openLink",
     "uploadToFileRequest",

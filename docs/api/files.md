@@ -7,8 +7,9 @@ File content goes up in one of two ways and comes down in one:
 | `POST /v1/files?uploadType=media` | `rustdrive:write` | Simple upload: the request body is the whole file, at most `upload.simple_max_bytes` (32 MiB) |
 | `POST /v1/uploads`, `HEAD` / `PATCH` / `DELETE /v1/uploads/{uploadId}` | `rustdrive:write` | Resumable upload (tus 1.0 with `creation` and `termination`), at most `upload.max_bytes` (1 TiB) |
 | `GET` / `HEAD /v1/files/{fileId}/content` | `rustdrive:read` | Download, with `Range` and conditional requests |
+| `GET /v1/files/{fileId}/thumbnail` | `rustdrive:read` | A small JPEG of a picture's current version ([below](#thumbnails)) |
 
-The upload code is in `crates/application/src/usecases/upload/` and `crates/interfaces/http/src/routes/{files_upload,uploads}.rs`, downloads in `crates/application/src/usecases/download/` and `routes/content.rs`. The specs are `file-upload` and `file-download`. The Rust client (`crates/client`) wraps all of it: `upload_file`, `create_upload`, `upload_offset`, `append_chunk`, `terminate_upload`, `download`.
+The upload code is in `crates/application/src/usecases/upload/` and `crates/interfaces/http/src/routes/{files_upload,uploads}.rs`, downloads in `crates/application/src/usecases/download/` and `routes/content.rs`. The specs are `file-upload` and `file-download`. The Rust client (`crates/client`) wraps all of it: `upload_file`, `create_upload`, `upload_offset`, `append_chunk`, `terminate_upload`, `download`, `file_thumbnail`.
 
 ## Simple upload
 
@@ -43,6 +44,22 @@ An upload, a new version, the creation of a resumable upload (for its `Upload-Le
 ## Download
 
 `GET /v1/files/{fileId}/content` streams the current version (`?versionId=` for an older one) with an `ETag` that changes with the content only. `Range: bytes=a-b` answers **206** with `Content-Range`; a range that selects nothing answers **416**. `If-Range` with the current `ETag` keeps the range, so a resumed download never mixes two versions. All the rules are in [downloads.md](downloads.md).
+
+## Thumbnails
+
+`GET /v1/files/{fileId}/thumbnail` answers a JPEG of the file's current version, at most 512 pixels on its longer side, upright and without the original's metadata (EXIF, GPS). JPEG, PNG, WebP and GIF (first frame) files get one, decided from their content. Every file carries `hasThumbnail`, in `GET /v1/files/{fileId}`, listings, search results, uploads and the other answers holding a file: true when thumbnails are on and the file's declared type (or, for a generic type such as `application/octet-stream`, its extension) and size qualify. It promises an attempt, not a picture; ask only for files where it is true. How pictures are made, the limits and the sandbox are in [thumbnails.md](../thumbnails.md). The code is in `crates/application/src/usecases/thumbnails/` and `crates/interfaces/http/src/routes/thumbnails.rs`.
+
+| Answer | When |
+| --- | --- |
+| **200** | The picture: `Content-Type: image/jpeg`, `X-Content-Type-Options: nosniff`, `Cache-Control: private, no-cache` and an `ETag` |
+| **202** | Nothing is ready yet: the request queued the job that makes it (one per content, however many ask). `Retry-After: 1` and `Cache-Control: no-store`, no body. Ask again after `Retry-After` |
+| **304** | `If-None-Match` names the current `ETag`. Answered after the access check and without reading blob storage |
+| **403** `insufficient_scope` | The token lacks `rustdrive:read` |
+| **404** `not_found` | No such file, or the caller may not read it (audited as a denial, like a download). Also when a browser revalidates a stored copy after its access was revoked: never 304 |
+| **404** `no_thumbnail` | A readable file without one: `hasThumbnail` is false, the decoder refused the picture (damaged, too large, not a picture), a failed attempt is within its hour, or thumbnails are off |
+| **410** `content_destroyed` | The content's key was shredded |
+
+The `ETag` names the version and the size, never the stored content, so two files with identical content have different tags. `Cache-Control: private, no-cache` lets a browser keep a copy but makes it ask again on each use, and keeps shared caches from storing it, so access is re-checked every time. A trashed file answers like its download. Ordinary views are not audited, and nothing about thumbnails reaches the change feed, its watch streams, webhooks, S3 or WebDAV listings.
 
 ## Examples
 

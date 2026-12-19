@@ -19,19 +19,20 @@ use axum::http::header::{ACCEPT_RANGES, CACHE_CONTROL};
 use axum::response::{IntoResponse, Response};
 use rustdrive_api_types::files::FileKind;
 use rustdrive_api_types::links::{PublicContentQuery, PublicNode, PublicShare, PublicShareQuery};
-use rustdrive_application::AppError;
 use rustdrive_application::tenancy::TenantServices;
 use rustdrive_application::usecases::links::{
     self as uc, LinkDownload, LinkRequest, OpenedLink, Token,
 };
+use rustdrive_application::{AppError, Services};
 use rustdrive_domain::shard::RoutingKeyKind;
-use rustdrive_domain::{Node, NodeId, NodeKind};
+use rustdrive_domain::{Node, NodeId, NodeKind, ShareLink};
 use uuid::Uuid;
 
 use super::content::{Interface, counted, respond, version_tag};
 use super::files::page_request;
 use super::links::role_dto;
 use super::prelude::*;
+use super::thumbnails::link_answer;
 use crate::auth::PublicToken;
 use crate::conventions::{PageTokens, QueryBinding};
 use crate::state::AppState;
@@ -73,8 +74,12 @@ pub(crate) async fn open_link(
             .next
             .map(|c| tokens.sign(tenant, &binding, &c, now))
             .transpose()?,
-        children: children.items.iter().map(public_node).collect(),
-        ..share_dto(&opened)
+        children: children
+            .items
+            .iter()
+            .map(|node| public_node(s, &opened.link, node))
+            .collect(),
+        ..share_dto(s, &opened)
     };
     let mut response = Json(share).into_response();
     response
@@ -117,6 +122,39 @@ pub(crate) async fn download_link_content(
     Ok(response)
 }
 
+/// View a file's thumbnail through a share link without a download cap.
+///
+/// The link's own checks apply as for a download (password, expiry, subtree, the creator's
+/// access). A link with a download cap shows none: 404 `no_thumbnail`. A view neither counts as
+/// a download nor writes an audit entry. 202 with `Retry-After` while it is being made; never
+/// stored by caches.
+#[utoipa::path(
+    get,
+    path = "/v1/s/{token}/thumbnail",
+    tag = "links",
+    operation_id = "getLinkThumbnail",
+    params(
+        ("token" = String, Path, description = "The link's token"),
+        ("rustdrive-link-password" = Option<String>, Header, description = "The link's password, if it has one"),
+        PublicContentQuery,
+    ),
+    responses(
+        (status = 200, description = "The thumbnail", body = Binary, content_type = "image/jpeg"),
+        (status = 202, description = "Being made: ask again after `Retry-After` seconds",
+            headers(("Retry-After" = u32, description = "Seconds to wait"))),
+        (status = "default", description = "Error", body = Problem, content_type = "application/problem+json"),
+    ),
+)]
+pub(crate) async fn link_thumbnail(
+    State(app): State<AppState>,
+    token: PublicToken,
+    ApiQuery(query): ApiQuery<PublicContentQuery>,
+) -> ApiResult<Response> {
+    let s = &link_services(&app, &token).await?;
+    let answer = uc::thumbnail_through_link(s, &link_request(s, token, query.node_id)).await?;
+    link_answer(s, answer).await
+}
+
 /// The services of the shard holding the link, or the answer to an unknown token.
 async fn link_services(app: &AppState, token: &PublicToken) -> Result<TenantServices, AppError> {
     match app
@@ -141,12 +179,12 @@ fn link_request(s: &TenantServices, token: PublicToken, node: Option<Uuid>) -> L
 }
 
 /// The share without its children.
-fn share_dto(opened: &OpenedLink) -> PublicShare {
+fn share_dto(s: &Services, opened: &OpenedLink) -> PublicShare {
     let link = &opened.link;
     PublicShare {
         role: role_dto(link.role),
         root_id: link.node.as_uuid(),
-        node: public_node(&opened.node),
+        node: public_node(s, link, &opened.node),
         children: Vec::new(),
         next_page_token: None,
         downloads_left: link
@@ -156,7 +194,7 @@ fn share_dto(opened: &OpenedLink) -> PublicShare {
     }
 }
 
-fn public_node(node: &Node) -> PublicNode {
+fn public_node(s: &Services, link: &ShareLink, node: &Node) -> PublicNode {
     PublicNode {
         id: node.id.as_uuid(),
         name: node.name.as_str().to_owned(),
@@ -168,5 +206,6 @@ fn public_node(node: &Node) -> PublicNode {
         mime_type: node.mime_type.clone(),
         size: node.size,
         modified_at: node.updated_at,
+        has_thumbnail: uc::link_offers_thumbnail(s, link, node),
     }
 }

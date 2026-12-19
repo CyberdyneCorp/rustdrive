@@ -2,6 +2,7 @@
 
 use axum::http::StatusCode;
 use rustdrive_application::usecases::download::testing::seed_file;
+use rustdrive_application::usecases::thumbnails::testing::{make_thumbnail, seed_photo};
 use rustdrive_application::usecases::tree::trash_node;
 use rustdrive_domain::{Node, NodeKind};
 
@@ -278,4 +279,26 @@ async fn max_keys_zero_lists_nothing_and_negative_is_refused() {
         )
         .await;
     assert_eq!(reply.status, StatusCode::BAD_REQUEST);
+}
+
+/// Thumbnails are not objects (thumbnails TH14, task 4.3): making one leaves every listing as
+/// it was.
+#[tokio::test]
+async fn thumbnails_leave_listings_unchanged() {
+    let h = Harness::new().await;
+    sample(&h).await;
+    let photo = seed_photo(&h.world, &h.root, "photo.png").await;
+    let flat: &[(&str, &str)] = &[];
+    let nested: &[(&str, &str)] = &[("delimiter", "/")];
+    let mut before = Vec::new();
+    for params in [flat, nested] {
+        before.push(list(&h, &h.alice, "personal", params).await.text());
+    }
+    assert!(before[0].contains("<Key>photo.png</Key>"), "{}", before[0]);
+
+    make_thumbnail(&h.world, &h.alice_ctx(), photo.node.id).await;
+    for (params, before) in [flat, nested].into_iter().zip(before) {
+        let after = list(&h, &h.alice, "personal", params).await.text();
+        assert_eq!(after, before);
+    }
 }

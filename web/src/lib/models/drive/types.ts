@@ -47,7 +47,8 @@ export const FILE_PROPERTIES = [
 	'shortcutTargetId',
 	'createdBy',
 	'createdAt',
-	'modifiedAt'
+	'modifiedAt',
+	'hasThumbnail'
 ] as const;
 
 /**

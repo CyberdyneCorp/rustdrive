@@ -97,7 +97,7 @@ pub(crate) fn version_tag(version: &Version) -> EntityTag {
 }
 
 /// `If-None-Match` matches and no `If-Match` needs the middleware's precedence.
-fn is_not_modified(headers: &HeaderMap, current: &EntityTag) -> bool {
+pub(crate) fn is_not_modified(headers: &HeaderMap, current: &EntityTag) -> bool {
     !headers.contains_key(IF_MATCH)
         && headers
             .get(IF_NONE_MATCH)
@@ -106,7 +106,7 @@ fn is_not_modified(headers: &HeaderMap, current: &EntityTag) -> bool {
             .is_some_and(|c| c.matches_weak(current))
 }
 
-fn not_modified(tag: EntityTag) -> Response {
+pub(crate) fn not_modified(tag: EntityTag) -> Response {
     let mut response = StatusCode::NOT_MODIFIED.into_response();
     let headers = response.headers_mut();
     headers.insert(ETAG, tag.header_value());

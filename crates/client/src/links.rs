@@ -23,7 +23,10 @@ use crate::files::file_path;
 
 /// Adds `Rustdrive-Link-Password` when a password is given, marked sensitive like the bearer
 /// token so it stays out of `Debug` output and HTTP/2 header compression tables.
-fn link_password(builder: RequestBuilder, password: Option<&str>) -> Result<RequestBuilder> {
+pub(crate) fn link_password(
+    builder: RequestBuilder,
+    password: Option<&str>,
+) -> Result<RequestBuilder> {
     let Some(password) = password else {
         return Ok(builder);
     };

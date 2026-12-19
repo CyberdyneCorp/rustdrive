@@ -78,6 +78,7 @@ mod tests {
             trashed: false,
             trashed_at: None,
             confidential: false,
+            has_thumbnail: false,
             created_by: "alice".into(),
             created_at: OffsetDateTime::UNIX_EPOCH,
             modified_at: OffsetDateTime::UNIX_EPOCH,

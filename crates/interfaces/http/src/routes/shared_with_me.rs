@@ -3,6 +3,7 @@
 
 use rustdrive_api_types::PageQuery;
 use rustdrive_api_types::sharing::{SharedItem, SharedWithMeList};
+use rustdrive_application::Services;
 use rustdrive_application::usecases::sharing::shared_with_me::{self as uc, SharedNode};
 use rustdrive_application::usecases::tree::NodeView;
 
@@ -41,17 +42,21 @@ pub(crate) async fn list_shared_with_me(
             .map(|c| tokens.sign(ctx.tenant, &binding, &c, now))
             .transpose()?,
         truncated: shared.truncated,
-        items: shared.items.into_iter().map(item_dto).collect(),
+        items: shared
+            .items
+            .into_iter()
+            .map(|item| item_dto(&services, item))
+            .collect(),
     }))
 }
 
-fn item_dto(shared: SharedNode) -> SharedItem {
+fn item_dto(services: &Services, shared: SharedNode) -> SharedItem {
     let view = NodeView {
         node: shared.node,
         starred: shared.starred,
     };
     SharedItem {
-        file: file_dto(&view),
+        file: file_dto(services, &view),
         role: role_dto(shared.role),
         via: subject_type(shared.via),
         shared_by: Some(shared.shared_by.as_str().to_owned()),

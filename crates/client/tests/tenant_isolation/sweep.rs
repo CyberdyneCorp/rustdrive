@@ -528,6 +528,11 @@ impl Attacker {
                 Expect::NotFound,
                 read_some(own_with_their_version).await,
             ),
+            not_found(
+                "getFileThumbnail",
+                "A's file",
+                c.file_thumbnail(a.file, None).await,
+            ),
         ]
     }
 

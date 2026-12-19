@@ -36,6 +36,7 @@ mod pagination;
 pub mod resume;
 mod search;
 mod sharing;
+mod thumbnails;
 mod uploads;
 mod versions;
 // Phase 4a.
@@ -57,4 +58,5 @@ pub use files::{PartialFile, PartialFileList};
 pub use pagination::{Page, collect_all};
 pub use publishing::{ArchiveOutcome, PublishOutcome};
 pub use rustdrive_api_types as types;
+pub use thumbnails::Thumbnail;
 pub use uploads::{ChunkAck, NewUpload, TusCapabilities, UploadOffset};

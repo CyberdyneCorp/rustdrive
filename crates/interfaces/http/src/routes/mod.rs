@@ -32,6 +32,7 @@ pub(crate) mod permissions;
 pub(crate) mod request_public;
 pub(crate) mod share_public;
 pub(crate) mod shared_with_me;
+pub(crate) mod thumbnails;
 pub(crate) mod trash;
 pub(crate) mod uploads;
 pub(crate) mod versions;
@@ -274,6 +275,7 @@ fn sharing(api: Api) -> Api {
 fn public_links_and_requests(api: Api) -> Api {
     api.routes(routes!(share_public::open_link))
         .routes(routes!(share_public::download_link_content))
+        .routes(routes!(share_public::link_thumbnail))
         .routes(routes!(request_public::open_file_request))
         .routes(routes!(request_public::upload_to_file_request))
 }
@@ -301,6 +303,7 @@ fn files(api: Api) -> Api {
         ))
         .routes(routes!(files::copy_file))
         .routes(routes!(content::download))
+        .routes(routes!(thumbnails::file_thumbnail))
         .routes(routes!(trash::trash_file))
         .routes(routes!(trash::restore_file))
         .routes(routes!(trash::list_trash, trash::empty_trash))

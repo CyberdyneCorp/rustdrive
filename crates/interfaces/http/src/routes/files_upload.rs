@@ -6,6 +6,7 @@ use axum::http::HeaderMap;
 use axum::http::header::{CONTENT_LENGTH, CONTENT_TYPE};
 use futures::TryStreamExt;
 use rustdrive_api_types::files::{File, FileKind, SimpleUploadQuery};
+use rustdrive_application::Services;
 pub(crate) use rustdrive_application::metrics::Interface;
 use rustdrive_application::metrics::count_upload;
 use rustdrive_application::ports::blob_store::{BlobError, ByteStream};
@@ -41,7 +42,10 @@ pub(crate) async fn upload_file(
         .and_then(|v| v.parse().ok());
     let uploaded = uc::simple_upload_declared(&services, &ctx, cmd, declared).await?;
     let tag = EntityTag::for_revision(uploaded.node.id.as_uuid(), uploaded.node.revision);
-    Ok((StatusCode::CREATED, Tagged(tag, Json(file_dto(uploaded)))))
+    Ok((
+        StatusCode::CREATED,
+        Tagged(tag, Json(file_dto(&services, uploaded))),
+    ))
 }
 
 /// The content's MIME type: the request's `Content-Type` as sent, or `application/octet-stream`.
@@ -65,7 +69,8 @@ pub(crate) fn counted(interface: Interface, body: Body) -> ByteStream {
 
 /// The file an upload wrote, as the API shows it.
 // TODO(W3-TREE): merge with the tree stream's node mapping once both have landed.
-fn file_dto(uploaded: Uploaded) -> File {
+fn file_dto(services: &Services, uploaded: Uploaded) -> File {
+    let has_thumbnail = services.settings.thumbnails.offers(&uploaded.node);
     let Uploaded { node, starred, .. } = uploaded;
     let Node {
         id,
@@ -109,6 +114,7 @@ fn file_dto(uploaded: Uploaded) -> File {
         trashed: trash.is_some(),
         trashed_at: trash.map(|t| t.at),
         confidential,
+        has_thumbnail,
         created_by: created_by.as_str().to_owned(),
         created_at,
         modified_at: updated_at,

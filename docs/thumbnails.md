@@ -78,7 +78,7 @@ The `ThumbnailRenderer` port (`crates/application/src/ports/thumbnail_renderer.r
 
 ## When a thumbnail is made
 
-Nothing happens at upload. The first time somebody who may read a file asks for its thumbnail, the answer is the picture if there is one; otherwise a `thumbnail` job is queued, one per content and size however many ask, and the answer is "pending" (202 with `Retry-After` over REST). Files stored before the upgrade are handled the same way, so there is no backfill. A file waiting for its virus scan cannot be looked up, so it is first decoded once its scan passes.
+Nothing happens at upload. The first time somebody who may read a file asks for its thumbnail, the answer is the picture if there is one; otherwise a `thumbnail` job is queued, one per content and size however many ask, and the answer is "pending" (202 with `Retry-After` over REST: [files](api/files.md#thumbnails), [share links](api/share-links.md#thumbnails)). Files stored before the upgrade are handled the same way, so there is no backfill. A file waiting for its virus scan cannot be looked up, so it is first decoded once its scan passes.
 
 A thumbnail belongs to the content, not to the file: copies, restored versions and identical uploads share it, and a copy is served at once. The request checks access exactly as a download does: 404 with an audited denial without read access, 410 `content_destroyed` after a shred. A readable file without a thumbnail answers 404 `no_thumbnail`: it does not qualify (its declared type, or for a generic type its extension, is not one of the four formats, or it is over the size limit), thumbnails are off, its decode was refused, or a failure is within its hour.
 

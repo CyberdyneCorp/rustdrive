@@ -114,6 +114,12 @@ impl ShareLink {
         }
     }
 
+    /// Whether the link shows thumbnails: only without a download cap, since a 512-pixel
+    /// picture is a usable copy that would not count (thumbnails TH10).
+    pub fn gives_thumbnails(&self) -> bool {
+        self.max_downloads.is_none()
+    }
+
     pub fn has_password(&self) -> bool {
         self.password_hash.is_some()
     }
@@ -220,6 +226,16 @@ mod tests {
         assert_eq!(l.may_download(), Ok(()));
         l.downloads = 3;
         assert_eq!(l.may_download(), Err(LinkGone::DownloadCapReached));
+    }
+
+    #[test]
+    fn only_a_link_without_a_cap_gives_thumbnails() {
+        let mut l = link();
+        assert!(l.gives_thumbnails());
+        l.max_downloads = Some(3);
+        assert!(!l.gives_thumbnails(), "a cap, downloads left");
+        l.downloads = 3;
+        assert!(!l.gives_thumbnails(), "a cap, none left");
     }
 
     #[test]

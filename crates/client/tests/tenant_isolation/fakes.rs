@@ -3,6 +3,7 @@
 
 use rustdrive_application::fakes::{FakeAuthenticator, FakeWorld, test_tenant};
 use rustdrive_application::ports::Clock;
+use rustdrive_application::usecases::thumbnails::testing as thumbnails;
 use rustdrive_application::usecases::upload::testing::{provision_keys, provision_tenant_keys};
 use rustdrive_domain::{
     Drive, DriveId, DriveKind, NewNode, Node, NodeId, NodeKind, NodeName, Scope, SubjectId,
@@ -23,7 +24,9 @@ pub(crate) struct FakeStack {
 
 impl FakeStack {
     pub(crate) async fn new() -> Self {
-        let world = FakeWorld::new();
+        let mut world = FakeWorld::new();
+        // Thumbnails on, so their route runs its whole path for an outsider.
+        thumbnails::turn_on(&mut world);
         provision_keys(&world).await;
         world.personal_drive("alice").await;
         world.personal_drive("mallory").await;

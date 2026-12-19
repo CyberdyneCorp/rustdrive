@@ -34,10 +34,10 @@ Release 1 is groups 1 to 6, release 2 group 7. **Wave A:** groups 1 and 2 in par
 
 ## 4. REST
 
-- [ ] 4.1 `GET /v1/files/{id}/thumbnail`, `hasThumbnail` on files, OpenAPI and the Rust client; verify route tests for 200, 202 with `Retry-After`, 304 without a storage read, 403, 404 (both kinds) and 410, the headers of TH9, the authz matrix and the isolation sweep
-- [ ] 4.2 `GET /v1/s/{token}/thumbnail` and `hasThumbnail` on public nodes; verify password, expiry, outside the subtree, a lost creator, `no-store`, no thumbnail on a capped link, and an unchanged download count and audit log after a view
-- [ ] 4.3 Verify that the feed, SSE and webhooks carry nothing about thumbnails, and that S3 and WebDAV listings are unchanged
-- [ ] 4.4 Docs: `docs/api/files.md`, `docs/api/share-links.md`
+- [x] 4.1 `GET /v1/files/{id}/thumbnail`, `hasThumbnail` on files, OpenAPI and the Rust client; verify route tests for 200, 202 with `Retry-After`, 304 without a storage read, 403, 404 (both kinds) and 410, the headers of TH9, the authz matrix and the isolation sweep
+- [x] 4.2 `GET /v1/s/{token}/thumbnail` and `hasThumbnail` on public nodes; verify password, expiry, outside the subtree, a lost creator, `no-store`, no thumbnail on a capped link, and an unchanged download count and audit log after a view
+- [x] 4.3 Verify that the feed, SSE and webhooks carry nothing about thumbnails, and that S3 and WebDAV listings are unchanged
+- [x] 4.4 Docs: `docs/api/files.md`, `docs/api/share-links.md`
 
 ## 5. Web and TUI
 

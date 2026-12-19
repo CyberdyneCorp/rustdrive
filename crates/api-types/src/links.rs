@@ -88,7 +88,8 @@ pub struct PublicShareQuery {
     pub page_token: Option<String>,
 }
 
-/// `GET /v1/s/{token}/content`: which file of the linked subtree to download.
+/// `GET /v1/s/{token}/content` and `GET /v1/s/{token}/thumbnail`: which file of the linked
+/// subtree to download, or to show the thumbnail of.
 #[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize, IntoParams)]
 #[serde(rename_all = "camelCase")]
 #[into_params(parameter_in = Query, rename_all = "camelCase")]
@@ -108,6 +109,10 @@ pub struct PublicNode {
     pub size: u64,
     #[serde(with = "time::serde::rfc3339")]
     pub modified_at: OffsetDateTime,
+    /// Whether `GET /v1/s/{token}/thumbnail` may be asked for this node: never on a link with
+    /// a download cap.
+    #[serde(default)]
+    pub has_thumbnail: bool,
 }
 
 /// `GET /v1/s/{token}`: the requested node and, for a folder, one page of its children.

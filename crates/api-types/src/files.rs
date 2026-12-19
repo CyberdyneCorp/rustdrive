@@ -19,6 +19,10 @@ pub enum FileKind {
 }
 
 /// A file, folder or shortcut. With `fields=`, only the requested properties are present.
+#[expect(
+    clippy::struct_excessive_bools,
+    reason = "the wire shape: independent flags of the API's file resource"
+)]
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, ToSchema)]
 #[serde(rename_all = "camelCase")]
 pub struct File {
@@ -44,6 +48,10 @@ pub struct File {
     pub trashed_at: Option<OffsetDateTime>,
     /// Folders only: uploads below it use random keys and never dedup.
     pub confidential: bool,
+    /// Whether `GET /v1/files/{fileId}/thumbnail` may be asked: thumbnails are on and the
+    /// file's type and size qualify. A promise of an attempt, not of a picture.
+    #[serde(default)]
+    pub has_thumbnail: bool,
     pub created_by: String,
     #[serde(with = "time::serde::rfc3339")]
     pub created_at: OffsetDateTime,
