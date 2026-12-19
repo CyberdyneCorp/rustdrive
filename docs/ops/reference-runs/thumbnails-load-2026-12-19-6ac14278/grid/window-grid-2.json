@@ -1,0 +1,23 @@
+{
+  "mode": "grid",
+  "start": 1797657643.223788,
+  "end": 1797657943.2346308,
+  "load": {
+    "uploads": 567,
+    "upload_errors": 0,
+    "scans": 274,
+    "scan_errors": 0
+  },
+  "grid": {
+    "tiles": 500,
+    "pictures": 500,
+    "fill_seconds": 65.87,
+    "median_tile_seconds": 32.75,
+    "shown_by_web_grid": 130,
+    "answers": {
+      "202": 3067,
+      "200": 500
+    },
+    "requests": 3567
+  }
+}

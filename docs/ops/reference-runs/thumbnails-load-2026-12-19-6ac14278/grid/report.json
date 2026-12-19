@@ -1,0 +1,102 @@
+{
+  "kinds": {
+    "thumbnail": {
+      "grid": {
+        "p50": 29.416,
+        "p95": 55.07,
+        "max": 58.002,
+        "jobs": [
+          500,
+          500,
+          500
+        ]
+      }
+    },
+    "virus_scan": {
+      "baseline": {
+        "p50": 0.391,
+        "p95": 0.728,
+        "max": 1.005,
+        "jobs": [
+          274,
+          275,
+          273
+        ]
+      },
+      "grid": {
+        "p50": 0.295,
+        "p95": 0.439,
+        "max": 1.003,
+        "jobs": [
+          274,
+          274,
+          272
+        ]
+      },
+      "waits_longer": false
+    },
+    "webhook.deliver": {
+      "baseline": {
+        "p50": 0.843,
+        "p95": 1.0,
+        "max": 1.031,
+        "jobs": [
+          1114,
+          1115,
+          1115
+        ]
+      },
+      "grid": {
+        "p50": 0.72,
+        "p95": 0.996,
+        "max": 1.031,
+        "jobs": [
+          1114,
+          1114,
+          1111
+        ]
+      },
+      "waits_longer": false
+    }
+  },
+  "grid": [
+    {
+      "tiles": 500,
+      "pictures": 500,
+      "fill_seconds": 65.86,
+      "median_tile_seconds": 32.75,
+      "shown_by_web_grid": 130,
+      "answers": {
+        "202": 3072,
+        "200": 500
+      },
+      "requests": 3572
+    },
+    {
+      "tiles": 500,
+      "pictures": 500,
+      "fill_seconds": 65.87,
+      "median_tile_seconds": 32.75,
+      "shown_by_web_grid": 130,
+      "answers": {
+        "202": 3067,
+        "200": 500
+      },
+      "requests": 3567
+    },
+    {
+      "tiles": 500,
+      "pictures": 500,
+      "fill_seconds": 66.01,
+      "median_tile_seconds": 32.91,
+      "shown_by_web_grid": 131,
+      "answers": {
+        "202": 3058,
+        "200": 500
+      },
+      "requests": 3558
+    }
+  ],
+  "passed": true,
+  "all_pictures_made": true
+}

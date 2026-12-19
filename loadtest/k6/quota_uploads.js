@@ -2,7 +2,10 @@
 // same usage counter, so this is where a hot counter row would show. Each virtual user uploads
 // into a folder of its own, because uploads into one folder already wait for each other on the
 // folder's row. The report's `upload_p95_ms` is compared between runs with and without a plan
-// table by loadtest/local/quota-overhead.sh; 5xx answers and failed checks are targets here.
+// table by loadtest/local/quota-overhead.sh, and with thumbnails on and off by
+// loadtest/local/thumbnail-load.sh; 5xx answers and failed checks are targets here. The
+// profile's `seed.upload_ext` names the files (`bin` by default; `jpg` makes them qualify for a
+// thumbnail).
 
 import http from 'k6/http';
 import { fail, sleep } from 'k6';
@@ -16,6 +19,7 @@ import { tenant } from './lib/tenants.js';
 const CHECKED = ['max_5xx', 'max_failed_checks'];
 const load = settings.profile.load.quota_uploads;
 const body = freshBody(settings.profile.seed.upload_kib);
+const ext = settings.profile.seed.upload_ext || 'bin';
 
 export const options = Object.assign(
   { setupTimeout: '180s' },
@@ -48,7 +52,7 @@ export function upload(folders) {
   if (__ITER === 0) {
     sleep(__VU / load.vus);
   }
-  uploadFile(folders[__VU - 1], `${__ITER}.bin`, body(__ITER));
+  uploadFile(folders[__VU - 1], `${__ITER}.${ext}`, body(__ITER));
 }
 
 export const handleSummary = summaryWriter('quota_uploads', CHECKED);

@@ -1,0 +1,2 @@
+[{"kind":"virus_scan","jobs":273,"p50":0.174,"p95":0.728,"max":1.016}, 
+ {"kind":"webhook.deliver","jobs":1115,"p50":0.843,"p95":1.000,"max":1.028}]

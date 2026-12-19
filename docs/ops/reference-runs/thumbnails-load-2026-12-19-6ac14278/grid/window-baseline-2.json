@@ -1,0 +1,12 @@
+{
+  "mode": "baseline",
+  "start": 1797657944.645101,
+  "end": 1797658244.653035,
+  "load": {
+    "uploads": 568,
+    "upload_errors": 0,
+    "scans": 275,
+    "scan_errors": 0
+  },
+  "grid": null
+}

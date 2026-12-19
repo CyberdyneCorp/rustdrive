@@ -154,6 +154,34 @@ cargo run --release -p rustdrive-thumbnails-wasmtime --example thumbnail_bench 5
 
 The run's directory holds the command used to limit the container and the table it printed.
 
+## Thumbnail load
+
+Thumbnails are made on first view by a `thumbnail` job ([thumbnails.md](../../thumbnails.md)). Task 6.2 of the change `thumbnails-previews` checks what they cost everything else (design TH13): uploads must not slow down, and while a folder of photos fills in, no other kind of job may wait longer than without it.
+
+| Target | Limit | Where it is measured |
+| --- | --- | --- |
+| p95 upload time with thumbnails on against off | at most 2 % more | `loadtest/local/thumbnail-load.sh uploads`: 200 concurrent uploads of 16 KiB files named `.jpg` (`loadtest/k6/quota_uploads.js`, `loadtest/thresholds/thumbnails.json`), 60 s per run, alternating, a fresh cluster and database each time; the median of the runs' p95 |
+| Wait of every other job kind while a folder of 500 photos is opened | p95 not longer than without the folder | `loadtest/local/thumbnail-load.sh grid`: one `api,worker` node with clamd scanning file-request uploads and a webhook delivering every event; per round 500 distinct 12 MP JPEGs, then a "baseline" and a "grid" window in alternating order (`loadtest/local/thumbnail_grid.py`); the median over the rounds of each kind's p95 wait |
+
+A job's wait is the time from its `run_at` to the claim of the attempt; `jobs` keeps no claim time, so the run adds a trigger to its throwaway database that records each claim (`loadtest_job_claims`). In both windows the driver makes about two small uploads a second (each a `file.created` delivery) and one 1 MiB file-request upload a second (a `virus_scan` job, then a delivery when the file is released). In the grid window it also opens the folder 5 s in: every tile asks for its thumbnail, six requests at a time, a pending tile again after 1, 2, 4 and 8 s as the web grid does, and then every 8 s until all 500 pictures are there.
+
+```bash
+cargo build --locked --release --target wasm32-unknown-unknown \
+  --manifest-path crates/adapters/thumbnails-wasmtime/guest/Cargo.toml
+export RUSTDRIVE_THUMBNAIL_MODULE=$PWD/crates/adapters/thumbnails-wasmtime/guest/target/wasm32-unknown-unknown/release/rustdrive_thumbnailer.wasm
+cargo build --release -p rustdrive --bin rustdrive --example test_issuer
+scripts/fetch_ops_tools.sh k6 && export PATH="$PWD/.compat/tools/bin:$PATH"
+export LOADTEST_ADMIN_DATABASE_URL=postgres://rustdrive:rustdrive@127.0.0.1:25432/rustdrive
+export LOADTEST_BLOB_ENDPOINT=http://127.0.0.1:29000
+export LOADTEST_CLAMD_ADDR=$(scripts/start_test_clamd.sh rustdrive-thumbnail-clamd 23310)
+export LOADTEST_PHOTO=photo.jpg      # any JPEG; 500 copies are made, each with its own comment
+run=docs/ops/reference-runs/thumbnails-load-$(date -u +%Y-%m-%d)-$(git rev-parse --short HEAD)
+loadtest/local/thumbnail-load.sh uploads "$run/uploads" 6
+loadtest/local/thumbnail-load.sh grid "$run/grid" 3
+```
+
+Each directory's `report.json` holds the verdict; `grid` also keeps every window's load and fill times, the waits per kind and the claims themselves (`claims-<round>.csv`).
+
 ## Runs
 
 | Run | Commit | Where | Result |
@@ -161,5 +189,6 @@ The run's directory holds the command used to limit the container and the table 
 | [Quota overhead, 16 December 2026](quotas-2026-12-16-c8006e04/report.json) | `c8006e04` | Nightly run 49709025039, GitHub-hosted runner | Passed. Median p95 2,154 ms with quotas and 2,249 ms without (-4.2 %, within the spread of the runs), no 5xx answer, no failed check |
 | [Deletion gate overhead, 16 December 2026](retention-2026-12-16-ec2aad88/report.json) | `ec2aad88` | Laptop (Apple M2 Max, PostgreSQL 17.12 in Docker), shared with other work | Passed. Files: +2.1 % with no hold (runs from -4.4 to +3.2 %), +9.1 % with a held folder (+7.1 to +9.7 %), +16.7 % with a held user (+15.0 to +21.4 %). Folders only: +6.5 % (+5.5 to +9.2 %), +19.1 % (+15.2 to +21.1 %), +27.6 % (+25.9 to +30.4 %). The report shows no limit for the held user: it was added to the test after this run |
 | [Thumbnail decoding, 18 December 2026](thumbnails-2026-12-18-f543cbf1/results.md) | `f543cbf1` | Laptop (Apple M2 Max, Docker limited to 2 CPUs and 2 GiB), shared with other work | Passed. 12 MP JPEG 0.16 s and 42 MiB; 48 MP 0.61 s and 166 MiB; a 48 MP progressive JPEG over the 256 MiB limit (`memory`); the 30,000 x 30,000 PNG bomb refused in under 1 ms. Not yet on an amd64 server |
+| [Thumbnail load, 19 December 2026](thumbnails-load-2026-12-19-6ac14278/results.md) | `6ac14278` | Laptop (Apple M2 Max, PostgreSQL 17.12 and RustFS in Docker, clamd with the EICAR-only database), shared with other work | Passed. Uploads: median p95 3,742 ms on and 3,926 ms off (-4.7 %; runs from 2.1 to 4.6 s, so a 2 % cost is below what this machine resolves), no 5xx. 500 photos of 12 MP: all made in 66 s, 130 shown by the web grid at once; median p95 waits `virus_scan` 0.44 s with the folder against 0.73 s without, `webhook.deliver` 1.00 s against 1.00 s. A trial on the machine at load average 200 to 350 (not counted) held other jobs back up to 60 s |
 
 No phase-7 reference-cluster run yet.
