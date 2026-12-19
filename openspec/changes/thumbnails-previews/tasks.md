@@ -41,8 +41,8 @@ Release 1 is groups 1 to 6, release 2 group 7. **Wave A:** groups 1 and 2 in par
 
 ## 5. Web and TUI
 
-- [ ] 5.1 (5a) Web: a thumbnail service and `ThumbnailsVM` (visible tiles, six at a time, waiting and giving up, `blob:` URLs released); verify with fake timers and services, including a folder left while requests run
-- [ ] 5.2 (5a) Web: grid tile, preview placeholder and over-limit picture, public link page; verify Testing Library tests for empty `alt`, unchanged accessible names, the icon on failure and no layout shift, and an axe check of the grid
+- [x] 5.1 (5a) Web: a thumbnail service and `ThumbnailsVM` (visible tiles, six at a time, waiting and giving up, `blob:` URLs released); verify with fake timers and services, including a folder left while requests run
+- [x] 5.2 (5a) Web: grid tile, preview placeholder and over-limit picture, public link page; verify Testing Library tests for empty `alt`, unchanged accessible names, the icon on failure and no layout shift, and an axe check of the grid
 - [ ] 5.3 (5a) Playwright stack flow: upload a photo, open the grid, see the picture; a public link with and without a cap; verify in the web stack job
 - [ ] 5.4 (5b) TUI preview: the thumbnail for large, WebP and GIF files; verify replay snapshots with cells, with `--images off`, and for a file that has none
 - [ ] 5.5 Docs: `docs/tui.md`, README screenshot

@@ -17,6 +17,7 @@
 <script lang="ts">
 	import { untrack } from 'svelte';
 	import type { DriveFile } from '$lib/models/drive/types';
+	import { browserObjectUrls } from '$lib/models/preview/content';
 	import { PUBLISH_SITE } from '$lib/models/sites/types';
 	import { DriveBrowserVM } from '$lib/viewmodels/drive/DriveBrowserVM.svelte';
 	import { DriveFolderTreeVM } from '$lib/viewmodels/drive/DriveFolderTreeVM.svelte';
@@ -26,6 +27,7 @@
 	import { SearchVM } from '$lib/viewmodels/search/SearchVM.svelte';
 	import { LinkManagerVM } from '$lib/viewmodels/links/LinkManagerVM.svelte';
 	import { ShareDialogVM } from '$lib/viewmodels/share/ShareDialogVM.svelte';
+	import { ThumbnailsVM } from '$lib/viewmodels/thumbnails/ThumbnailsVM.svelte';
 	import { VersionHistoryVM } from '$lib/viewmodels/versions/VersionHistoryVM.svelte';
 	import { browserClipboard } from '../share/browserClipboard';
 	import DriveBrowserView from './DriveBrowserView.svelte';
@@ -37,6 +39,7 @@
 	const browser = new DriveBrowserVM(app.drives);
 	const ops = new DriveOperationsVM(app.drives, browser, app.downloads);
 	const queue = uploadQueue();
+	const thumbnails = new ThumbnailsVM({ service: app.thumbnails, objectUrls: browserObjectUrls });
 	let versions = $state<VersionHistoryVM | null>(null);
 	let sharing = $state<{ vm: ShareDialogVM; links: LinkManagerVM } | null>(null);
 	let requests = $state<FileRequestManagerVM | null>(null);
@@ -62,9 +65,12 @@
 			labels = null;
 			storage = null;
 			publish = null;
+			// The folder being left stops asking for thumbnails at once.
+			thumbnails.reset();
 			void browser.open(drive, folder);
 		});
 	});
+	$effect(() => () => thumbnails.reset());
 
 	$effect(() => untrack(() => browser.follow(app.changes)));
 
@@ -151,4 +157,5 @@
 	{publish}
 	onOpenPublish={canPublish ? openPublish : undefined}
 	onClosePublish={() => (publish = null)}
+	{thumbnails}
 />

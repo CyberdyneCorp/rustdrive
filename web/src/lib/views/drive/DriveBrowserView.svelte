@@ -12,6 +12,7 @@
 	import type { VersionHistoryVM } from '$lib/viewmodels/versions/VersionHistoryVM.svelte';
 	import type { FileLabelsVM } from '$lib/viewmodels/labels/FileLabelsVM.svelte';
 	import type { SearchVM } from '$lib/viewmodels/search/SearchVM.svelte';
+	import type { ThumbnailsVM } from '$lib/viewmodels/thumbnails/ThumbnailsVM.svelte';
 	import ErrorPanel from '../ErrorPanel.svelte';
 	import LabelsPanel from '../labels/LabelsPanel.svelte';
 	import SearchBox from '../search/SearchBox.svelte';
@@ -69,6 +70,8 @@
 		/** Passed only to holders of drive.site.publish; offered on drives the caller manages. */
 		onOpenPublish?: () => void;
 		onClosePublish?: () => void;
+		/** The open folder's thumbnails, shown in the grid. */
+		thumbnails?: ThumbnailsVM | null;
 	}
 
 	const noop = () => undefined;
@@ -95,7 +98,8 @@
 		onCloseStorage = noop,
 		publish = null,
 		onOpenPublish,
-		onClosePublish = noop
+		onClosePublish = noop,
+		thumbnails = null
 	}: Props = $props();
 
 	const actions: ItemActions = $derived({
@@ -284,6 +288,7 @@
 					onSort={(orderBy) => void browser.sortBy(orderBy)}
 					emptyHint={canWrite ? 'Drop files here, or use Upload files.' : 'Nothing has been added here yet.'}
 					{actions}
+					{thumbnails}
 				/>
 				{#if browser.nextPageToken}
 					<div class="more"><Button onclick={() => void browser.loadMore()}>Load more</Button></div>

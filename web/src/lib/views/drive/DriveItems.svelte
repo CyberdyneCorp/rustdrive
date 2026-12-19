@@ -3,7 +3,9 @@
 	import type { DriveFile, OrderBy, SortOrder } from '$lib/models/drive/types';
 	import type { Layout } from '$lib/viewmodels/drive/DriveBrowserVM.svelte';
 	import type { DriveSelection } from '$lib/viewmodels/drive/DriveSelection.svelte';
+	import type { ThumbnailsVM } from '$lib/viewmodels/thumbnails/ThumbnailsVM.svelte';
 	import LabelChips from '../labels/LabelChips.svelte';
+	import Thumbnail from '../thumbnails/Thumbnail.svelte';
 	import EmptyState from '../ui/EmptyState.svelte';
 	import FileTypeIcon from '../ui/FileTypeIcon.svelte';
 	import Icon from '../ui/Icon.svelte';
@@ -36,6 +38,8 @@
 		emptyText?: string;
 		emptyHint?: string;
 		emptyIcon?: IconName;
+		/** Thumbnails for the grid's pictures; without it (and in the list) tiles show icons. */
+		thumbnails?: ThumbnailsVM | null;
 	}
 
 	let {
@@ -47,7 +51,8 @@
 		actions,
 		emptyText = 'This folder is empty.',
 		emptyHint = 'Drop files here, or use Upload files.',
-		emptyIcon = 'folder'
+		emptyIcon = 'folder',
+		thumbnails = null
 	}: Props = $props();
 
 	/** The item whose name is being edited. */
@@ -172,9 +177,13 @@
 	<ul class="grid">
 		{#each items as file (file.id)}
 			<li class:selected={selection.has(file.id)}>
-				<div class="tile-top">
-					{@render select(file)}
-					<FileTypeIcon {file} size={32} />
+				<div class="tile-top">{@render select(file)}</div>
+				<div class="tile-media">
+					{#if thumbnails && file.hasThumbnail}
+						<Thumbnail {file} {thumbnails} iconSize={40} />
+					{:else}
+						<FileTypeIcon {file} size={40} />
+					{/if}
 				</div>
 				{@render name(file)}
 				<span class="meta">{file.kind === 'file' ? formatSize(file.size) : 'Folder'}</span>
@@ -330,8 +339,15 @@
 	.tile-top {
 		display: flex;
 		align-items: center;
-		justify-content: space-between;
-		padding-bottom: var(--space-1);
+	}
+	/* The same box for an icon and a picture, so a loading thumbnail moves nothing. */
+	.tile-media {
+		display: grid;
+		place-items: center;
+		height: 7.5rem;
+		border-radius: var(--radius-md);
+		background: var(--color-bg);
+		overflow: hidden;
 	}
 	.meta {
 		font-size: var(--text-sm);

@@ -13,7 +13,8 @@ function problem(status: number, code: string, title: string): ApiError {
 /**
  * One share link over an in-memory tree, with the server's public rules: an unknown token or a
  * node outside the linked subtree is 404, a gone link 410, a missing or wrong password 401
- * `password_required`, and a download past the cap 410.
+ * `password_required`, and a download past the cap 410. A thumbnail is served for a node with
+ * `hasThumbnail` on a link without a cap, and is never counted as a download.
  */
 export class FakePublicShareApi implements Pick<PublicApiClient, 'shareLink' | 'request'> {
 	readonly token = 'tok';
@@ -25,7 +26,7 @@ export class FakePublicShareApi implements Pick<PublicApiClient, 'shareLink' | '
 	downloadsLeft: number | null = null;
 	gone = false;
 	pageSize = 100;
-	/** Every call, as `shareLink:<nodeId>:<password>` or `content:<nodeId>:<password>`. */
+	/** Every call, as `shareLink:<nodeId>:<password>`, `content:<nodeId>:<password>` or `thumbnail:<nodeId>:<password>`. */
 	readonly calls: string[] = [];
 	#next = 1;
 
@@ -39,10 +40,17 @@ export class FakePublicShareApi implements Pick<PublicApiClient, 'shareLink' | '
 		return node;
 	}
 
+	/** Adds a JPEG photo that has a thumbnail. */
+	addPhoto(parentId: string, name: string): PublicNode {
+		const node = { ...this.add(parentId, 'file', name, 2048), mimeType: 'image/jpeg', hasThumbnail: true };
+		this.nodes.set(node.id, node);
+		return node;
+	}
+
 	async shareLink(token: string, options: ShareLinkOptions = {}): Promise<PublicShare> {
 		this.calls.push(`shareLink:${options.nodeId ?? ''}:${options.password ?? ''}`);
-		const node = this.#resolve(token, options.password, options.nodeId);
-		const all = [...this.parents].filter(([, parent]) => parent === node.id).map(([id]) => this.nodes.get(id)!);
+		const node = this.#capped(this.#resolve(token, options.password, options.nodeId));
+		const all = [...this.parents].filter(([, parent]) => parent === node.id).map(([id]) => this.#capped(this.nodes.get(id)!));
 		const start = options.pageToken ? Number(options.pageToken) : 0;
 		const end = start + (options.pageSize ?? this.pageSize);
 		return {
@@ -59,12 +67,25 @@ export class FakePublicShareApi implements Pick<PublicApiClient, 'shareLink' | '
 		const url = new URL(subpath, 'http://fake.invalid');
 		const nodeId = url.searchParams.get('nodeId') ?? undefined;
 		const password = new Headers(init?.headers).get(LINK_PASSWORD_HEADER) ?? undefined;
+		if (scope === 's' && url.pathname === '/thumbnail') return this.#thumbnail(token, password, nodeId);
 		this.calls.push(`content:${nodeId ?? ''}:${password ?? ''}`);
 		if (scope !== 's' || url.pathname !== '/content') throw problem(404, 'not_found', 'Not found.');
 		const node = this.#resolve(token, password, nodeId);
 		if (this.downloadsLeft === 0) throw problem(410, 'link_gone', 'Gone.');
 		if (this.downloadsLeft !== null) this.downloadsLeft -= 1;
 		return new Response(`content of ${node.name}`);
+	}
+
+	#thumbnail(token: string, password: string | undefined, nodeId: string | undefined): Response {
+		this.calls.push(`thumbnail:${nodeId ?? ''}:${password ?? ''}`);
+		const node = this.#capped(this.#resolve(token, password, nodeId));
+		if (!node.hasThumbnail) throw problem(404, 'no_thumbnail', 'No thumbnail.');
+		return new Response(`jpeg of ${node.name}`, { headers: { 'content-type': 'image/jpeg' } });
+	}
+
+	/** On a link with a download cap no node has a thumbnail. */
+	#capped(node: PublicNode): PublicNode {
+		return this.downloadsLeft === null ? node : { ...node, hasThumbnail: false };
 	}
 
 	#resolve(token: string, password: string | undefined, nodeId?: string): PublicNode {
