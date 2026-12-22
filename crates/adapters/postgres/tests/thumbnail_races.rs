@@ -21,7 +21,6 @@ use rustdrive_application::usecases::keys::{KeyManager, ShredTarget};
 use rustdrive_application::usecases::tree::delete_node;
 use rustdrive_application::{ErrorCode, Services};
 use rustdrive_domain::{BlobId, Node, SubjectId, TenantId};
-use uuid::Uuid;
 
 use holds_support::{DecodeThen, Meanwhile, Stack, picture, stack};
 
@@ -88,29 +87,6 @@ async fn photo(s: &Stack, name: &str) -> (Node, BlobId) {
     (file, source)
 }
 
-/// No blob that no version uses (a picture) is readable, and every stored object is named by a
-/// row: nothing of a thumbnail is left to read.
-async fn assert_nothing_readable(s: &Stack, what: &str) {
-    let sql = "SELECT b.id FROM blobs b
-               WHERE NOT EXISTS (SELECT 1 FROM versions v
-                                 WHERE v.tenant_id = b.tenant_id AND v.blob_id = b.id)";
-    let pictures: Vec<Uuid> = sqlx::query_scalar(sql)
-        .fetch_all(s.db.pool())
-        .await
-        .unwrap();
-    for picture in pictures {
-        let readable = s.readable(BlobId::from_uuid(picture)).await;
-        assert!(!readable, "{what}: picture {picture} is readable");
-    }
-    let named: Vec<String> = sqlx::query_scalar("SELECT object_key FROM blobs")
-        .fetch_all(s.db.pool())
-        .await
-        .unwrap();
-    for key in s.store.keys() {
-        assert!(named.contains(&key), "{what}: {key} is named by no row");
-    }
-}
-
 #[tokio::test]
 async fn an_end_before_the_decode_leaves_nothing_to_make() {
     for end in ENDS {
@@ -123,7 +99,7 @@ async fn an_end_before_the_decode_leaves_nothing_to_make() {
         assert_eq!(finished, Finished::Succeeded, "{end:?}");
         assert_eq!(renderer.decodes(), 0, "{end:?}: nothing decoded");
         assert_eq!(s.thumbnails().await, 0, "{end:?}");
-        assert_nothing_readable(&s, &format!("{end:?} before")).await;
+        s.assert_nothing_derived(&format!("{end:?} before")).await;
     }
 }
 
@@ -145,7 +121,7 @@ async fn an_end_between_the_decode_and_the_commit_stores_nothing() {
             None,
             "{end:?}: nothing recorded"
         );
-        assert_nothing_readable(&s, &format!("{end:?} between")).await;
+        s.assert_nothing_derived(&format!("{end:?} between")).await;
     }
 }
 
@@ -158,7 +134,7 @@ async fn an_end_after_the_commit_makes_the_picture_unreadable() {
         assert!(s.readable(picture).await);
         ending(&s, &file, end).await;
         assert!(!s.readable(picture).await, "{end:?}");
-        assert_nothing_readable(&s, &format!("{end:?} after")).await;
+        s.assert_nothing_derived(&format!("{end:?} after")).await;
     }
 }
 
@@ -185,7 +161,8 @@ async fn an_end_at_the_same_time_leaves_nothing_readable() {
                 matches!(finished, Finished::Succeeded | Finished::Retrying(_)),
                 "{end:?} round {round}: {finished:?}"
             );
-            assert_nothing_readable(&s, &format!("{end:?} round {round}")).await;
+            s.assert_nothing_derived(&format!("{end:?} round {round}"))
+                .await;
         }
     }
 }

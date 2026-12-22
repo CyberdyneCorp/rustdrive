@@ -4,6 +4,7 @@
 //! answers 503 `unavailable`. The stream that delivers the adapter replaces the placeholder in
 //! that one file.
 
+pub mod ai;
 pub mod audit;
 pub mod auth;
 pub mod authz;

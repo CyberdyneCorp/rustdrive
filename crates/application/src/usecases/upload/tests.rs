@@ -4,17 +4,15 @@ use std::time::Duration;
 
 use bytes::Bytes;
 use rustdrive_domain::{
-    Blob, Drive, DriveId, DriveKind, EventKind, NewNode, Node, NodeId, NodeKind, NodeName,
-    SubjectId, TenantId, UploadId, UploadState, UploadTarget,
+    Blob, EventKind, Node, NodeId, NodeKind, UploadId, UploadState, UploadTarget,
 };
-use uuid::Uuid;
 
-use super::testing::{provision_keys, provision_tenant_keys, upload_bytes, upload_to};
+use super::testing::{other_tenant, provision_keys, upload_bytes, upload_to};
 use super::*;
 use crate::content::ContentKeys;
 use crate::context::RequestContext;
 use crate::error::{AppError, ErrorCode};
-use crate::fakes::{FakeSingletonLock, FakeWorld, test_tenant};
+use crate::fakes::{FakeSingletonLock, FakeWorld};
 use crate::jobs::SingletonTask;
 use crate::ports::SingletonLock;
 use crate::ports::blob_store::ByteStream;
@@ -177,51 +175,6 @@ async fn the_same_content_in_two_folders_is_one_blob_with_two_references() {
         "known content is not written again"
     );
     assert_eq!(read_file(&env.world, &second.node).await, data);
-}
-
-/// A second tenant with its own keys and a personal drive for `subject`.
-async fn other_tenant(world: &FakeWorld, subject: &str) -> (RequestContext, Node) {
-    let tenant = TenantId::from_uuid(Uuid::from_u128(0xB));
-    let at = crate::ports::Clock::now(&*world.clock);
-    let mut row = test_tenant(tenant, at);
-    row.short_id = "t1".into();
-    let drive = DriveId::from_uuid(Uuid::from_u128(0xB0));
-    let root = Node::root(
-        tenant,
-        drive,
-        NewNode {
-            id: NodeId::from_uuid(Uuid::from_u128(0xB1)),
-            kind: NodeKind::Folder,
-            name: NodeName::parse("My Drive").unwrap(),
-            created_by: SubjectId::new(subject),
-            at,
-        },
-    );
-    {
-        let state = world.uow.shared_state();
-        let mut state = state.lock().await;
-        state.tenants.tenants.insert(tenant, row);
-        state.drives.drives.insert(
-            drive,
-            Drive {
-                id: drive,
-                tenant,
-                kind: DriveKind::Personal {
-                    owner: SubjectId::new(subject),
-                },
-                name: "My Drive".into(),
-                slug: rustdrive_domain::DriveSlug::personal(drive),
-                root: root.id,
-                created_by: SubjectId::new(subject),
-                created_at: at,
-            },
-        );
-        state.tree.nodes.insert(root.id, root.clone());
-    }
-    provision_tenant_keys(world, tenant).await;
-    let mut ctx = world.ctx(subject);
-    ctx.tenant = tenant;
-    (ctx, root)
 }
 
 #[tokio::test]

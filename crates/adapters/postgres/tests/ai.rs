@@ -85,7 +85,7 @@ async fn a_withdrawal_waits_for_a_result_being_stored() {
 #[tokio::test]
 async fn the_sweep_leaves_a_moving_tenant_alone() {
     let Some((w, db)) = world().await else { return };
-    let (old, new) = (provider("gateway", "old"), provider("gateway", "new"));
+    let (old, new) = (provider("gateway", "n"), provider("gateway", "new"));
     w.give(w.b, &old, AT).await;
     let waiting = without_document(w.b, 0x201, InsightReason::GatewayDown);
     w.record_all(&[waiting]).await;

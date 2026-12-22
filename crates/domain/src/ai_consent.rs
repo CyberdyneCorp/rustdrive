@@ -75,6 +75,13 @@ impl NoticeHash {
     }
 }
 
+/// Lowercase hex, as `ai.consent_changed` records it.
+impl fmt::Display for NoticeHash {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        f.write_str(&hex::encode(self.0))
+    }
+}
+
 /// Who receives the files, as the operator describes it: what an admin consents to.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct AiProvider {

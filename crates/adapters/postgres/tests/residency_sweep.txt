@@ -4,6 +4,7 @@
 # `fenced` on the shard; the binary's `wiring::jobs` tests fail when the worker registers a
 # singleton or kind missing here. A new one is added here and to the sweep's registry, after
 # its cross-tenant queries filter on the tenant's residency (`postgres/src/residency.rs`).
+singleton ai.sweep
 singleton arweave.reconcile
 singleton audit.anchor_scan
 singleton audit.verify
@@ -27,6 +28,7 @@ singleton versions.prune
 singleton virus_scan.sweep
 singleton webhooks.dispatch
 singleton webhooks.retention
+kind ai.process
 kind arweave.poll
 kind arweave.upload
 kind audit.anchor

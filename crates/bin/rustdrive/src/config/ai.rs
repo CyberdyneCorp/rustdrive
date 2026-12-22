@@ -140,6 +140,8 @@ impl AiConfig {
             encrypted_transport: self.base_url.as_deref().is_none_or(is_https),
             max_text_bytes: self.max_text_bytes,
             daily_files_per_tenant: self.daily_files_per_tenant,
+            // The binary knows what it embeds (`crate::thumbnails::with_decoder`).
+            pictures: false,
         }
     }
 

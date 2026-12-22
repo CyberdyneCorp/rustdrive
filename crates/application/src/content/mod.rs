@@ -15,7 +15,9 @@
 //! | [`RangeSpec`] | HTTP-style byte ranges (`a-b`, `a-`, `-n`) resolved against a blob's plaintext size, with 416 |
 //! | [`reference_version`], [`release_versions`] | A version's blob reference and its bytes in the usage counters, changed together (quotas Q9) |
 //! | [`reference_thumbnail`], [`drop_thumbnails`] | A thumbnail's one reference to its picture, and the one function that ends thumbnails (thumbnails TH7, TH8) |
-//! | [`seal`], [`small_blob`], [`read_whole`] | Content held whole in memory (a thumbnail): one `put`, no staging |
+//! | [`reference_insight`], [`drop_insights`] | The same for the document of AI insights (AI pipeline AI8, AI10) |
+//! | [`drop_derived`] | Ends everything made from a content; called by whatever ends the content |
+//! | [`put_small`], [`read_whole`] | Content held whole in memory (a thumbnail, insights): one `put`, no staging |
 //! | [`read_text`] | The beginning of a UTF-8 text file, for the model gateway (AI pipeline AI6) |
 //! | [`gc`] | Blob GC: collects unreferenced blobs after a grace period and reconciles the store with the rows (phase 7) |
 //!
@@ -65,12 +67,13 @@ mod staging;
 mod tests;
 
 pub use accounting::{
-    Charge, drop_thumbnails, reference_thumbnail, reference_version, release_versions,
+    Charge, drop_derived, drop_insights, drop_thumbnails, reference_insight, reference_thumbnail,
+    reference_version, release_versions,
 };
 pub use keys::{ContentKeys, DEFAULT_KEY_TTL, WriteKeys, cipher_kind};
 pub use model_text::{TextExcerpt, TextReading, read_text};
 pub use read::{PlainStream, RangeSpec, read_plan, read_range};
-pub use small::{read_whole, seal, small_blob};
+pub use small::{put_small, read_whole};
 pub use staged_read::staged_blob;
 pub use staging::{
     MAX_SINGLE_COPY, MIN_PART_SIZE, StagedBlob, StagedParts, StagingCheckpoint, StagingWriter,

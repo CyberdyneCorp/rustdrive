@@ -9,10 +9,10 @@
 //! cascade).
 //!
 //! [`InsightRepo::waiting_due`] and [`InsightRepo::without_eligible_file`] are the work lists of
-//! the `ai.sweep` singleton: they read every tenant that is `active` on the shard.
+//! the `ai.sweep` singleton: with [`InsightRepo::count_waiting`] they read every tenant that is `active` on the shard.
 
 use async_trait::async_trait;
-use rustdrive_domain::{BlobId, Insight, KekVersion, TenantId, Timestamp};
+use rustdrive_domain::{AiProvider, BlobId, Insight, KekVersion, TenantId, Timestamp};
 
 use crate::error::AppError;
 
@@ -56,8 +56,17 @@ pub trait InsightRepo: Send {
         limit: u16,
     ) -> Result<Vec<BlobId>, AppError>;
 
-    /// The waiting records whose time has come at `now`, the longest due first, at most `limit`.
-    async fn waiting_due(&mut self, now: Timestamp, limit: u16) -> Result<Vec<Insight>, AppError>;
+    /// The waiting records whose time has come at `now`, of tenants whose consent is in force for
+    /// `provider`, the longest due first, at most `limit`.
+    async fn waiting_due(
+        &mut self,
+        provider: &AiProvider,
+        now: Timestamp,
+        limit: u16,
+    ) -> Result<Vec<Insight>, AppError>;
+
+    /// How many records of the shard are waiting, due or not (the `rustdrive_ai_waiting` gauge).
+    async fn count_waiting(&mut self) -> Result<u64, AppError>;
 
     /// The sources with a record that no eligible file holds any more, in tenant and source
     /// order after `after`, at most `limit` (deletion path P36). An eligible file is one below

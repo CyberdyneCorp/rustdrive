@@ -46,6 +46,8 @@ macro_rules! ai_contract_tests {
             a_source_may_have_insights_while_active_and_referenced,
             a_shredded_tenant_may_have_no_insights,
             waiting_records_are_due_at_their_time,
+            waiting_records_are_due_under_a_consent_in_force,
+            waiting_records_are_counted_whatever_the_consent,
             insights_no_file_holds_are_listed_by_pages,
             confidential_files_are_not_eligible,
             a_quarantined_file_is_not_eligible_and_a_trashed_one_is,
@@ -175,7 +177,10 @@ impl World {
 
     pub async fn due(&self, now: Timestamp, limit: u16) -> Vec<BlobId> {
         let mut tx = self.begin().await;
-        let due = tx.insights().waiting_due(now, limit).await;
+        let due = tx
+            .insights()
+            .waiting_due(&provider("gateway", "n"), now, limit)
+            .await;
         due.expect("waiting_due").iter().map(|i| i.source).collect()
     }
 
@@ -584,6 +589,9 @@ pub mod cases {
         ])
         .await;
         let due = AT + WAIT;
+        for tenant in [w.a, w.b] {
+            w.give(tenant, &provider("gateway", "n"), AT).await;
+        }
         assert_eq!(w.due(due - Duration::seconds(1), 10).await, []);
         let first = [blob(3), blob(0x201)];
         assert_eq!(w.due(due, 10).await, first, "both tenants' due ones");
@@ -591,6 +599,33 @@ pub mod cases {
         let hours = due + Duration::hours(2);
         assert_eq!(w.due(hours, 10).await, all, "the longest due first");
         assert_eq!(w.due(hours, 1).await, all[..1]);
+    }
+
+    /// AI15: a tenant whose consent is not in force neither sends nor takes others' places.
+    pub async fn waiting_records_are_due_under_a_consent_in_force(w: &World) {
+        let down = |tenant, source| without_document(tenant, source, InsightReason::GatewayDown);
+        w.record_all(&[down(w.a, 3), down(w.b, 0x201)]).await;
+        let due = AT + WAIT;
+        let current = provider("gateway", "n");
+        assert_eq!(w.due(due, 10).await, [], "nobody consented");
+        w.give(w.a, &current, AT).await;
+        w.give(w.b, &provider("gateway", "another"), AT).await;
+        assert_eq!(w.due(due, 10).await, [blob(3)], "b's consent lapsed");
+        w.give(w.b, &current, AT).await;
+        assert_eq!(w.due(due, 10).await, [blob(3), blob(0x201)]);
+        assert!(w.withdraw(w.a, AT).await);
+        assert_eq!(w.due(due, 10).await, [blob(0x201)], "a withdrew");
+    }
+
+    pub async fn waiting_records_are_counted_whatever_the_consent(w: &World) {
+        w.record_all(&[
+            without_document(w.a, 3, InsightReason::GatewayDown),
+            without_document(w.b, 0x201, InsightReason::GatewayBusy),
+            without_document(w.a, 4, InsightReason::BadAnswer),
+        ])
+        .await;
+        let mut tx = w.begin().await;
+        assert_eq!(tx.insights().count_waiting().await.expect("count"), 2);
     }
 
     pub async fn insights_no_file_holds_are_listed_by_pages(w: &World) {
@@ -771,7 +806,7 @@ mod tests {
     async fn the_sweep_leaves_a_moving_tenant_alone() {
         let uow = Arc::new(FakeUnitOfWork::new(Arc::new(FakeClock::default())));
         let w = World::seed(uow.clone()).await;
-        w.give(w.b, &provider("gateway", "old"), AT).await;
+        w.give(w.b, &provider("gateway", "n"), AT).await;
         let waiting = without_document(w.b, 0x201, InsightReason::GatewayDown);
         w.record_all(&[waiting]).await;
         uow.set_residency(w.b, Some(FakeResidency::Fenced)).await;

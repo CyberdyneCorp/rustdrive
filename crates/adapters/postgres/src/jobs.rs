@@ -105,18 +105,19 @@ fn is_unique_violation(err: &sqlx::Error) -> bool {
 }
 
 impl PgTx {
-    /// The same tenant's queued or running job with this kind and dedup key.
+    /// The tenant's queued or running job with this kind and dedup key.
     async fn pending_with_key(
         &mut self,
-        job: &NewJob,
+        tenant: TenantId,
+        kind: &str,
         key: &str,
     ) -> Result<Option<JobId>, AppError> {
         let id = sqlx::query_scalar!(
             r#"SELECT id FROM jobs
                WHERE tenant_id = $1 AND kind = $2 AND dedup_key = $3
                  AND state IN ('queued', 'running')"#,
-            job.tenant.as_uuid(),
-            job.kind,
+            tenant.as_uuid(),
+            kind,
             key,
         )
         .fetch_optional(self.conn())
@@ -228,13 +229,23 @@ impl JobQueue for PgTx {
                 return Ok(id);
             }
             let key = job.dedup_key.as_deref().unwrap_or_default();
-            if let Some(id) = self.pending_with_key(job, key).await? {
+            if let Some(id) = self.pending_with_key(job.tenant, &job.kind, key).await? {
                 return Ok(id);
             }
         }
         Err(AppError::conflict(
             "a job with the same deduplication key keeps changing state; retry",
         ))
+    }
+
+    async fn is_pending(
+        &mut self,
+        tenant: TenantId,
+        kind: &str,
+        dedup_key: &str,
+    ) -> Result<bool, AppError> {
+        let found = self.pending_with_key(tenant, kind, dedup_key).await?;
+        Ok(found.is_some())
     }
 
     async fn claim(&mut self, claim: &Claim<'_>) -> Result<Option<Job>, AppError> {

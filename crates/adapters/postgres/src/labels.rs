@@ -181,6 +181,25 @@ impl LabelRepo for PgTx {
         Ok(Page { items, next })
     }
 
+    async fn most_used(&mut self, tenant: TenantId, limit: u16) -> Result<Vec<Label>, AppError> {
+        let rows = sqlx::query_as!(
+            LabelRow,
+            r#"SELECT l.tenant_id, l.id, l.name, l.color, l.created_by, l.created_at
+               FROM labels l
+               LEFT JOIN (SELECT label_id, count(*) AS uses FROM node_labels
+                          WHERE tenant_id = $1 GROUP BY label_id) u ON u.label_id = l.id
+               WHERE l.tenant_id = $1
+               ORDER BY coalesce(u.uses, 0) DESC, l.id
+               LIMIT $2"#,
+            tenant.as_uuid(),
+            i64::from(limit),
+        )
+        .fetch_all(self.conn())
+        .await
+        .map_err(db_err)?;
+        labels(rows)
+    }
+
     async fn update(&mut self, label: &Label) -> Result<bool, AppError> {
         let done = sqlx::query!(
             r#"UPDATE labels SET name = $3, color = $4 WHERE tenant_id = $1 AND id = $2"#,

@@ -191,6 +191,38 @@ async fn enqueue_follows_its_transaction_and_dedups_per_tenant() {
     assert_eq!(job.unwrap().payload, serde_json::json!({"n": 1}));
 }
 
+/// A key is pending while its job is queued or runs, for its tenant and kind only.
+#[tokio::test]
+async fn a_key_is_pending_until_its_job_ended() {
+    let Some((db, _)) = fresh_db(4).await else {
+        return;
+    };
+    let (tenant, other) = (seed_tenant(&db, 0xA).await, seed_tenant(&db, 0xB).await);
+    let uow = PgUnitOfWork::new(&db);
+    let pending = async |tenant, kind: &str, key: &str| {
+        let mut tx = uow.begin().await.unwrap();
+        tx.jobs().is_pending(tenant, kind, key).await.unwrap()
+    };
+    assert!(!pending(tenant, "k", "one").await);
+    let job = NewJob {
+        dedup_key: Some("one".into()),
+        ..new_job(tenant, "k", 3)
+    };
+    enqueue(&uow, &job).await;
+    assert!(pending(tenant, "k", "one").await, "ready");
+    assert!(!pending(other, "k", "one").await, "another tenant's");
+    assert!(!pending(tenant, "j", "one").await, "another kind");
+    assert!(!pending(tenant, "k", "two").await, "another key");
+    let now = Timestamp::now_utc();
+    let claimed = claim(&uow, "w1", &limits("k", 5), now, LEASE).await;
+    assert!(pending(tenant, "k", "one").await, "running");
+    let mut tx = uow.begin().await.unwrap();
+    let done = tx.jobs().succeed(claimed.unwrap().key(), "w1", now).await;
+    assert!(done.unwrap());
+    tx.commit().await.unwrap();
+    assert!(!pending(tenant, "k", "one").await, "succeeded");
+}
+
 #[tokio::test]
 async fn racing_workers_claim_each_job_exactly_once() {
     let Some((db, _)) = fresh_db(12).await else {

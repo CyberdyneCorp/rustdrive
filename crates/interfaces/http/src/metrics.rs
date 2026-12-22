@@ -42,6 +42,7 @@ pub fn install_recorder() -> Result<PrometheusHandle, String> {
 
 /// The exporter with the contract's histogram buckets; other histograms render as summaries.
 fn builder() -> Result<PrometheusBuilder, String> {
+    use rustdrive_application::insights::metrics as insights;
     use rustdrive_application::quota::metrics as quota;
     use rustdrive_application::tenancy::moves;
     use rustdrive_application::thumbnails::metrics as thumbnails;
@@ -56,6 +57,7 @@ fn builder() -> Result<PrometheusBuilder, String> {
         (quota::DRIFT_BYTES, quota::DRIFT_BUCKETS),
         (quota::RECONCILE_SECONDS, quota::RECONCILE_BUCKETS),
         (thumbnails::DURATION, thumbnails::DURATION_BUCKETS),
+        (insights::DURATION, insights::DURATION_BUCKETS),
     ];
     buckets
         .into_iter()

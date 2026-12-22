@@ -26,18 +26,14 @@ use std::sync::Arc;
 use std::time::{Duration, Instant};
 
 use async_trait::async_trait;
-use bytes::Bytes;
 use futures::StreamExt;
 use rustdrive_domain::{
-    Blob, BlobId, BlobState, KekVersion, TenantId, Thumbnail, ThumbnailOutcome, ThumbnailReason,
-    ThumbnailSize,
+    Blob, BlobId, BlobState, TenantId, Thumbnail, ThumbnailOutcome, ThumbnailReason, ThumbnailSize,
 };
 use uuid::Uuid;
 
 use super::THUMBNAIL_KIND;
-use crate::content::{
-    ContentKeys, Dek, WriteKeys, read_range, reference_thumbnail, seal, small_blob,
-};
+use crate::content::{ContentKeys, Dek, WriteKeys, put_small, read_range, reference_thumbnail};
 use crate::error::{AppError, ErrorCode};
 use crate::jobs::{JobError, JobHandler};
 use crate::ports::blob_store::{BlobError, ByteStream};
@@ -219,14 +215,14 @@ impl ThumbnailJob {
                 self.record_without_picture(target, &record).await
             }
             Decoded::Picture(picture) => {
-                let (stored, kek) = self.put(target, &picture).await?;
+                let stored = self.put(target, &picture).await?;
                 let outcome = ThumbnailOutcome::Ready {
                     blob: stored.blob.id,
                     width: stored.width,
                     height: stored.height,
                 };
                 let record = target.record(outcome, version, self);
-                let committed = self.commit_picture(&stored.blob, kek, &record).await;
+                let committed = self.commit_picture(&stored.blob, &record).await;
                 if !matches!(committed, Ok(true)) {
                     self.discard(&stored.blob.object_key).await;
                 }
@@ -235,38 +231,16 @@ impl ThumbnailJob {
         }
     }
 
-    /// Encrypts `picture` and stores it at a random key of the tenant; returns it with the KEK
-    /// version that wraps its key.
-    async fn put(
-        &self,
-        target: &Target,
-        picture: &RenderedThumbnail,
-    ) -> Result<(Stored, KekVersion), AppError> {
+    /// Encrypts `picture` and stores it at a random key of the tenant.
+    async fn put(&self, target: &Target, picture: &RenderedThumbnail) -> Result<Stored, AppError> {
         let keys = self.write_keys(target.tenant).await?;
-        let dek = WriteKeys::random_dek()?;
-        let header = keys.header()?;
-        let sealed = Bytes::from(seal(&dek, header.clone(), &picture.jpeg)?);
-        let object_key = keys.random_object_key()?;
         let id = BlobId::from_uuid(self.ids.next());
-        let len = sealed.len() as u64;
-        let body: ByteStream = Box::pin(futures::stream::iter([Ok(sealed)]));
-        self.store.put(&object_key, body, len).await?;
-        let size = picture.jpeg.len() as u64;
-        let at = self.clock.now();
-        let blob = small_blob(
-            &keys,
-            (id, object_key),
-            &header,
-            keys.wrap_dek(&dek)?,
-            size,
-            at,
-        );
-        let stored = Stored {
+        let blob = put_small(&*self.store, &keys, id, &picture.jpeg, self.clock.now()).await?;
+        Ok(Stored {
             blob,
             width: picture.width,
             height: picture.height,
-        };
-        Ok((stored, keys.kek_version()))
+        })
     }
 
     async fn write_keys(&self, tenant: TenantId) -> Result<WriteKeys, AppError> {
@@ -276,17 +250,12 @@ impl ThumbnailJob {
 
     /// Commits the picture under the locks of TH8. `false`, and nothing changes, when the
     /// source may no longer have a thumbnail or another job recorded a picture first.
-    async fn commit_picture(
-        &self,
-        picture: &Blob,
-        kek: KekVersion,
-        record: &Thumbnail,
-    ) -> Result<bool, AppError> {
+    async fn commit_picture(&self, picture: &Blob, record: &Thumbnail) -> Result<bool, AppError> {
         let tenant = record.tenant;
         let mut tx = self.uow.begin().await?;
         if !tx
             .thumbnails()
-            .lock_source(tenant, record.source, kek)
+            .lock_source(tenant, record.source, picture.kek_version)
             .await?
         {
             return Ok(false);

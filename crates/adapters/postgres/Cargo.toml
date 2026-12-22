@@ -42,3 +42,5 @@ rustdrive-crypto.workspace = true
 tokio = { workspace = true, features = ["macros", "rt-multi-thread", "test-util"] }
 uuid.workspace = true
 time.workspace = true
+# The logs of the marker test (tests/ai_markers.rs).
+tracing-subscriber.workspace = true

@@ -4,6 +4,8 @@
 //! `usage_support` in the same test binary.
 #![allow(dead_code, reason = "each test binary uses a part of this module")]
 
+pub mod insights;
+
 use std::collections::BTreeSet;
 use std::sync::Arc;
 
@@ -83,6 +85,9 @@ pub async fn stack_on(db: TestDb) -> Stack {
     let store = Arc::new(FakeBlobStore::default());
     let graph = Arc::new(FakeRebac::default());
     let uow = Arc::new(PgUnitOfWork::new(&db));
+    let mut settings = Settings::default();
+    // Nothing is sent before the organization consents (`Stack::consent`).
+    rustdrive_application::usecases::ai::testing::turn_on(&mut settings);
     let services = Services {
         uow: uow.clone(),
         authz: Arc::new(PgAuthz::new(&db)),
@@ -98,7 +103,7 @@ pub async fn stack_on(db: TestDb) -> Stack {
         search: Arc::new(PgSearchIndex::new(&db)),
         schemas: Arc::new(JsonSchemaValidator::new()),
         routes: RoutingKeys::local(),
-        settings: Settings::default(),
+        settings,
     };
     let alice = sign_in(&services, "alice").await;
     let mut counsel = sign_in(&services, "counsel").await;
@@ -277,13 +282,15 @@ impl Stack {
     }
 
     /// Every blob's reference count is the number of versions that use it, plus one for a
-    /// thumbnail's picture, and the usage counters are the sums they count.
+    /// thumbnail's picture or the document of insights, and the usage counters are the sums they count.
     pub async fn assert_counted(&self, what: &str) {
         let off = "SELECT count(*) FROM blobs b WHERE b.refcount <>
                    (SELECT count(*) FROM versions v
                     WHERE v.tenant_id = b.tenant_id AND v.blob_id = b.id)
                    + (SELECT count(*) FROM thumbnails t
-                      WHERE t.tenant_id = b.tenant_id AND t.blob_id = b.id)";
+                      WHERE t.tenant_id = b.tenant_id AND t.blob_id = b.id)
+                   + (SELECT count(*) FROM ai_insights i
+                      WHERE i.tenant_id = b.tenant_id AND i.blob_id = b.id)";
         assert_eq!(self.number(off).await, 0, "{what}: reference counts");
         let drift = crate::usage_support::drift(&self.db.url).await;
         assert_eq!(drift, Vec::<String>::new(), "{what}: usage");
@@ -299,6 +306,7 @@ impl Stack {
             "blobs",
             "tenant_keks",
             "thumbnails",
+            "ai_insights",
             "tenant_usage",
             "user_usage",
             "relationship_outbox",
@@ -479,6 +487,29 @@ impl Stack {
         read_blob(uow, &keys, &*self.store, self.tenant(), id)
             .await
             .is_ok()
+    }
+
+    /// Nothing derived from content is left to read: no blob that no version uses (a picture, a
+    /// document) is readable, and every stored object is named by a row.
+    pub async fn assert_nothing_derived(&self, what: &str) {
+        let sql = "SELECT b.id FROM blobs b
+                   WHERE NOT EXISTS (SELECT 1 FROM versions v
+                                     WHERE v.tenant_id = b.tenant_id AND v.blob_id = b.id)";
+        let derived: Vec<Uuid> = sqlx::query_scalar(sql)
+            .fetch_all(self.db.pool())
+            .await
+            .unwrap();
+        for blob in derived {
+            let readable = self.readable(BlobId::from_uuid(blob)).await;
+            assert!(!readable, "{what}: the derived blob {blob} is readable");
+        }
+        let named: Vec<String> = sqlx::query_scalar("SELECT object_key FROM blobs")
+            .fetch_all(self.db.pool())
+            .await
+            .unwrap();
+        for key in self.store.keys() {
+            assert!(named.contains(&key), "{what}: {key} is named by no row");
+        }
     }
 
     /// How many nodes `top` has, itself included.

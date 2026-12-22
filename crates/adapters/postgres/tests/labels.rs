@@ -294,6 +294,38 @@ async fn the_catalog_is_unique_ignoring_case_and_pages_by_name() {
     assert_eq!(w.count(audited, legal.id).await, 2, "created and updated");
 }
 
+/// The catalog by use, unused labels last and ties by age: what a model is offered.
+#[tokio::test]
+async fn the_most_used_labels_come_first() {
+    let Some(w) = world().await else { return };
+    let mut ids = Vec::new();
+    for name in ["unused", "twice", "once", "unused-too"] {
+        ids.push(w.create(name).await.unwrap().id);
+    }
+    for (node, label) in [
+        (w.file.id, ids[1]),
+        (w.folder.id, ids[1]),
+        (w.file.id, ids[2]),
+    ] {
+        attach_label(&w.services, &w.alice, node, label)
+            .await
+            .unwrap();
+    }
+    let stranger = sign_in(&w.services, "other", "eve", Role::Member).await;
+    let most_used = async |tenant, limit| {
+        let mut tx = w.services.uow.begin().await.unwrap();
+        let labels = tx.labels().most_used(tenant, limit).await.unwrap();
+        labels
+            .iter()
+            .map(|l| l.name.to_string())
+            .collect::<Vec<_>>()
+    };
+    let all = ["twice", "once", "unused", "unused-too"];
+    assert_eq!(most_used(w.alice.tenant, 10).await, all);
+    assert_eq!(most_used(w.alice.tenant, 1).await, all[..1]);
+    assert_eq!(most_used(stranger.tenant, 10).await.len(), 0);
+}
+
 #[tokio::test]
 async fn labels_follow_their_nodes_and_every_change_is_evented() {
     let Some(w) = world().await else { return };

@@ -6,7 +6,8 @@ use std::collections::BTreeMap;
 
 use async_trait::async_trait;
 use rustdrive_domain::{
-    BlobId, Insight, InsightOutcome, InsightState, KekVersion, Node, TenantId, Timestamp,
+    AiProvider, BlobId, ConsentState, Insight, InsightOutcome, InsightState, KekVersion, Node,
+    TenantId, Timestamp,
 };
 
 use super::retention_repo::lineage;
@@ -154,17 +155,34 @@ impl InsightRepo for FakeTx {
             .collect())
     }
 
-    async fn waiting_due(&mut self, now: Timestamp, limit: u16) -> Result<Vec<Insight>, AppError> {
+    async fn waiting_due(
+        &mut self,
+        provider: &AiProvider,
+        now: Timestamp,
+        limit: u16,
+    ) -> Result<Vec<Insight>, AppError> {
         let state = self.state();
+        let consents = |tenant: TenantId| {
+            let consent = state.ai_consent.get(&tenant);
+            consent.is_some_and(|c| c.state(provider) == ConsentState::InForce)
+        };
         let rows = state.insights.rows.values();
         let mut due: Vec<Insight> = rows
             .filter(|i| retry_at(i).is_some_and(|at| at <= now))
-            .filter(|i| !state.residency.contains_key(&i.tenant))
+            .filter(|i| !state.residency.contains_key(&i.tenant) && consents(i.tenant))
             .cloned()
             .collect();
         due.sort_by_key(|i| (retry_at(i), i.tenant, i.source));
         due.truncate(usize::from(limit));
         Ok(due)
+    }
+
+    async fn count_waiting(&mut self) -> Result<u64, AppError> {
+        let state = self.state();
+        let rows = state.insights.rows.values();
+        let waiting =
+            rows.filter(|i| retry_at(i).is_some() && !state.residency.contains_key(&i.tenant));
+        Ok(waiting.count() as u64)
     }
 
     async fn without_eligible_file(

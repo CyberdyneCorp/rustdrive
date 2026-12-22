@@ -17,10 +17,10 @@ pub struct JobTable {
 
 impl JobTable {
     /// The same tenant's queued or running job of the same kind enqueued with `key`.
-    fn pending_with_key(&self, job: &NewJob, key: &str) -> Option<JobId> {
+    fn pending_with_key(&self, tenant: TenantId, kind: &str, key: &str) -> Option<JobId> {
         self.jobs
             .values()
-            .filter(|j| j.tenant == job.tenant && j.kind == job.kind)
+            .filter(|j| j.tenant == tenant && j.kind == kind)
             .filter(|j| matches!(j.state, JobState::Queued | JobState::Running))
             .find(|j| self.dedup_keys.get(&j.id).is_some_and(|k| k == key))
             .map(|j| j.id)
@@ -90,7 +90,7 @@ impl JobQueue for FakeTx {
         let now = self.now();
         let table = &mut self.state().jobs;
         if let Some(key) = &job.dedup_key
-            && let Some(existing) = table.pending_with_key(job, key)
+            && let Some(existing) = table.pending_with_key(job.tenant, &job.kind, key)
         {
             return Ok(existing);
         }
@@ -257,6 +257,16 @@ impl JobQueue for FakeTx {
             stats.dead += u64::from(dead);
         }
         Ok(by_kind.into_values().collect())
+    }
+
+    async fn is_pending(
+        &mut self,
+        tenant: TenantId,
+        kind: &str,
+        dedup_key: &str,
+    ) -> Result<bool, AppError> {
+        let table = &self.state().jobs;
+        Ok(table.pending_with_key(tenant, kind, dedup_key).is_some())
     }
 
     async fn prune_succeeded(

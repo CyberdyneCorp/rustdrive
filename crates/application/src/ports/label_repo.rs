@@ -50,6 +50,10 @@ pub trait LabelRepo: Send {
     async fn list(&mut self, tenant: TenantId, page: &PageRequest)
     -> Result<Page<Label>, AppError>;
 
+    /// The `limit` labels attached to the most nodes, the most used first and by ID among
+    /// equals; labels on no node come last (what a model may choose from, AI pipeline AI3).
+    async fn most_used(&mut self, tenant: TenantId, limit: u16) -> Result<Vec<Label>, AppError>;
+
     /// Renames or recolors `label` (matched by tenant and ID); returns whether it existed. A
     /// new name taken by another label is 409 `name_conflict`.
     async fn update(&mut self, label: &Label) -> Result<bool, AppError>;

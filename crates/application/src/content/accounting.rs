@@ -6,12 +6,16 @@
 //!
 //! A thumbnail's picture (thumbnails TH7) is a blob with one reference and no bytes in anyone's
 //! usage: [`reference_thumbnail`] takes it, and [`drop_thumbnails`], the one function that ends
-//! thumbnails (TH8), releases it.
+//! thumbnails (TH8), releases it. The document of AI insights (AI pipeline AI8) is another such
+//! blob, with [`reference_insight`] and [`drop_insights`].
+//!
+//! Whatever ends a content (a blob shred, blob GC) calls [`drop_derived`], which ends everything
+//! made from it (AI10), so no path can remember one kind and forget another.
 //!
 //! The usage row is locked before the blob row, in every transaction, so a copy of several
 //! files and a concurrent commit never wait on each other's rows in opposite orders.
 
-use rustdrive_domain::{BlobId, SubjectId, TenantId, Thumbnail, Version};
+use rustdrive_domain::{BlobId, Insight, SubjectId, TenantId, Thumbnail, Version};
 
 use crate::error::AppError;
 use crate::ports::tree_repo::DeletedVersion;
@@ -86,18 +90,67 @@ pub async fn reference_thumbnail(
 
 /// Ends the thumbnails of `sources`, every size (TH8): deletes their records, destroys each
 /// picture's key, so it is unreadable when the transaction commits, and releases its one
-/// reference, so blob GC collects its object after the grace period. Called in the same
-/// transaction as the change that ends the source: a blob shred, blob GC deleting the source's
-/// row, an operator's purge. Usage does not change (TH11). Returns the dropped records.
+/// reference, so blob GC collects its object after the grace period. Called through
+/// [`drop_derived`] when the source ends, and by an operator's purge. Usage does not change
+/// (TH11). Returns the dropped records.
 pub async fn drop_thumbnails(
     tx: &mut dyn Tx,
     tenant: TenantId,
     sources: &[BlobId],
 ) -> Result<Vec<Thumbnail>, AppError> {
     let dropped = tx.thumbnails().drop_by_source(tenant, sources).await?;
-    for picture in dropped.iter().filter_map(Thumbnail::blob) {
-        tx.blobs().destroy(tenant, picture).await?;
-        tx.blobs().add_refs(tenant, picture, -1).await?;
-    }
+    end_blobs(tx, tenant, dropped.iter().filter_map(Thumbnail::blob)).await?;
     Ok(dropped)
+}
+
+/// The one reference of the `document` of AI insights, taken in the transaction that records
+/// them. Like thumbnails, they are not charged to anyone (AI15).
+pub async fn reference_insight(
+    tx: &mut dyn Tx,
+    tenant: TenantId,
+    document: BlobId,
+) -> Result<(), AppError> {
+    tx.blobs().add_refs(tenant, document, 1).await?;
+    Ok(())
+}
+
+/// Ends the AI insights of `sources` (AI10): deletes their records, destroys each document's
+/// key, so it is unreadable when the transaction commits, and releases its one reference, so
+/// blob GC collects its object after the grace period. Called through [`drop_derived`] when the
+/// source ends, and where only insights go: a purge, a withdrawn or lapsed consent, a content no
+/// eligible file holds. Returns the dropped records.
+pub async fn drop_insights(
+    tx: &mut dyn Tx,
+    tenant: TenantId,
+    sources: &[BlobId],
+) -> Result<Vec<Insight>, AppError> {
+    let dropped = tx.insights().drop_by_source(tenant, sources).await?;
+    end_blobs(tx, tenant, dropped.iter().filter_map(Insight::document)).await?;
+    Ok(dropped)
+}
+
+/// Ends everything made from the contents `sources` (AI10): thumbnails and AI insights. Every
+/// change that ends a content calls it in its own transaction; the foreign keys of the records
+/// do not cascade, so a forgotten call fails instead of leaving something behind.
+pub async fn drop_derived(
+    tx: &mut dyn Tx,
+    tenant: TenantId,
+    sources: &[BlobId],
+) -> Result<(), AppError> {
+    drop_thumbnails(tx, tenant, sources).await?;
+    drop_insights(tx, tenant, sources).await?;
+    Ok(())
+}
+
+/// Makes the derived `blobs` unreadable and releases the one reference each has.
+async fn end_blobs(
+    tx: &mut dyn Tx,
+    tenant: TenantId,
+    blobs: impl Iterator<Item = BlobId> + Send,
+) -> Result<(), AppError> {
+    for blob in blobs {
+        tx.blobs().destroy(tenant, blob).await?;
+        tx.blobs().add_refs(tenant, blob, -1).await?;
+    }
+    Ok(())
 }
