@@ -1,17 +1,21 @@
 //! The preview's calls: `GET /v1/files/{id}?fields=...,metadata` for the details and metadata
 //! namespaces, a ranged `GET /v1/files/{id}/content` for the text,
-//! `GET /v1/files/{id}/thumbnail` for a reduced picture and `GET /v1/files/{id}/annotations`.
+//! `GET /v1/files/{id}/thumbnail` for a reduced picture, `GET /v1/files/{id}/insights` for the AI
+//! summary and `GET /v1/files/{id}/annotations`.
 
 use rustdrive_client::types::annotations::{Anchor, Annotation, ListAnnotationsQuery};
+use rustdrive_client::types::insights::InsightsProgress;
 use rustdrive_client::types::{ErrorCode, MAX_PAGE_SIZE};
 use rustdrive_client::{
-    ByteRange, ByteStream, Client, DownloadOptions, PartialFile, Thumbnail, collect_all,
+    ByteRange, ByteStream, Client, DownloadOptions, InsightsAnswer as Wire, PartialFile, Thumbnail,
+    collect_all,
 };
 use serde_json::Value;
 use uuid::Uuid;
 
 use crate::remote::{
-    AnnotationRow, EntryKind, FileDetails, MetadataDoc, RemoteError, RemoteResult, ThumbnailAnswer,
+    AnnotationRow, EntryKind, FileDetails, InsightsAnswer, MetadataDoc, RemoteError, RemoteResult,
+    Summary, ThumbnailAnswer,
 };
 
 /// The properties the preview reads; `metadata` is an expansion returned only when named.
@@ -70,6 +74,32 @@ pub async fn thumbnail(client: &Client, file: Uuid) -> RemoteResult<ThumbnailAns
                 .is_some_and(|p| p.code == ErrorCode::NoThumbnail) =>
         {
             Ok(ThumbnailAnswer::None)
+        }
+        Err(error) => Err(error.into()),
+    }
+}
+
+/// The insights of `file`; 404 `no_insights` and `ai_off` are [`InsightsAnswer::None`].
+pub async fn insights(client: &Client, file: Uuid) -> RemoteResult<InsightsAnswer> {
+    match client.file_insights(file).await {
+        Ok(Wire::Ready(insights)) => Ok(InsightsAnswer::Ready(Summary {
+            text: insights.summary,
+            truncated: insights.truncated,
+            outdated: insights.outdated,
+        })),
+        Ok(Wire::Pending {
+            progress,
+            retry_after,
+        }) => Ok(InsightsAnswer::Pending {
+            waiting: progress == InsightsProgress::Waiting,
+            retry_after,
+        }),
+        Err(error)
+            if error
+                .problem()
+                .is_some_and(|p| matches!(p.code, ErrorCode::NoInsights | ErrorCode::AiOff)) =>
+        {
+            Ok(InsightsAnswer::None)
         }
         Err(error) => Err(error.into()),
     }
@@ -290,6 +320,50 @@ mod tests {
         let hidden = canned("404 Not Found", PROBLEM, problem(404, "not_found")).await;
         assert_eq!(
             thumbnail(&hidden, Uuid::nil()).await,
+            Err(RemoteError::NotFound)
+        );
+    }
+
+    #[tokio::test]
+    async fn insights_are_read_pending_or_none() {
+        const JSON: &str = "content-type: application/json\r\n";
+        const PENDING: &str = "content-type: application/json\r\nretry-after: 60\r\n";
+        let body = json!({
+            "fileId": Uuid::nil(), "versionId": Uuid::nil(), "summary": "An invoice.",
+            "language": "en", "suggestedLabels": [], "truncated": true, "outdated": false,
+            "models": ["chat-v1"], "provider": "example", "madeAt": "2026-12-22T10:00:00Z",
+        });
+        let ready = canned("200 OK", JSON, body.to_string().into_bytes()).await;
+        assert_eq!(
+            insights(&ready, Uuid::nil()).await,
+            Ok(InsightsAnswer::Ready(Summary {
+                text: "An invoice.".into(),
+                truncated: true,
+                outdated: false,
+            }))
+        );
+        for (state, waiting) in [("making", false), ("waiting", true)] {
+            let body = json!({ "state": state }).to_string().into_bytes();
+            let pending = canned("202 Accepted", PENDING, body).await;
+            assert_eq!(
+                insights(&pending, Uuid::nil()).await,
+                Ok(InsightsAnswer::Pending {
+                    waiting,
+                    retry_after: std::time::Duration::from_secs(60)
+                })
+            );
+        }
+        for code in ["no_insights", "ai_off"] {
+            let none = canned("404 Not Found", PROBLEM, problem(404, code)).await;
+            assert_eq!(
+                insights(&none, Uuid::nil()).await,
+                Ok(InsightsAnswer::None),
+                "{code}"
+            );
+        }
+        let hidden = canned("404 Not Found", PROBLEM, problem(404, "not_found")).await;
+        assert_eq!(
+            insights(&hidden, Uuid::nil()).await,
             Err(RemoteError::NotFound)
         );
     }

@@ -37,9 +37,9 @@ use uuid::Uuid;
 use self::feed::Feed;
 use super::{
     ActivityBatch, AnnotationRow, AuditReport, Caller, CreatedFileRequest, CreatedLink, DeviceCode,
-    DriveRemote, FeedRemote, FileDetails, FileRequestRow, Grant, LocalFolder, NewFileRequest,
-    NewGrant, NewLink, RemoteEntry, RemoteError, RemoteFolder, RemoteResult, SearchPage, ShareLink,
-    Step, StorageUsage, ThumbnailAnswer, Transfer, Upload,
+    DriveRemote, FeedRemote, FileDetails, FileRequestRow, Grant, InsightsAnswer, LocalFolder,
+    NewFileRequest, NewGrant, NewLink, RemoteEntry, RemoteError, RemoteFolder, RemoteResult,
+    SearchPage, ShareLink, Step, StorageUsage, ThumbnailAnswer, Transfer, Upload,
 };
 
 /// The saved transfer queue's file name, beside the resume cache.
@@ -271,6 +271,10 @@ impl DriveRemote for HttpRemote {
 
     async fn thumbnail(&self, file: Uuid) -> RemoteResult<ThumbnailAnswer> {
         content::thumbnail(&self.client().await?, file).await
+    }
+
+    async fn insights(&self, file: Uuid) -> RemoteResult<InsightsAnswer> {
+        content::insights(&self.client().await?, file).await
     }
 
     async fn annotations(&self, file: Uuid) -> RemoteResult<Vec<AnnotationRow>> {

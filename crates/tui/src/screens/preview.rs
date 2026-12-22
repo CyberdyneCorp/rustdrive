@@ -10,6 +10,10 @@
 //! downloaded (thumbnails task 5.4, TH14). While the server makes it (202), the preview shows
 //! metadata at once and asks again after `Retry-After`, doubling the wait each time, at most
 //! [`THUMBNAIL_RETRIES`] times; a file without one shows metadata only.
+//!
+//! A file that has AI insights shows their summary below its content ([`summary`]).
+
+pub mod summary;
 
 use std::time::Duration;
 
@@ -22,7 +26,8 @@ use crate::cmd::Cmd as RootCmd;
 use crate::keys::Action;
 use crate::msg::Msg as RootMsg;
 use crate::remote::{
-    AnnotationRow, EntryKind, FileDetails, Remote, RemoteError, RemoteResult, ThumbnailAnswer,
+    AnnotationRow, EntryKind, FileDetails, InsightsAnswer, Remote, RemoteError, RemoteResult,
+    ThumbnailAnswer,
 };
 use crate::screens::{ScreenId, Target};
 use crate::state::Images;
@@ -63,6 +68,8 @@ pub struct State {
     pub request: Request,
     pub loading: bool,
     pub preview: Option<Preview>,
+    /// The file's AI summary, read after the rest.
+    pub summary: summary::State,
     /// The last failure, shown inline until the next load.
     pub error: Option<RemoteError>,
     /// How images show (`--images`), set by the root.
@@ -146,6 +153,11 @@ pub enum Msg {
         request: Request,
         body: Body,
     },
+    /// The insights read for `request`, applied only if it is still the latest.
+    Insights {
+        request: Request,
+        answer: RemoteResult<InsightsAnswer>,
+    },
 }
 
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -168,6 +180,8 @@ pub enum Cmd {
         retries: u32,
         wait: Duration,
     },
+    /// Reads the insights `file` has.
+    Insights { request: Request, file: Uuid },
 }
 
 pub fn update(state: &mut State, msg: Msg) -> Vec<RootCmd> {
@@ -180,8 +194,47 @@ pub fn update(state: &mut State, msg: Msg) -> Vec<RootCmd> {
         }
         Msg::Reply { request, reply } if request == state.request => on_reply(state, reply),
         Msg::Thumbnail { request, body } if request == state.request => on_thumbnail(state, body),
-        Msg::Reply { .. } | Msg::Thumbnail { .. } | Msg::Action(_) => Vec::new(),
+        Msg::Insights { request, answer } if request == state.request => {
+            match state.summary.answered(answer) {
+                Ok(()) => Vec::new(),
+                Err(error) => fail(error),
+            }
+        }
+        Msg::Reply { .. } | Msg::Thumbnail { .. } | Msg::Insights { .. } | Msg::Action(_) => {
+            Vec::new()
+        }
     }
+}
+
+/// The clock moved while the preview is open: reads insights being made again when it is time.
+pub fn tick(state: &mut State, now: Duration) -> Vec<RootCmd> {
+    if state.summary.due(now) {
+        read_insights(state)
+    } else {
+        Vec::new()
+    }
+}
+
+/// The command that reads the insights of the file shown; folders and shortcuts have none.
+fn read_insights(state: &State) -> Vec<RootCmd> {
+    let file = state.preview.as_ref().map(|p| &p.details);
+    file.filter(|details| details.kind == EntryKind::File)
+        .map(|details| {
+            RootCmd::Preview(Cmd::Insights {
+                request: state.request,
+                file: details.id,
+            })
+        })
+        .into_iter()
+        .collect()
+}
+
+/// The root shows `error` and hands it back as [`Msg::Failed`].
+fn fail(error: RemoteError) -> Vec<RootCmd> {
+    vec![RootCmd::Fail {
+        screen: ScreenId::Preview,
+        error,
+    }]
 }
 
 fn open(state: &mut State, target: Target) -> Vec<RootCmd> {
@@ -192,6 +245,7 @@ fn open(state: &mut State, target: Target) -> Vec<RootCmd> {
         request,
         loading: true,
         preview: None,
+        summary: summary::State::default(),
         error: None,
         images: state.images,
     };
@@ -208,13 +262,11 @@ fn on_reply(state: &mut State, reply: Reply) -> Vec<RootCmd> {
         Reply::Loaded(preview) => {
             state.loading = false;
             state.preview = Some(*preview);
-            ask_again(state)
+            let mut cmds = ask_again(state);
+            cmds.extend(read_insights(state));
+            cmds
         }
-        // The root shows it and hands it back as `Msg::Failed`.
-        Reply::Failed(error) => vec![RootCmd::Fail {
-            screen: ScreenId::Preview,
-            error,
-        }],
+        Reply::Failed(error) => fail(error),
     }
 }
 
@@ -334,6 +386,10 @@ pub async fn run(cmd: Cmd, remote: &dyn Remote) -> RootMsg {
             };
             RootMsg::Preview(msg)
         }
+        Cmd::Insights { request, file } => {
+            let answer = remote.insights(file).await;
+            RootMsg::Preview(Msg::Insights { request, answer })
+        }
     }
 }
 
@@ -413,7 +469,8 @@ async fn text_body(remote: &dyn Remote, details: &FileDetails, kind: Kind) -> Re
     })
 }
 
-pub fn view(state: &State) -> Node {
+/// The modal, in a page of `width` columns.
+pub fn view(state: &State, width: u16) -> Node {
     let mut lines = Lines::new(ScreenId::Preview.key_base());
     let name = state.target.as_ref().map_or("", |t| t.name.as_str());
     lines.label(format!("Preview: {name}"));
@@ -422,16 +479,24 @@ pub fn view(state: &State) -> Node {
     } else if state.loading {
         lines.label("Loading...");
     } else if let Some(preview) = &state.preview {
-        preview_rows(&mut lines, preview, state.images);
+        preview_rows(
+            &mut lines,
+            preview,
+            state.images,
+            &state.summary.rows(width),
+        );
     }
     lines.into_column()
 }
 
-fn preview_rows(lines: &mut Lines, preview: &Preview, images: Images) {
+fn preview_rows(lines: &mut Lines, preview: &Preview, images: Images, summary: &[String]) {
     let details = &preview.details;
     let mime = details.mime_type.as_deref().unwrap_or("unknown type");
     lines.label(format!("{mime}, {} bytes", details.size));
     body_rows(lines, details, &preview.body, images);
+    for row in summary {
+        lines.label(row);
+    }
     lines.label("Metadata");
     if details.metadata.is_empty() {
         lines.label("  (none)");
@@ -841,7 +906,12 @@ mod tests {
                 annotations: Ok(Vec::new()),
             })),
         };
-        assert_eq!(update(&mut state, reply), ask(0, 1));
+        let mut first = ask(0, 1);
+        first.push(RootCmd::Preview(Cmd::Insights {
+            request: 1,
+            file: Uuid::from_u128(7),
+        }));
+        assert_eq!(update(&mut state, reply), first);
         let again = |body| Msg::Thumbnail { request: 1, body };
         assert_eq!(update(&mut state, again(pending(1))), ask(1, 2));
         assert_eq!(update(&mut state, again(pending(3))), ask(3, 8));

@@ -208,6 +208,10 @@ impl remote::DriveRemote for PanickingRemote {
         self.0.thumbnail(file).await
     }
 
+    async fn insights(&self, file: uuid::Uuid) -> remote::RemoteResult<remote::InsightsAnswer> {
+        self.0.insights(file).await
+    }
+
     async fn annotations(
         &self,
         file: uuid::Uuid,

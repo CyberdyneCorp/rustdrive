@@ -93,6 +93,9 @@ fn on_tick(state: &mut State, now: Duration) -> Vec<Cmd> {
         state.relist_at = None;
         cmds.extend(browser::relist(&mut state.browser));
     }
+    if state.modal == Some(ScreenId::Preview) {
+        cmds.extend(preview::tick(&mut state.preview, now));
+    }
     let page = state.page();
     let admin_page = match page {
         ScreenId::Admin(screen) if state.visible(page) => Some(screen),
