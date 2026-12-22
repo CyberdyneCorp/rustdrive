@@ -66,6 +66,7 @@ Each capability is introduced by exactly one change. Later phases add new capabi
 | `quotas-usage-metering` | `quotas`, `usage-metering`, `web-usage` |
 | `retention-legal-hold-worm` (first release) | `retention`, `legal-hold`, `web-retention` |
 | `thumbnails-previews` (first release) | `thumbnails`, `web-thumbnails` |
+| `ai-metadata-pipeline` (first release) | `ai-consent`, `ai-insights`, `web-ai-insights` |
 
 ## Risk commitments by phase
 
@@ -100,7 +101,7 @@ All design questions raised while writing the changes are closed; see the decisi
 
 - WORM storage (RustFS object lock) and minimum retention: the second release of `retention-legal-hold-worm`, not decided. A spike against the pinned RustFS and MinIO comes first (task group 7), then the owner's go or no-go. Retention policies and legal holds are done
 - PDF thumbnails (first page): the second release of [`thumbnails-previews`](openspec/changes/thumbnails-previews/design.md), after its renderer is run over at least 500 real PDFs (task group 7) and the owner's go or no-go. Thumbnails of JPEG, PNG, WebP and GIF are done
-- AI metadata pipeline via the AminiLLM gateway: OCR, summaries, auto-tags, pgvector semantic search: accepted in [`ai-metadata-pipeline`](openspec/changes/ai-metadata-pipeline/design.md), release 1 (a Describe button for texts and pictures) in progress
+- AI metadata pipeline via the AminiLLM gateway: OCR, summaries, auto-tags, pgvector semantic search: accepted in [`ai-metadata-pipeline`](openspec/changes/ai-metadata-pipeline/design.md), release 1 (a Describe button for texts and pictures) is built, off by default, and waits for its load check, a quality run on the real gateway and the owner's go or no-go
 - Storage tiers and lifecycle rules (RustFS → IPFS/Filecoin/Arweave by folder policy)
 - C2PA provenance reading
 - Delta sync client with FastCDC chunking

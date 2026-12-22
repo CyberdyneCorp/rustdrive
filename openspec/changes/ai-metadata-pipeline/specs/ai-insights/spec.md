@@ -106,8 +106,14 @@ A user with `write` SHALL be able to delete a file's insights or have them made 
 - **THEN** existing insights SHALL still be shown, marked as made by an earlier version, and nothing SHALL be sent until somebody asks
 
 ### Requirement: Insights move with the tenant
-A tenant move SHALL keep consent, usage and insights, without sending any file again, and the guarantees on access, shredding and deletion SHALL hold on the destination.
+A tenant move SHALL keep consent, usage and insights, without sending a file again whose insights are stored, and the guarantees on access, shredding and deletion SHALL hold on the destination.
 
 #### Scenario: Read after a move
 - **WHEN** a tenant with insights was moved to another shard
 - **THEN** they SHALL be served there without a request to the gateway
+
+#### Scenario: A file is at the gateway when a move begins
+- **WHEN** an online move begins while a file's answer is under way
+- **THEN** the move SHALL wait for the answer, and the file SHALL be sent once
+- **WHEN** a fenced move begins while a file's answer is under way
+- **THEN** the answer SHALL NOT be stored on the source, and the destination SHALL send the file again, with an audit entry of its own
