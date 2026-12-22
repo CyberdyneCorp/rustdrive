@@ -156,7 +156,7 @@ The run's directory holds the command used to limit the container and the table 
 
 ## Pictures for a model
 
-The AI metadata pipeline sends a model a picture of at most 2,048 px made by the same sandbox ([thumbnails.md](../../thumbnails.md#the-larger-picture)). Task 1.4 of the change `ai-metadata-pipeline` measures it in the server image (distroless, the image the Coolify installation runs), limited to 2 CPUs and 2 GiB, with `thumbnail_bench 5 2048`. It has no limit of its own; the renders must stay well under the 10 s and 256 MiB of the decoder.
+The AI metadata pipeline sends a model a picture of at most 2,048 px made by the same sandbox ([thumbnails.md](../../thumbnails.md#the-larger-picture)). **Not measured yet.** Task 1.4 of the change `ai-metadata-pipeline` measures it in the server image (distroless, the image the Coolify installation runs), limited to 2 CPUs and 2 GiB, with `thumbnail_bench 5 2048`. It has no limit of its own; the renders must stay well under the 10 s and 256 MiB of the decoder.
 
 ## Thumbnail load
 
