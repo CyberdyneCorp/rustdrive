@@ -215,8 +215,10 @@ returns the message's position; the row is what makes the transaction reach the 
 every earlier change of the tenant is on the destination. A disabled subscription never reaches
 it. `start_tracking` turns on the destination's applied-key log (`move_applied_keys`), read
 back by verification pass 2; `disable` and `enable` stop and resume the apply. While the
-subscription is disabled, `enable` first terminates the walsenders still holding the
-table-sync slots of its unfinished tables, then drops the idle slots of the tables still in
+subscription is disabled, `enable` waits up to 3 s for its workers to stop and leaves the slots
+of the tables still being copied alone (a worker notices the disable only after its copy). It
+then terminates the walsenders still holding the table-sync slots of the other unfinished
+tables, and drops the idle slots of the tables still in
 `init` or `data`: a worker whose table is in `init` fails when its slot already exists (what a
 crash of the destination server mid-sync can leave), and either way such a table is copied
 again from a new slot. Slots are named exactly, `pg_<suboid>_sync_<relid>_<sysid>` with the
