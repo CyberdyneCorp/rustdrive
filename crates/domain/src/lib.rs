@@ -72,7 +72,7 @@ pub use ids::{
 };
 pub use insight::{
     Insight, InsightOutcome, InsightReason, InsightRequest, InsightSource, InsightState,
-    RETRY_INSIGHTS_AFTER, TokenCount,
+    RETRY_INSIGHTS_AFTER, TokenUsage,
 };
 pub use label::{Label, LabelColor, LabelName};
 pub use legal_hold::{

@@ -3,7 +3,7 @@
 use async_trait::async_trait;
 use rustdrive_application::AppError;
 use rustdrive_application::ports::{AiDailyUsage, AiUsageRepo};
-use rustdrive_domain::{TenantId, TokenCount};
+use rustdrive_domain::{TenantId, TokenUsage};
 use sqlx::types::time::Date;
 
 use super::{from_db, to_db};
@@ -38,7 +38,7 @@ impl AiUsageRepo for PgTx {
         &mut self,
         tenant: TenantId,
         day: Date,
-        tokens: TokenCount,
+        tokens: TokenUsage,
     ) -> Result<(), AppError> {
         sqlx::query!(
             "INSERT INTO ai_usage (tenant_id, day, input_tokens, output_tokens)
@@ -77,7 +77,7 @@ impl AiUsageRepo for PgTx {
         let days = rows.into_iter().map(|row| AiDailyUsage {
             day: row.day,
             files: from_db(row.files),
-            tokens: TokenCount {
+            tokens: TokenUsage {
                 input: from_db(row.input_tokens),
                 output: from_db(row.output_tokens),
             },

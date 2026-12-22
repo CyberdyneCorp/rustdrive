@@ -2,10 +2,12 @@
 //! turning AI insights on. Off by default; on, startup asks for the gateway, who runs it and,
 //! on the worker, the key and the models. An organization's consent is the other half.
 //!
-//! Timeouts and answer sizes are fixed in the gateway's adapter.
+//! Timeouts and answer sizes are fixed in the gateway's adapter, which gets its settings from
+//! [`AiConfig::gateway_settings`].
 
 use std::path::PathBuf;
 
+use rustdrive_ai_gateway::{DEFAULT_TIMEOUT, GatewaySettings, HttpModelGateway, ModelNames};
 use rustdrive_application::insights::AiSettings;
 use rustdrive_domain::{AiProvider, AiProviderId, NoticeHash};
 use secrecy::{ExposeSecret, SecretString};
@@ -141,6 +143,37 @@ impl AiConfig {
         }
     }
 
+    /// What the gateway's adapter needs; `None` while the feature is off or a setting that only
+    /// the worker has is missing.
+    pub fn gateway_settings(&self) -> Option<GatewaySettings> {
+        if !self.enabled {
+            return None;
+        }
+        Some(GatewaySettings {
+            base_url: self.base_url.clone()?,
+            api_key: self.api_key.clone()?,
+            allow_http: self.allow_http,
+            models: ModelNames {
+                chat: self.models.chat.clone()?,
+                vision: self.models.vision.clone()?,
+                ocr: self.models.ocr.clone()?,
+                // Search by meaning is not there yet.
+                embeddings: None,
+            },
+            timeout: DEFAULT_TIMEOUT,
+        })
+    }
+
+    /// Whether the adapter takes the settings, where they are complete; sends nothing.
+    fn ensure_gateway_starts(&self) -> Result<(), ConfigError> {
+        let Some(settings) = self.gateway_settings() else {
+            return Ok(());
+        };
+        HttpModelGateway::new(&settings)
+            .map(drop)
+            .map_err(|e| ConfigError::Invalid(format!("ai: {e}")))
+    }
+
     /// `ai.base_url`, never quoted in the error: a misplaced key may be in it.
     fn ensure_valid_url(&self) -> Result<(), ConfigError> {
         let Some(url) = self.base_url.as_deref() else {
@@ -190,6 +223,7 @@ impl Config {
         }
         self.ai.ensure_valid_url()?;
         self.ai.ensure_valid_provider()?;
+        self.ai.ensure_gateway_starts()?;
         if self.ai.sends_unencrypted() {
             tracing::warn!(
                 "ai.allow_http is set and ai.base_url is http://: files are sent to the model \
@@ -334,6 +368,39 @@ mod tests {
                 assert!(err.contains("ai.base_url"), "{err}");
                 assert!(!err.contains("sk-secret"), "{err}");
             }
+            Ok(())
+        });
+    }
+
+    #[test]
+    fn the_adapter_gets_its_settings_only_where_they_are_complete() {
+        Jail::expect_with(|jail| {
+            let settings = complete_with(jail, &[]).ai.gateway_settings().unwrap();
+            assert_eq!(settings.base_url, "https://llm.example.com/v1");
+            assert_eq!(settings.api_key.expose_secret(), KEY);
+            assert!(!settings.allow_http);
+            assert_eq!(settings.models.chat, "chat-v1");
+            assert_eq!(settings.models.vision, "vision-v1");
+            assert_eq!(settings.models.ocr, "ocr-v1");
+            assert_eq!(settings.models.embeddings, None);
+
+            let off = complete_with(jail, &[("ENABLED", "false")]);
+            assert!(off.ai.gateway_settings().is_none(), "off");
+            let mut server = complete_with(jail, &[]);
+            server.ai.api_key = None;
+            assert!(server.ai.gateway_settings().is_none(), "no key");
+            server.ensure_ai_settings().unwrap();
+            Ok(())
+        });
+    }
+
+    #[test]
+    fn a_key_no_header_can_hold_is_refused_without_quoting_it() {
+        Jail::expect_with(|jail| {
+            let c = complete_with(jail, &[("API_KEY", "sk-not\nreal")]);
+            let err = c.ensure_ai_settings().unwrap_err().to_string();
+            assert!(err.contains("key"), "{err}");
+            assert!(!err.contains("sk-not"), "{err}");
             Ok(())
         });
     }

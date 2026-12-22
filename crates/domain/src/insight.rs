@@ -158,9 +158,9 @@ impl InsightOutcome {
     }
 }
 
-/// Tokens a model read and wrote.
+/// Tokens a model read and wrote, as the gateway counts them; zero when it does not say.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
-pub struct TokenCount {
+pub struct TokenUsage {
     pub input: u64,
     pub output: u64,
 }
@@ -178,7 +178,7 @@ pub struct Insight {
     pub provider: AiProviderId,
     /// The models that answered; none when nothing was sent. Never empty when ready.
     pub models: Vec<String>,
-    pub tokens: TokenCount,
+    pub tokens: TokenUsage,
     pub created_at: Timestamp,
 }
 
@@ -454,7 +454,7 @@ mod tests {
             pipeline_version: 3,
             provider: AiProviderId::parse("gateway").unwrap(),
             models: vec!["chat".into()],
-            tokens: TokenCount::default(),
+            tokens: TokenUsage::default(),
             created_at: AT,
         }
     }

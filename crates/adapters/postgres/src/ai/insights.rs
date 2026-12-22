@@ -6,7 +6,7 @@ use rustdrive_application::AppError;
 use rustdrive_application::ports::InsightRepo;
 use rustdrive_domain::{
     BlobId, Insight, InsightOutcome, InsightReason, InsightRequest, InsightState, KekVersion,
-    NodeId, SubjectId, TenantId, Timestamp, TokenCount, VersionId,
+    NodeId, SubjectId, TenantId, Timestamp, TokenUsage, VersionId,
 };
 use uuid::Uuid;
 
@@ -80,7 +80,7 @@ fn to_insight(row: Row) -> Result<Insight, AppError> {
         outcome: outcome(&row)?,
         pipeline_version: u32::try_from(row.pipeline_version).map_err(|_| corrupt("version"))?,
         provider: provider_id(&row.provider_id)?,
-        tokens: TokenCount {
+        tokens: TokenUsage {
             input: from_db(row.input_tokens),
             output: from_db(row.output_tokens),
         },

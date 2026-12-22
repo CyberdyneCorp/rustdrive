@@ -3,7 +3,7 @@
 //! It is no storage usage and is charged to nobody; it stays when insights are deleted.
 
 use async_trait::async_trait;
-use rustdrive_domain::{TenantId, TokenCount};
+use rustdrive_domain::{TenantId, TokenUsage};
 use time::Date;
 
 use crate::error::AppError;
@@ -14,7 +14,7 @@ pub struct AiDailyUsage {
     pub day: Date,
     /// Files asked for.
     pub files: u64,
-    pub tokens: TokenCount,
+    pub tokens: TokenUsage,
 }
 
 #[async_trait]
@@ -33,7 +33,7 @@ pub trait AiUsageRepo: Send {
         &mut self,
         tenant: TenantId,
         day: Date,
-        tokens: TokenCount,
+        tokens: TokenUsage,
     ) -> Result<(), AppError>;
 
     /// The days with usage from `from` to `to`, both included, oldest first.

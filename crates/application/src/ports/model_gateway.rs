@@ -95,12 +95,7 @@ impl fmt::Debug for Embeddings {
     }
 }
 
-/// What a request used, as the gateway counts it; zero when it does not say.
-#[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
-pub struct TokenUsage {
-    pub input: u64,
-    pub output: u64,
-}
+pub use rustdrive_domain::TokenUsage;
 
 /// A checked answer.
 #[derive(Debug, Clone, PartialEq)]

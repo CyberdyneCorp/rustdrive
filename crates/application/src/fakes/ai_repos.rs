@@ -5,7 +5,7 @@ use std::collections::BTreeMap;
 
 use async_trait::async_trait;
 use rustdrive_domain::{
-    AiConsent, AiProvider, SubjectId, TenantId, Timestamp, TokenCount, Withdrawal,
+    AiConsent, AiProvider, SubjectId, TenantId, Timestamp, TokenUsage, Withdrawal,
 };
 use time::Date;
 
@@ -112,7 +112,7 @@ fn day_of(state: &mut FakeState, tenant: TenantId, day: Date) -> &mut AiDailyUsa
     let zero = AiDailyUsage {
         day,
         files: 0,
-        tokens: TokenCount::default(),
+        tokens: TokenUsage::default(),
     };
     state.ai_usage.entry((tenant, day)).or_insert(zero)
 }
@@ -139,7 +139,7 @@ impl AiUsageRepo for FakeTx {
         &mut self,
         tenant: TenantId,
         day: Date,
-        tokens: TokenCount,
+        tokens: TokenUsage,
     ) -> Result<(), AppError> {
         let state = self.state();
         ensure_tenant(state, tenant)?;

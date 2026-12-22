@@ -12,7 +12,7 @@ use std::sync::Arc;
 use rustdrive_domain::{
     AiConsent, AiProvider, AiProviderId, BlobId, Insight, InsightOutcome, InsightReason,
     InsightRequest, KekState, KekVersion, NodeId, NoticeHash, SubjectId, TenantId, Timestamp,
-    TokenCount, Trash, VersionId,
+    TokenUsage, Trash, VersionId,
 };
 use time::macros::datetime;
 use time::{Date, Duration};
@@ -310,7 +310,7 @@ impl World {
 
     async fn add_tokens(&self, tenant: TenantId, day: Date, input: u64, output: u64) {
         let mut tx = self.begin().await;
-        let tokens = TokenCount { input, output };
+        let tokens = TokenUsage { input, output };
         let added = tx.ai_usage().add_tokens(tenant, day, tokens).await;
         added.expect("add_tokens");
         tx.commit().await.expect("commit");
@@ -349,7 +349,7 @@ pub fn ready(tenant: TenantId, source: u128, document: u128) -> Insight {
     };
     Insight {
         models: vec!["vision-v1".into(), "chat-v1".into()],
-        tokens: TokenCount {
+        tokens: TokenUsage {
             input: 900,
             output: 80,
         },
@@ -376,7 +376,7 @@ fn record_of(tenant: TenantId, source: u128, outcome: InsightOutcome) -> Insight
         pipeline_version: 1,
         provider: AiProviderId::parse("gateway").expect("a valid provider ID"),
         models: Vec::new(),
-        tokens: TokenCount::default(),
+        tokens: TokenUsage::default(),
         created_at: AT,
     }
 }
