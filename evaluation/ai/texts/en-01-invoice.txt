@@ -1,0 +1,13 @@
+Northwind Joinery Ltd
+Invoice 2026-0418
+Date: 3 March 2026
+Bill to: Harbour Street Bakery
+
+Oak counter, 3.2 m, fitted            1,840.00
+Shelving, six boards                    420.00
+Delivery and waste removal               95.00
+Subtotal                              2,355.00
+VAT 20 %                                471.00
+Total due                             2,826.00 GBP
+
+Payment within 30 days to the account on our letterhead. Please quote the invoice number. Late payments carry interest of 1.5 % a month.

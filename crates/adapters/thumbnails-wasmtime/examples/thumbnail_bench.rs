@@ -1,10 +1,11 @@
-//! Measures the design's table (thumbnails task 1.4): decode, shrink to 512 px and encode, one
-//! thread, in the sandbox with the default limits, on pictures generated here. Prints a
-//! Markdown table; docs/ops/reference-runs/ keeps the results.
+//! Measures the design's table (thumbnails task 1.4, AI pipeline task 1.4): decode, shrink to
+//! 512 px (or to the size given: 2048 for the picture a model is sent) and encode, one thread,
+//! in the sandbox with the default limits, on pictures generated here. Prints a Markdown table;
+//! docs/ops/reference-runs/ keeps the results.
 //!
 //! ```text
 //! RUSTDRIVE_THUMBNAIL_MODULE=/abs/path/rustdrive_thumbnailer.wasm \
-//!   cargo run --release -p rustdrive-thumbnails-wasmtime --example thumbnail_bench [runs]
+//!   cargo run --release -p rustdrive-thumbnails-wasmtime --example thumbnail_bench [runs] [size]
 //! ```
 //!
 //! Each case is rendered `runs` times (default 3) on a fresh instance; the table shows the
@@ -24,6 +25,7 @@ use image::codecs::jpeg::JpegEncoder;
 use image::codecs::png::PngEncoder;
 use image::codecs::webp::WebPEncoder;
 use image::{Delay, ExtendedColorType, Frame, ImageEncoder, Rgb, RgbImage, RgbaImage};
+use rustdrive_domain::ThumbnailSize;
 use rustdrive_thumbnails_wasmtime::run::{Run, Stop};
 use rustdrive_thumbnails_wasmtime::{ThumbnailLimits, embedded_module, engine};
 
@@ -58,6 +60,29 @@ fn screenshot(width: u32, height: u32) -> RgbImage {
         } else {
             Rgb([255, 255, 255])
         }
+    })
+}
+
+/// A scanned page: rows of dark marks the size of letters on slightly uneven paper.
+fn page(width: u32, height: u32) -> RgbImage {
+    let paper = noise(width, height);
+    RgbImage::from_fn(width, height, |x, y| {
+        let grain = paper.get_pixel(x, y)[0] % 12;
+        let margin = x < 250 || x > width - 250 || y < 300 || y > height - 300;
+        let mark = !margin && y % 60 < 34 && (x / 5 + (y / 60) * 7) % 5 < 2 && x % 170 > 20;
+        Rgb([if mark { 30 + grain } else { 240 + grain }; 3])
+    })
+}
+
+/// Random pixels: the worst case for the size of the answer.
+fn noise(width: u32, height: u32) -> RgbImage {
+    let mut seed = 0x9E37_79B9_7F4A_7C15u64;
+    RgbImage::from_fn(width, height, |_, _| {
+        seed ^= seed << 13;
+        seed ^= seed >> 7;
+        seed ^= seed << 17;
+        let [r, g, b, ..] = seed.to_le_bytes();
+        Rgb([r, g, b])
     })
 }
 
@@ -180,7 +205,12 @@ struct Measured {
     outcome: String,
 }
 
-fn render_once(engine: &wasmtime::Engine, module: &wasmtime::Module, input: &[u8]) -> Measured {
+fn render_once(
+    engine: &wasmtime::Engine,
+    module: &wasmtime::Module,
+    input: &[u8],
+    size: ThumbnailSize,
+) -> Measured {
     let limits = ThumbnailLimits::default();
     let started = Instant::now();
     let len = u32::try_from(input.len()).unwrap();
@@ -197,7 +227,7 @@ fn render_once(engine: &wasmtime::Engine, module: &wasmtime::Module, input: &[u8
     for chunk in input.chunks(1 << 20) {
         run.write(chunk).map_err(|_| "write").unwrap();
     }
-    let rendered = run.render(512);
+    let rendered = run.render(size);
     Measured {
         time: started.elapsed(),
         memory: run.memory_bytes(),
@@ -215,6 +245,11 @@ fn outcome(rendered: Result<(u16, u16, usize), Stop>) -> String {
 
 fn main() {
     let runs: usize = std::env::args().nth(1).map_or(3, |n| n.parse().unwrap());
+    let size = std::env::args()
+        .nth(2)
+        .map_or(ThumbnailSize::DEFAULT, |px| {
+            ThumbnailSize::new(px.parse().unwrap()).expect("16 to 4096 pixels")
+        });
     let wasm = embedded_module().expect("build with RUSTDRIVE_THUMBNAIL_MODULE set");
     let engine = engine::engine(false).unwrap();
     engine::start_epoch_ticker(&engine).unwrap();
@@ -236,6 +271,14 @@ fn main() {
             "JPEG 48 MP, progressive",
             Box::new(|| progressive_jpeg(&photo(8000, 6000))),
         ),
+        (
+            "JPEG scan, 300 dpi A4 (2480 x 3508)",
+            Box::new(|| jpeg(&page(2480, 3508))),
+        ),
+        (
+            "PNG pure noise (2048 x 2048)",
+            Box::new(|| png(&noise(2048, 2048))),
+        ),
         ("PNG 12 MP photo", Box::new(|| png(&photo(4000, 3000)))),
         (
             "PNG screenshot (1920 x 1080)",
@@ -248,12 +291,13 @@ fn main() {
         ("GIF animation (480 x 270, 10 frames)", Box::new(animation)),
         ("PNG bomb, 30,000 x 30,000", Box::new(bomb)),
     ];
+    println!("Longer side: at most {size} px.\n");
     println!("| Source | File | Time (median of {runs}) | Sandbox memory | Outcome |");
     println!("| --- | --- | --- | --- | --- |");
     for (name, make) in cases {
         let input = make();
         let mut measured: Vec<Measured> = (0..runs)
-            .map(|_| render_once(&engine, &module, &input))
+            .map(|_| render_once(&engine, &module, &input, size))
             .collect();
         measured.sort_by_key(|m| m.time);
         let median = &measured[measured.len() / 2];

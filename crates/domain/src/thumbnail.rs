@@ -34,10 +34,12 @@ impl ThumbnailSize {
     pub const MAX: u16 = 4096;
 
     /// `None` outside `MIN..=MAX`.
-    pub fn new(pixels: u16) -> Option<Self> {
-        (Self::MIN..=Self::MAX)
-            .contains(&pixels)
-            .then_some(Self(pixels))
+    pub const fn new(pixels: u16) -> Option<Self> {
+        if pixels >= Self::MIN && pixels <= Self::MAX {
+            Some(Self(pixels))
+        } else {
+            None
+        }
     }
 
     pub fn get(self) -> u16 {

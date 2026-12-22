@@ -1,0 +1,7 @@
+[
+  {"sku": "LMP-01", "name": "Desk lamp, black", "stock": 42, "reorder_at": 20, "shelf": "A3"},
+  {"sku": "LMP-02", "name": "Desk lamp, white", "stock": 7, "reorder_at": 20, "shelf": "A3"},
+  {"sku": "BLB-10", "name": "Bulb, warm, 8 W", "stock": 310, "reorder_at": 100, "shelf": "B1"},
+  {"sku": "CBL-05", "name": "Cable, 2 m, textile", "stock": 0, "reorder_at": 25, "shelf": "B4"},
+  {"sku": "SHD-22", "name": "Paper shade, 40 cm", "stock": 18, "reorder_at": 15, "shelf": "C2"}
+]

@@ -4,8 +4,11 @@
 //! limits it was built with; this port leaves room to move it to a process of its own.
 //!
 //! The adapter decides the format from the content, never from a name or a declared type, and
-//! treats its own output as untrusted: at most [`MAX_THUMBNAIL_BYTES`], a JPEG signature and
+//! treats its own output as untrusted: at most [`max_picture_bytes`], a JPEG signature and
 //! sane dimensions, or the file is refused as [`ThumbnailReason::Crashed`].
+//!
+//! The same decoder makes the larger picture a model gateway is sent ([`MODEL_PICTURE_SIZE`],
+//! change `ai-metadata-pipeline`, AI6), with an output limit of its own.
 
 use std::fmt;
 
@@ -16,8 +19,27 @@ use rustdrive_domain::{ThumbnailReason, ThumbnailSize};
 use crate::error::AppError;
 use crate::ports::blob_store::ByteStream;
 
-/// The largest picture a renderer returns (TH4).
+/// The largest thumbnail a renderer returns (TH4).
 pub const MAX_THUMBNAIL_BYTES: usize = 256 * 1024;
+
+/// The longer side of the picture sent to a model gateway (AI6): enough to read a scanned page.
+pub const MODEL_PICTURE_SIZE: ThumbnailSize = match ThumbnailSize::new(2048) {
+    Some(size) => size,
+    None => panic!("a size within the bounds"),
+};
+
+/// The largest picture a renderer returns for a size above a thumbnail's (AI6).
+pub const MAX_MODEL_PICTURE_BYTES: usize = 4 * 1024 * 1024;
+
+/// The most bytes a renderer returns for a picture of `size`. Thumbnails keep their own limit
+/// whatever a larger picture may take.
+pub fn max_picture_bytes(size: ThumbnailSize) -> usize {
+    if size <= ThumbnailSize::DEFAULT {
+        MAX_THUMBNAIL_BYTES
+    } else {
+        MAX_MODEL_PICTURE_BYTES
+    }
+}
 
 /// A picture: a JPEG whose longer side is at most the size asked for, never enlarged, upright,
 /// without the original's metadata.

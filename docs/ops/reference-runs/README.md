@@ -154,6 +154,10 @@ cargo run --release -p rustdrive-thumbnails-wasmtime --example thumbnail_bench 5
 
 The run's directory holds the command used to limit the container and the table it printed.
 
+## Pictures for a model
+
+The AI metadata pipeline sends a model a picture of at most 2,048 px made by the same sandbox ([thumbnails.md](../../thumbnails.md#the-larger-picture)). Task 1.4 of the change `ai-metadata-pipeline` measures it in the server image (distroless, the image the Coolify installation runs), limited to 2 CPUs and 2 GiB, with `thumbnail_bench 5 2048`. It has no limit of its own; the renders must stay well under the 10 s and 256 MiB of the decoder.
+
 ## Thumbnail load
 
 Thumbnails are made on first view by a `thumbnail` job ([thumbnails.md](../../thumbnails.md)). Task 6.2 of the change `thumbnails-previews` checks what they cost everything else (design TH13): uploads must not slow down, and while a folder of photos fills in, no other kind of job may wait longer than without it.
@@ -190,5 +194,6 @@ Each directory's `report.json` holds the verdict; `grid` also keeps every window
 | [Deletion gate overhead, 16 December 2026](retention-2026-12-16-ec2aad88/report.json) | `ec2aad88` | Laptop (Apple M2 Max, PostgreSQL 17.12 in Docker), shared with other work | Passed. Files: +2.1 % with no hold (runs from -4.4 to +3.2 %), +9.1 % with a held folder (+7.1 to +9.7 %), +16.7 % with a held user (+15.0 to +21.4 %). Folders only: +6.5 % (+5.5 to +9.2 %), +19.1 % (+15.2 to +21.1 %), +27.6 % (+25.9 to +30.4 %). The report shows no limit for the held user: it was added to the test after this run |
 | [Thumbnail decoding, 18 December 2026](thumbnails-2026-12-18-f543cbf1/results.md) | `f543cbf1` | Laptop (Apple M2 Max, Docker limited to 2 CPUs and 2 GiB), shared with other work | Passed. 12 MP JPEG 0.16 s and 42 MiB; 48 MP 0.61 s and 166 MiB; a 48 MP progressive JPEG over the 256 MiB limit (`memory`); the 30,000 x 30,000 PNG bomb refused in under 1 ms. Not yet on an amd64 server |
 | [Thumbnail load, 19 December 2026](thumbnails-load-2026-12-19-6ac14278/results.md) | `6ac14278` | Laptop (Apple M2 Max, PostgreSQL 17.12 and RustFS in Docker, clamd with the EICAR-only database), shared with other work | Passed. Uploads: median p95 3,742 ms on and 3,926 ms off (-4.7 %; runs from 2.1 to 4.6 s, so a 2 % cost is below what this machine resolves), no 5xx. 500 photos of 12 MP: all made in 66 s, 130 shown by the web grid at once; median p95 waits `virus_scan` 0.44 s with the folder against 0.73 s without, `webhook.deliver` 1.00 s against 1.00 s. A trial on the machine at load average 200 to 350 (not counted) held other jobs back up to 60 s |
+| [Pictures for a model, 22 December 2026](ai-picture-2026-12-22-9cb6fab6/results.md) | `9cb6fab6` | Laptop (Apple M2 Max, server image limited to 2 CPUs and 2 GiB), very busy with other work (load average 140 to 199) | 12 MP JPEG 0.28 s and 51 MiB; 48 MP 0.88 s and 166 MiB; a 300 dpi A4 scan 0.24 s, 38 MiB and a 0.6 MB picture. Not yet on an amd64 server |
 
 No phase-7 reference-cluster run yet.

@@ -1,0 +1,11 @@
+Chamado 40917
+Cliente: Papelaria Três Irmãos
+Aberto em 12 de maio de 2026, 14h03
+
+O cliente informa que a impressora de etiquetas imprime tudo em branco desde ontem.
+
+14h20 Pedido para fazer a página de teste: também sai em branco.
+14h35 O rolo de etiquetas tinha sido trocado e estava do lado errado; o papel térmico só imprime de um lado.
+14h41 Rolo virado, impressão normal.
+
+Encerrado. Enviada ao cliente a folha com o desenho da posição certa do rolo.

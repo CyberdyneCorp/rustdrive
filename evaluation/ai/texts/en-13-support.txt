@@ -1,0 +1,11 @@
+Ticket 88213
+Customer: Pelican Dental Practice
+Opened: 7 July 2026, 09:12
+
+The customer says the appointment screen shows yesterday's date on two of five computers. Restarting did not help.
+
+09:40 Asked for a screenshot. The clock in the corner of the screen is wrong by exactly 24 hours.
+10:05 The two computers had been set to a manual clock after a power cut. Switched them back to automatic time.
+10:11 The customer confirms that the date is right on all five.
+
+Closed. Cause: clock set by hand. Suggested a small battery backup for the reception desk.
