@@ -9,14 +9,21 @@
 //! walsender still holds its slot (a subscriber lost without a TCP reset keeps it until
 //! `wal_sender_timeout`), and the next worker fails on the active slot.
 //!
-//! So before enabling, while the subscription is disabled (no worker of it runs), the
-//! walsenders still holding the table-sync slots of its unfinished tables are terminated, and
+//! A disabled subscription starts no worker, but those already running stop only when they
+//! notice: a table-sync worker in the middle of its copy, whose slot is idle meanwhile, not
+//! before the copy ends. Dropping that slot would leave the table `finished` without one, which
+//! nothing repairs. So the workers get a moment to stop, and the tables of those still running
+//! are left alone.
+//!
+//! Then, before enabling, the walsenders still holding the table-sync slots of the other
+//! unfinished tables are terminated, and
 //! the slots of the tables in `init` or `data` are dropped: their copy starts over with a new
 //! slot and snapshot either way. Slots of tables past the copy (`finished`) are kept: their
 //! worker resumes from them. Slots are named exactly, the subscriber's system identifier
 //! included, so another move's slots with the same subscription and relation OIDs (another
 //! destination built from the same migrations) are never touched.
 
+use std::collections::HashSet;
 use std::time::Duration;
 
 use rustdrive_application::AppError;
@@ -28,6 +35,12 @@ use super::progress::{sync_slot_name, system_identifier};
 use super::subscription::set_enabled;
 use super::teardown::is_race;
 use super::{PgTenantReplicator, step_err};
+
+/// Checks for the workers of the disabled subscription to stop.
+const STOP_ATTEMPTS: u32 = 10;
+
+/// The pause between those checks.
+const STOP_RETRY: Duration = Duration::from_millis(300);
 
 /// Checks for the terminated walsenders to release their slots.
 const RELEASE_ATTEMPTS: u32 = 10;
@@ -58,20 +71,18 @@ struct Stale {
 }
 
 /// The stale table-sync slots of `name`, none while it is enabled (its workers use them).
+///
+/// The states are read again after the workers: a table without a worker then keeps its state,
+/// since a disabled subscription starts none.
 async fn stale_sync_slots(conn: &mut PgConnection, name: &str) -> Result<Stale, AppError> {
-    let tables: Vec<(Oid, Oid, String)> = sqlx::query_as(
-        "SELECT s.oid, sr.srrelid, sr.srsubstate::text
-         FROM pg_subscription s JOIN pg_subscription_rel sr ON sr.srsubid = s.oid
-         WHERE s.subname = $1 AND NOT s.subenabled AND sr.srsubstate IN ('i', 'd', 'f')
-           AND s.subdbid = (SELECT oid FROM pg_database WHERE datname = current_database())",
-    )
-    .bind(name)
-    .fetch_all(&mut *conn)
-    .await
-    .map_err(|e| step_err("read the unfinished tables", e))?;
-    if tables.is_empty() {
+    if unfinished_tables(conn, name).await?.is_empty() {
         return Ok(Stale::default());
     }
+    let Some(copying) = running_copies(conn, name).await? else {
+        return Ok(Stale::default());
+    };
+    let mut tables = unfinished_tables(conn, name).await?;
+    tables.retain(|(_, rel, _)| !copying.contains(&rel.0));
     let sysid = system_identifier(conn).await?;
     let mut stale = Stale::default();
     for (sub, rel, state) in tables {
@@ -83,6 +94,52 @@ async fn stale_sync_slots(conn: &mut PgConnection, name: &str) -> Result<Stale, 
         stale.unfinished.push(slot);
     }
     Ok(stale)
+}
+
+/// The relation OIDs of the disabled subscription `name` whose table-sync worker still runs,
+/// after waiting for them to stop. `None` when its apply worker still runs: it may have started
+/// another one meanwhile, so no slot is known to be stale.
+async fn running_copies(
+    conn: &mut PgConnection,
+    name: &str,
+) -> Result<Option<HashSet<u32>>, AppError> {
+    let mut attempt = 1;
+    loop {
+        // The apply worker has no `relid`.
+        let workers: Vec<Option<Oid>> = sqlx::query_scalar(
+            "SELECT relid FROM pg_stat_subscription
+             WHERE subname = $1 AND pid IS NOT NULL
+               AND subid = (SELECT oid FROM pg_subscription WHERE subname = $1
+                 AND subdbid = (SELECT oid FROM pg_database WHERE datname = current_database()))",
+        )
+        .bind(name)
+        .fetch_all(&mut *conn)
+        .await
+        .map_err(|e| step_err("read the subscription's workers", e))?;
+        if workers.is_empty() || attempt == STOP_ATTEMPTS {
+            return Ok(workers.into_iter().map(|rel| rel.map(|r| r.0)).collect());
+        }
+        attempt += 1;
+        tokio::time::sleep(STOP_RETRY).await;
+    }
+}
+
+/// The subscription, relation and state of each table of `name` before `sync`, none while it is
+/// enabled.
+async fn unfinished_tables(
+    conn: &mut PgConnection,
+    name: &str,
+) -> Result<Vec<(Oid, Oid, String)>, AppError> {
+    sqlx::query_as(
+        "SELECT s.oid, sr.srrelid, sr.srsubstate::text
+         FROM pg_subscription s JOIN pg_subscription_rel sr ON sr.srsubid = s.oid
+         WHERE s.subname = $1 AND NOT s.subenabled AND sr.srsubstate IN ('i', 'd', 'f')
+           AND s.subdbid = (SELECT oid FROM pg_database WHERE datname = current_database())",
+    )
+    .bind(name)
+    .fetch_all(&mut *conn)
+    .await
+    .map_err(|e| step_err("read the unfinished tables", e))
 }
 
 /// Terminates the walsenders holding `stale.unfinished`, then drops `stale.uncopied` once
