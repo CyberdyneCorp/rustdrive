@@ -504,6 +504,18 @@ $ rustdrive audit verify  # exit 4
 rustdrive: Forbidden: this operation needs the `rustdrive:admin` scope
 ```
 
+## Operator commands
+
+`rustdrive admin ...` runs on the server's configuration, with direct access to its database, and is not a client of the API: it takes `--config`, needs no sign-in and always prints plain text. The commands are listed in [operations.md](operations.md#commands). For AI insights ([ai.md](ai.md#operator-commands)):
+
+```sh
+rustdrive admin ai status                 # settings, files that wait, each tenant's consent and use
+rustdrive admin ai check                  # send each model the built-in sample; exit 1 if one fails
+rustdrive admin ai purge --tenant <org>   # delete a tenant's insights; without --tenant, everybody's
+```
+
+An organization's administrator consents and withdraws through the API ([api/insights.md](api/insights.md#the-organizations-consent)).
+
 ## Storage usage
 
 `usage` prints your stored and pending bytes against your cap, and the organization's against its limit, from `GET /v1/usage` ([storage usage](api/usage.md)). Bytes are logical: every stored version at its uploaded size, trash included; pending bytes are unfinished resumable uploads. A percentage shows only where there is a limit; on a terminal the figures are a panel, yellow from the first warning level (80 % by default) and red at the limit. Every member may run it; it needs a session (exit 3 without one).

@@ -39,6 +39,36 @@ export interface paths {
         patch?: never;
         trace?: never;
     };
+    "/v1/admin/ai": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        /**
+         * Get the AI provider's notice, the organization's consent and its use.
+         * @description 404 `ai_off` while the operator has the feature off.
+         */
+        get: operations["getAdminAi"];
+        /**
+         * Consent to AI processing for the organization, or withdraw the consent.
+         * @description To consent, send back `providerId` and `noticeSha256` as `GET /v1/admin/ai` showed them: 409
+         *     `conflict` when the operator changed either since, so nobody consents to a notice they did
+         *     not read. From then on people with write access may ask for a file's insights; nothing is
+         *     sent on its own.
+         *
+         *     Withdrawing stops everything at once and hides all insights, which are then deleted. It also
+         *     works while the operator has the feature off, when consenting answers 404 `ai_off`.
+         */
+        put: operations["putAdminAi"];
+        post?: never;
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
     "/v1/admin/audit": {
         parameters: {
             query?: never;
@@ -936,6 +966,50 @@ export interface paths {
          */
         post: operations["copyFile"];
         delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
+    "/v1/files/{fileId}/insights": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        /**
+         * Get a file's AI insights: a summary, the text found in a picture, and suggested labels.
+         * @description Needs read access, like a download: 404 without it, 410 `content_destroyed` after a shred.
+         *     Reading asks for nothing: 404 `no_insights` until somebody with write access does, with a
+         *     `reason` when an attempt made none, and below a confidential folder. 202 while they are
+         *     made. 404 `ai_off` while the operator or the organization has the feature off.
+         *
+         *     The text was written by a model that read the file, and a file can make it write anything:
+         *     show it as plain text and say that an AI wrote it.
+         */
+        get: operations["getFileInsights"];
+        put?: never;
+        /**
+         * Ask for a file's AI insights.
+         * @description This sends the file's content to the provider the organization consented to. Needs write
+         *     access. 202 queues it (one job per content, however many people ask); 200 when the insights
+         *     exist already, and nothing is sent. No body is needed.
+         *
+         *     409 `ai_not_allowed` below a confidential folder or for an unsupported type (`canDescribe`
+         *     is false), 409 `conflict` in the trash, 429 `rate_limited` past 20 files a minute, 429
+         *     `ai_limit` past the organization's files of the day, 404 `ai_off` while the operator or the
+         *     organization has the feature off. `Idempotency-Key` has no effect: asking twice is safe.
+         */
+        post: operations["requestFileInsights"];
+        /**
+         * Delete a file's AI insights.
+         * @description Needs write access. They belong to the content, so every file with the same content loses
+         *     them; labels that people attached stay. 409 `conflict` while they are queued or being made,
+         *     and nothing is deleted: the job could bring them back. A file that waits for the model
+         *     service is no longer sent. 404 `no_insights` when there are none.
+         */
+        delete: operations["deleteFileInsights"];
         options?: never;
         head?: never;
         patch?: never;
@@ -1990,6 +2064,19 @@ export interface components {
             /** @description At least one; with those on the hold already, at most 1000. */
             targets: components["schemas"]["HoldOn"][];
         };
+        /** @description `GET /v1/admin/ai`: the organization's side of AI processing. */
+        AdminAi: {
+            consent?: components["schemas"]["AiConsent"] | null;
+            /**
+             * Format: int32
+             * @description Files the organization may have described per UTC day.
+             */
+            dailyFiles: number;
+            provider?: components["schemas"]["AiProviderNotice"] | null;
+            state: components["schemas"]["AiConsentState"];
+            /** @description The days of the last 30 on which something was used, oldest first. */
+            usage: components["schemas"]["AiUsageDay"][];
+        };
         /** @description `GET /v1/admin/usage`: [`Usage`] with the plan's state. */
         AdminUsage: {
             caller: components["schemas"]["CallerUsage"];
@@ -2020,6 +2107,58 @@ export interface components {
              */
             syncedAt?: string | null;
             tenant: components["schemas"]["TenantUsage"];
+        };
+        /** @description The last consent given. */
+        AiConsent: {
+            /** Format: date-time */
+            givenAt: string;
+            givenBy: string;
+            /** @description The notice consented to. */
+            noticeSha256: string;
+            /** @description The provider consented to. */
+            providerId: string;
+            /** Format: date-time */
+            withdrawnAt?: string | null;
+            withdrawnBy?: string | null;
+        };
+        /**
+         * @description Where an organization's consent stands.
+         * @enum {string}
+         */
+        AiConsentState: "none" | "in_force" | "lapsed" | "withdrawn";
+        /** @description Who receives the files, as the operator describes it. */
+        AiProviderNotice: {
+            /** @description `false`: files travel to the service unencrypted, which the administrator must be told. */
+            encryptedTransport: boolean;
+            /** @example example-gateway */
+            id: string;
+            /**
+             * @description The operator's notice, in full: who runs the service, where, and what it keeps. Plain
+             *     text.
+             */
+            notice: string;
+            /** @description SHA-256 of `notice`, lowercase hex: a consent sends it back. */
+            noticeSha256: string;
+        };
+        /** @description One UTC day of use. */
+        AiUsageDay: {
+            /**
+             * @description `YYYY-MM-DD`.
+             * @example 2026-12-22
+             */
+            day: string;
+            /**
+             * Format: int64
+             * @description Files asked for.
+             */
+            files: number;
+            /**
+             * Format: int64
+             * @description Tokens the model service counted, sent and received.
+             */
+            inputTokens: number;
+            /** Format: int64 */
+            outputTokens: number;
         };
         /**
          * @description Where an annotation or comment points. Requests send it as JSON and the server validates
@@ -2647,6 +2786,12 @@ export interface components {
         ErrorCode: "invalid_request" | "unauthenticated" | "insufficient_scope" | "forbidden" | "missing_org" | "not_found" | "name_conflict" | "cycle" | "offset_mismatch" | "conflict" | "content_destroyed" | "cursor_expired" | "precondition_failed" | "payload_too_large" | "unsupported_media_type" | "range_not_satisfiable" | "depth_limit" | "idempotency_mismatch" | "internal" | "integrity" | "not_implemented" | "role_claims_missing" | "unavailable" | "last_owner" | "invalid_role_for_subject" | "invalid_subject" | "link_gone" | "rate_limited" | "password_required" | "invalid_query" | "schema_violation" | "invalid_anchor" | "invalid_mention" | "locked" | "hook_rejected" | "egress_blocked" | "invalid_component" | "insufficient_credits" | "confirmation_invalid" | "slug_taken" | "tenant_moving" | "shard_unavailable" | "quota_exceeded" | "retained" | "no_thumbnail" | "ai_off" | "no_insights" | "ai_not_allowed" | "ai_limit";
         /** @description A file, folder or shortcut. With `fields=`, only the requested properties are present. */
         File: {
+            /**
+             * @description Whether the caller may ask for the file's AI insights with
+             *     `POST /v1/files/{fileId}/insights`: they are on, the caller may write the file, its type
+             *     and size are supported, and it is neither in the trash nor below a confidential folder.
+             */
+            canDescribe?: boolean;
             /** @description Folders only: uploads below it use random keys and never dedup. */
             confidential: boolean;
             /** Format: date-time */
@@ -3001,6 +3146,51 @@ export interface components {
          * @enum {string}
          */
         HookTrigger: "pre_commit" | "post_commit" | "test";
+        /**
+         * @description What a model wrote about a file. **Untrusted text**: a file can make the model write anything.
+         *     Show it as plain text, never as markup, and say that an AI wrote it.
+         */
+        Insights: {
+            /** Format: uuid */
+            fileId: string;
+            /**
+             * @description The language of the content, as the model named it.
+             * @example en
+             */
+            language: string;
+            /** Format: date-time */
+            madeAt: string;
+            /** @description The models that answered. */
+            models: string[];
+            /** @description Made by an earlier version of the pipeline. */
+            outdated: boolean;
+            /** @description Who ran them, as the operator names them. */
+            provider: string;
+            /**
+             * @description Labels of the organization's catalog that may fit. None is on the file until somebody
+             *     attaches it.
+             */
+            suggestedLabels: components["schemas"]["Label"][];
+            summary: string;
+            /** @description The text found in a picture; absent for other files. */
+            text?: string | null;
+            /** @description Only the beginning of the file was read. */
+            truncated: boolean;
+            /**
+             * Format: uuid
+             * @description The version they are about: the file's current one.
+             */
+            versionId: string;
+        };
+        /** @description The 202 answer: ask again after `Retry-After` seconds. */
+        InsightsPending: {
+            state: components["schemas"]["InsightsProgress"];
+        };
+        /**
+         * @description Why there are no insights yet.
+         * @enum {string}
+         */
+        InsightsProgress: "making" | "waiting";
         /** @description One file version's IPFS pin. */
         IpfsPin: {
             /**
@@ -3591,7 +3781,11 @@ export interface components {
              * @description `invalid_query`: the character offset in `q` where the error starts.
              */
             offset?: number | null;
-            /** @description `hook_rejected`: the rejecting hook's reason, control characters removed. */
+            /**
+             * @description `hook_rejected`: the rejecting hook's reason, control characters removed.
+             *     `no_insights`: why an attempt made none, such as `no_text`, `unsupported` or `error`;
+             *     absent when nobody asked for them.
+             */
             reason?: string | null;
             /** @description `insufficient_credits`: the estimate, in winston. */
             required?: string | null;
@@ -3702,6 +3896,15 @@ export interface components {
             /** @description Serve the root `index.html` for unknown paths. */
             spaFallback?: boolean;
             target: components["schemas"]["SiteTarget"];
+        };
+        /** @description `PUT /v1/admin/ai`: consent, or withdraw the consent. */
+        PutAdminAi: {
+            /** @description `true` consents, `false` withdraws. */
+            enabled: boolean;
+            /** @description Required to consent: `provider.noticeSha256` as the administrator was shown it. */
+            noticeSha256?: string | null;
+            /** @description Required to consent: `provider.id` as the administrator was shown it. */
+            providerId?: string | null;
         };
         /** @description `PUT /v1/admin/audit/anchoring`. */
         PutAnchoring: {
@@ -4617,6 +4820,68 @@ export interface operations {
                     [name: string]: unknown;
                 };
                 content?: never;
+            };
+            /** @description Error */
+            default: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/problem+json": components["schemas"]["Problem"];
+                };
+            };
+        };
+    };
+    getAdminAi: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            /** @description The notice, the consent and the last 30 days of use */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["AdminAi"];
+                };
+            };
+            /** @description Error */
+            default: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/problem+json": components["schemas"]["Problem"];
+                };
+            };
+        };
+    };
+    putAdminAi: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        requestBody: {
+            content: {
+                "application/json": components["schemas"]["PutAdminAi"];
+            };
+        };
+        responses: {
+            /** @description Where the consent stands now */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["AdminAi"];
+                };
             };
             /** @description Error */
             default: {
@@ -6985,6 +7250,119 @@ export interface operations {
                 content: {
                     "application/json": components["schemas"]["File"];
                 };
+            };
+            /** @description Error */
+            default: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/problem+json": components["schemas"]["Problem"];
+                };
+            };
+        };
+    };
+    getFileInsights: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path: {
+                fileId: string;
+            };
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            /** @description The insights */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["Insights"];
+                };
+            };
+            /** @description Not ready: ask again after `Retry-After` seconds */
+            202: {
+                headers: {
+                    /** @description Seconds to wait */
+                    "Retry-After"?: number;
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["InsightsPending"];
+                };
+            };
+            /** @description Error */
+            default: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/problem+json": components["schemas"]["Problem"];
+                };
+            };
+        };
+    };
+    requestFileInsights: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path: {
+                fileId: string;
+            };
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            /** @description They exist already */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["Insights"];
+                };
+            };
+            /** @description Queued: ask again after `Retry-After` seconds */
+            202: {
+                headers: {
+                    /** @description Seconds to wait */
+                    "Retry-After"?: number;
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["InsightsPending"];
+                };
+            };
+            /** @description Error */
+            default: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/problem+json": components["schemas"]["Problem"];
+                };
+            };
+        };
+    };
+    deleteFileInsights: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path: {
+                fileId: string;
+            };
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            /** @description Deleted */
+            204: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content?: never;
             };
             /** @description Error */
             default: {

@@ -8,6 +8,7 @@ use axum::http::header::WWW_AUTHENTICATE;
 use common::{Dav, empty, from_peer, propfind};
 use rustdrive_application::credentials::CredentialScope;
 use rustdrive_application::fakes::{FakeWorld, TestAuthz};
+use rustdrive_application::usecases::ai::testing as ai;
 use rustdrive_application::usecases::thumbnails::testing::{make_thumbnail, seed_photo};
 use rustdrive_application::usecases::upload::testing::upload_bytes;
 use rustdrive_domain::{EventKind, Node};
@@ -249,4 +250,33 @@ async fn thumbnails_leave_listings_unchanged() {
     let after = dav.send(propfind("/dav/personal/", &alice, "1")).await;
     assert_eq!(after.status, StatusCode::MULTI_STATUS);
     assert_eq!(after.text(), before.text());
+}
+
+/// Insights are no part of WebDAV (AI18, task 4.2): every property of a folder and of the file
+/// is the same before and after they are made.
+#[tokio::test]
+async fn insights_show_nowhere() {
+    let dav = Dav::with(FakeWorld::new(), ai::turn_on).await;
+    let (_, root) = dav.world.personal_drive("alice").await;
+    let s = &dav.world.services;
+    ai::consent(s, &dav.world.admin_ctx("admin")).await;
+    let ctx = dav.world.ctx("alice");
+    let letter = upload_bytes(&dav.world, &ctx, root.id, "letter.txt", b"Dear Ann").await;
+    let alice = dav.login("alice", ALL);
+    let mut answers = Vec::new();
+    for made in [false, true] {
+        if made {
+            ai::make_insights(s, &ctx, letter.node.id, "A SUMMARY").await;
+        }
+        for (path, depth) in [("/dav/personal/", "1"), ("/dav/personal/letter.txt", "0")] {
+            let reply = dav.send(propfind(path, &alice, depth)).await;
+            assert_eq!(reply.status, StatusCode::MULTI_STATUS);
+            answers.push(reply.text());
+        }
+    }
+    assert_eq!(answers[..2], answers[2..]);
+    let all = answers.concat().to_lowercase();
+    for leak in ["summary", "insight", "describe"] {
+        assert!(!all.contains(leak), "{leak} in {all}");
+    }
 }

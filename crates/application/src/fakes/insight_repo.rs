@@ -119,6 +119,15 @@ impl InsightRepo for FakeTx {
         Ok(may_store_derived(self.state(), tenant, source, kek))
     }
 
+    /// A fake transaction runs alone, so there is nothing to lock.
+    async fn lock_source_for_deletion(
+        &mut self,
+        _tenant: TenantId,
+        _source: BlobId,
+    ) -> Result<(), AppError> {
+        Ok(())
+    }
+
     async fn record(&mut self, insight: &Insight) -> Result<bool, AppError> {
         let key = (insight.tenant, insight.source);
         let state = self.state();

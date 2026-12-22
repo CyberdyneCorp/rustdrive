@@ -22,6 +22,7 @@ use uuid::Uuid;
 
 use crate::tenant_a::{FOLDER, IDEMPOTENCY_KEY, Markers, TenantA, children, folder};
 
+mod insights;
 mod links;
 mod metadata;
 mod operator;
@@ -352,6 +353,7 @@ impl Attacker {
         cases.extend(self.operator(a).await);
         cases.extend(self.usage().await);
         cases.extend(self.retention(a).await);
+        cases.extend(self.insights(a).await);
         cases
     }
 

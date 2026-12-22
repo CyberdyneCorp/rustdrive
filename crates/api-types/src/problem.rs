@@ -115,7 +115,8 @@ pub enum ErrorCode {
     NoThumbnail,
     /// 404: AI insights are not turned on, by the operator or by your organization.
     AiOff,
-    /// 404: the file exists and the caller may read it, but it has no insights.
+    /// 404: the file exists and the caller may read it, but it has no insights. `reason` says why
+    /// when an attempt made none; with `Retry-After`, they may be asked for again then.
     NoInsights,
     /// 409: the file is never sent to a model: it is below a confidential folder, or its type
     /// is not supported.
@@ -159,6 +160,8 @@ pub struct Problem {
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub users: Option<Vec<String>>,
     /// `hook_rejected`: the rejecting hook's reason, control characters removed.
+    /// `no_insights`: why an attempt made none, such as `no_text`, `unsupported` or `error`;
+    /// absent when nobody asked for them.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub reason: Option<String>,
     /// `invalid_component`: how the component differs from the supported world.

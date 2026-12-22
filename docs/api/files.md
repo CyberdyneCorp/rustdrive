@@ -61,6 +61,10 @@ An upload, a new version, the creation of a resumable upload (for its `Upload-Le
 
 The `ETag` names the version and the size, never the stored content, so two files with identical content have different tags. `Cache-Control: private, no-cache` lets a browser keep a copy but makes it ask again on each use, and keeps shared caches from storing it, so access is re-checked every time. A trashed file answers like its download. Ordinary views are not audited, and nothing about thumbnails reaches the change feed, its watch streams, webhooks, S3 or WebDAV listings.
 
+## AI insights
+
+Every file carries `canDescribe`: whether the caller may ask for its AI insights. Asking, reading and deleting are in [insights.md](insights.md).
+
 ## Examples
 
 `scripts/smoke/files.sh` runs exactly the `bash` blocks of this section, in order, against a server and compares what they print with the output shown at the end, so the examples stay correct. They need `curl`, `jq`, `base64`, `dd` and `cmp`, and a token with the `rustdrive:read` and `rustdrive:write` scopes in `RUSTDRIVE_TOKEN`.

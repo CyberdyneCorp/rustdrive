@@ -8,7 +8,7 @@ use std::borrow::Cow;
 use std::fmt;
 use std::time::Duration;
 
-use rustdrive_domain::{DomainError, LinkGone, QueryError, RequestGone, SubjectId};
+use rustdrive_domain::{DomainError, InsightReason, LinkGone, QueryError, RequestGone, SubjectId};
 
 use crate::ports::blob_store::BlobError;
 
@@ -533,6 +533,13 @@ impl AppError {
     /// readable file: without access the answer stays `not_found`.
     pub fn no_insights() -> Self {
         Self::new(ErrorCode::NoInsights, "the file has no insights")
+    }
+
+    /// 404 `no_insights` after an attempt that made none, with the machine-readable `reason`.
+    pub fn no_insights_for(reason: InsightReason) -> Self {
+        let mut e = Self::no_insights();
+        e.extra = Some(ProblemExtra::Reason(reason.as_str().to_owned()));
+        e
     }
 
     /// 409 `ai_not_allowed`: the file may not be sent to a model (AI3).

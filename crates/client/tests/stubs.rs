@@ -159,6 +159,12 @@ async fn content_calls(c: &Client) -> Vec<(&'static str, Result<()>)> {
             "getFileThumbnail",
             c.file_thumbnail(id(1), None).await.map(drop),
         ),
+        ("getFileInsights", c.file_insights(id(1)).await.map(drop)),
+        (
+            "requestFileInsights",
+            c.request_file_insights(id(1)).await.map(drop),
+        ),
+        ("deleteFileInsights", c.delete_file_insights(id(1)).await),
         ("uploadOptions", c.upload_options().await.map(drop)),
         ("createUpload", c.create_upload(&upload).await.map(drop)),
         ("uploadOffset", c.upload_offset(id(3)).await.map(drop)),
@@ -922,6 +928,19 @@ async fn usage_calls(member: &Client, admin: &Client) -> Vec<(&'static str, Resu
     ]
 }
 
+/// The organization's consent to AI processing.
+async fn ai_calls(admin: &Client) -> Vec<(&'static str, Result<()>)> {
+    let withdraw = rustdrive_client::types::insights::PutAdminAi {
+        enabled: false,
+        provider_id: None,
+        notice_sha256: None,
+    };
+    vec![
+        ("getAdminAi", admin.get_admin_ai().await.map(drop)),
+        ("putAdminAi", admin.put_admin_ai(&withdraw).await.map(drop)),
+    ]
+}
+
 /// The call reached its route and the route accepted the request. Routes answer for real, which
 /// on these placeholder IDs is often a domain error such as `not_found`; 501 `not_implemented`
 /// (a bare 501 for `HEAD`) is tolerated only for future contract-first stubs. What must not happen is
@@ -974,6 +993,7 @@ async fn every_documented_operation_reaches_its_route() {
     calls.extend(operator_calls(&admin).await);
     calls.push(("getMe", member.get_me().await.map(drop)));
     calls.extend(usage_calls(&member, &admin).await);
+    calls.extend(ai_calls(&admin).await);
     calls.extend(retention_calls(&admin).await);
 
     for (operation, result) in &calls {

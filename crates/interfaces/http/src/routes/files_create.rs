@@ -34,5 +34,5 @@ pub(crate) async fn create_file(
         node,
         starred: false,
     };
-    Ok((StatusCode::CREATED, tagged(&services, &view)))
+    Ok((StatusCode::CREATED, tagged(&services, &ctx, &view).await))
 }

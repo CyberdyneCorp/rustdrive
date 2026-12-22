@@ -80,7 +80,10 @@ impl Harness {
     }
 
     pub async fn with_gateway(configure: impl FnOnce(S3Gateway) -> S3Gateway) -> Self {
-        let world = FakeWorld::new();
+        Self::over(FakeWorld::new(), configure).await
+    }
+
+    pub async fn over(world: FakeWorld, configure: impl FnOnce(S3Gateway) -> S3Gateway) -> Self {
         world.join("alice").await;
         let (_, root) = world.personal_drive("alice").await;
         let authenticator = Arc::new(FakeCredentialAuthenticator::default());

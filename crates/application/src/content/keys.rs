@@ -38,7 +38,7 @@ pub fn cipher_kind(cipher: Cipher) -> CipherKind {
     }
 }
 
-fn content_destroyed() -> AppError {
+pub(crate) fn content_destroyed() -> AppError {
     AppError::new(
         ErrorCode::ContentDestroyed,
         "the content's key was destroyed",

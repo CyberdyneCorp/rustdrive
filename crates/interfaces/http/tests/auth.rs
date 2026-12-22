@@ -497,6 +497,7 @@ fn endpoints() -> Vec<Endpoint> {
     .chain(phase_six_endpoints())
     .chain(usage_endpoints())
     .chain(retention_endpoints())
+    .chain(ai_endpoints())
     .collect()
 }
 
@@ -646,6 +647,24 @@ fn phase_six_endpoints() -> Vec<Endpoint> {
         ep(M::PUT, "/v1/admin/audit/anchoring", SA)
             .json(r#"{"enabled":true,"intervalMinutes":60}"#)
             .needs(P::AdminAudit, admin_only),
+    ]
+}
+
+/// AI insights of a file, and the organization's consent (`drive.admin.ai`).
+fn ai_endpoints() -> Vec<Endpoint> {
+    use Method as M;
+    use Permission as P;
+    use Scope::{Admin as SA, Read as SR, Write as SW};
+    let admin_only = [true, false, false];
+    let insights = "/v1/files/0190a5e0-0000-7000-8000-000000000001/insights";
+    vec![
+        ep(M::GET, insights, SR),
+        ep(M::POST, insights, SW),
+        ep(M::DELETE, insights, SW),
+        ep(M::GET, "/v1/admin/ai", SA).needs(P::AdminAi, admin_only),
+        ep(M::PUT, "/v1/admin/ai", SA)
+            .json(r#"{"enabled":false}"#)
+            .needs(P::AdminAi, admin_only),
     ]
 }
 

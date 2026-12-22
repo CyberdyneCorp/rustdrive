@@ -48,7 +48,8 @@ export const FILE_PROPERTIES = [
 	'createdBy',
 	'createdAt',
 	'modifiedAt',
-	'hasThumbnail'
+	'hasThumbnail',
+	'canDescribe'
 ] as const;
 
 /**

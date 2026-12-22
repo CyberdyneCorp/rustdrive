@@ -20,6 +20,8 @@ pub mod usage;
 pub mod retention;
 // Thumbnails (change thumbnails-previews).
 pub mod thumbnails;
+// AI insights (change ai-metadata-pipeline).
+pub mod ai;
 
 use clap::Subcommand;
 
@@ -63,6 +65,9 @@ pub enum AdminCommand {
     /// Thumbnails: delete them, for one tenant or all.
     #[command(subcommand)]
     Thumbnails(thumbnails::ThumbnailsCommand),
+    /// AI insights: consents and use, a check of the model gateway, and deleting them.
+    #[command(subcommand)]
+    Ai(ai::AiCommand),
 }
 
 pub async fn run(config: &Config, command: AdminCommand) -> anyhow::Result<()> {
@@ -79,5 +84,6 @@ pub async fn run(config: &Config, command: AdminCommand) -> anyhow::Result<()> {
         AdminCommand::Retention(cmd) => retention::run(config, cmd).await,
         AdminCommand::Hold(cmd) => retention::run_hold(config, cmd).await,
         AdminCommand::Thumbnails(cmd) => thumbnails::run(config, cmd).await,
+        AdminCommand::Ai(cmd) => ai::run(config, cmd).await,
     }
 }

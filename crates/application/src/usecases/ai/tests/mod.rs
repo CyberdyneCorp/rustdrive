@@ -22,6 +22,8 @@ use crate::usecases::upload::testing::{provision_keys, upload_bytes};
 
 mod access;
 mod consent;
+mod deleting;
+mod describable;
 mod dropping;
 mod job;
 mod request;

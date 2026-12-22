@@ -294,6 +294,23 @@ impl TreeRepo for FakeTx {
         Ok(out)
     }
 
+    async fn below_confidential(
+        &mut self,
+        tenant: TenantId,
+        ids: &[NodeId],
+    ) -> Result<Vec<NodeId>, AppError> {
+        let mut below = Vec::new();
+        for id in ids {
+            let ancestors = self.ancestors(tenant, *id).await?;
+            let tree = &self.state().tree;
+            let mut ancestors = ancestors.into_iter().filter_map(|a| tree.find(tenant, a));
+            if ancestors.any(|n| n.confidential) {
+                below.push(*id);
+            }
+        }
+        Ok(below)
+    }
+
     async fn subtree_height(&mut self, tenant: TenantId, id: NodeId) -> Result<u16, AppError> {
         let tree = &self.state().tree;
         let base = tree.find(tenant, id).ok_or_else(AppError::not_found)?.depth;

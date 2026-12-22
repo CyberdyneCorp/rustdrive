@@ -70,6 +70,7 @@ pub use accounting::{
     Charge, drop_derived, drop_insights, drop_thumbnails, reference_insight, reference_thumbnail,
     reference_version, release_versions,
 };
+pub(crate) use keys::content_destroyed;
 pub use keys::{ContentKeys, DEFAULT_KEY_TTL, WriteKeys, cipher_kind};
 pub use model_text::{TextExcerpt, TextReading, read_text};
 pub use read::{PlainStream, RangeSpec, read_plan, read_range};

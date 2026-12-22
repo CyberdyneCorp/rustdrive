@@ -520,6 +520,28 @@ impl TreeRepo for PgTx {
             .collect()
     }
 
+    async fn below_confidential(
+        &mut self,
+        tenant: TenantId,
+        ids: &[NodeId],
+    ) -> Result<Vec<NodeId>, AppError> {
+        let ids: Vec<Uuid> = ids.iter().map(NodeId::as_uuid).collect();
+        let below = sqlx::query_scalar!(
+            "SELECT n.id FROM nodes n
+             WHERE n.tenant_id = $1 AND n.id = ANY($2)
+               AND EXISTS (
+                   SELECT 1 FROM nodes a
+                   WHERE a.tenant_id = n.tenant_id AND a.confidential
+                     AND a.path @> n.path AND a.id <> n.id)",
+            tenant.as_uuid(),
+            &ids,
+        )
+        .fetch_all(self.conn())
+        .await
+        .map_err(db_err)?;
+        Ok(below.into_iter().map(NodeId::from_uuid).collect())
+    }
+
     async fn subtree_height(&mut self, tenant: TenantId, id: NodeId) -> Result<u16, AppError> {
         let height = sqlx::query_scalar!(
             r#"SELECT (MAX(d.depth) - n.depth)::int4 AS "height!"

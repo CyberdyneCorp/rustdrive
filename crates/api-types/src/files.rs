@@ -52,6 +52,11 @@ pub struct File {
     /// file's type and size qualify. A promise of an attempt, not of a picture.
     #[serde(default)]
     pub has_thumbnail: bool,
+    /// Whether the caller may ask for the file's AI insights with
+    /// `POST /v1/files/{fileId}/insights`: they are on, the caller may write the file, its type
+    /// and size are supported, and it is neither in the trash nor below a confidential folder.
+    #[serde(default)]
+    pub can_describe: bool,
     pub created_by: String,
     #[serde(with = "time::serde::rfc3339")]
     pub created_at: OffsetDateTime,

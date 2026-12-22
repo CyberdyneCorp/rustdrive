@@ -37,7 +37,7 @@ use time::UtcOffset;
 
 use super::document::Document;
 use super::gateway::{GuardedGateway, operation_of, tokens_of, waiting_reason};
-use super::standing::{Asked, Purpose, stands};
+use super::standing::{Asked, Purpose, stands, waits_for};
 use super::{AI_KIND, PIPELINE_VERSION};
 use crate::content::{
     ContentKeys, Dek, TextReading, drop_insights, put_small, read_range, read_text,
@@ -509,11 +509,6 @@ impl AiProcessJob {
         let made = self.make(&work, spent).await?;
         Ok((work, made))
     }
-}
-
-/// Whether `record` waits for what `asked` asks.
-fn waits_for(record: &Insight, asked: &Asked) -> bool {
-    matches!(&record.outcome, InsightOutcome::Waiting { request, .. } if *request == asked.request)
 }
 
 /// Whether `now` is the consent `then`: one withdrawn and given again is another.

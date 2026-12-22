@@ -2,7 +2,7 @@
 
 Rustdrive can have a model describe a file: a short summary, the text found in a picture, and suggestions from the organization's labels. The model runs behind a **gateway**, a server that the operator of the installation chooses and that somebody else may run. To be described, a file's content leaves Rustdrive unencrypted, so nothing is sent unless three people each agreed. This page describes who decides, what leaves, what is kept and for how long. The design is `openspec/changes/ai-metadata-pipeline/design.md`.
 
-> This release has the processing: consent, the job, the sweep, deletion, metrics. The REST routes, the screens and the commands that use it follow in the same change, so until then nobody can consent or ask, and turning `ai.enabled` on sends nothing.
+The routes are in [api/insights.md](api/insights.md). The web, terminal and command-line screens for people follow in the same change; until then consenting and asking go through the API.
 
 ## Who decides
 
@@ -78,11 +78,13 @@ Turn `ai.enabled` on once every node runs this release ([upgrades](ops/upgrades.
 | | a file that may be sent | `ai_not_allowed` (confidential, unsupported type), 409 (in the trash), 410 `content_destroyed` |
 | | the limits below | 429 |
 | Read | read access, checked as a download is | 404 or 410 as for a download; `no_insights` when nobody asked, or below a confidential folder |
-| Delete | write access | as for asking; confidential and trashed files' insights may be deleted |
+| Delete | write access | as for asking; confidential and trashed files' insights may be deleted. 409 `conflict` while they are being made, and nothing is deleted |
+
+Files in the API carry `canDescribe`: whether the caller may ask for this one ([api/insights.md](api/insights.md#which-files)).
 
 Insights belong to the content, as [thumbnails](thumbnails.md#when-a-thumbnail-is-made) do: copies, restored versions and identical uploads share them, one job serves everybody who asks, and deleting them deletes them for all these files. Somebody who uploads a copy and finds insights at once learns that the organization already had that content. Content of confidential folders is never shared this way.
 
-Insights that are being made when somebody deletes them may still be stored a moment later.
+A deletion and a job for the same content exclude each other: both take a lock on the content, so a deletion either finds the job and answers 409, or is complete before the job can be queued. Insights never come back after a 204 unless somebody asks again. A file that waits for the gateway has no job; deleting ends the wait.
 
 **What a model writes is not to be trusted.** A file can contain instructions, and no prompt reliably stops a model from following them. So the model gets no tools and no other file, its answer is checked (length, form, control characters), suggested labels must exist in the catalog, and none is attached until a person accepts it. A wrong summary remains possible.
 
@@ -119,6 +121,18 @@ After five outages in a row, or one refused key (401 or 403), a worker stops sen
 - **Down or busy:** nothing to do in Rustdrive. The files that wait are described once the gateway answers.
 - **Key refused:** fix `ai.api_key`, and restart the workers.
 - **To stop waiting:** set `ai.enabled = false`. Files that wait are kept for when it is on again.
+
+## Operator commands
+
+They use the server's configuration and need no running server. None prints the gateway's key or address.
+
+| Command | What it does |
+| --- | --- |
+| `rustdrive admin ai status` | Whether the feature is on, the provider, whether the connection is encrypted, the models, missing settings, the files that wait on each shard, and each tenant's consent and use of the last 30 days. Sends nothing |
+| `rustdrive admin ai check` | Sends every configured model a built-in sample, never a file, and prints whether it answered and how long it took. Exits 1 if one failed. Embeddings are "not configured" in this release |
+| `rustdrive admin ai purge [--tenant <org>]` | Deletes the insights of one tenant, or of every tenant on every configured shard, in audited batches of 500 contents (`ai.purged`). The files stay. If it breaks off, what is deleted stays deleted; run it again to finish |
+
+`check` needs `ai.enabled`, the key and the models. To try a gateway before turning the feature on, set `RUSTDRIVE_AI__ENABLED=true` for that one command. A purge does not stop anybody from asking again: set `ai.enabled = false` first to end it for good.
 
 ## Storage and lifetime
 
@@ -169,11 +183,15 @@ Every test uses a fake gateway; none needs the real one.
 # two requests and before the commit, access lost while a file waits, outages, limits, the
 # sweep, the purge.
 cargo test -p rustdrive-application usecases::ai
+# The routes, `canDescribe`, the consent, and nothing of it through a link or the feed.
+cargo test -p rustdrive-http --test insights
 # PostgreSQL: shreds, delete with GC, a withdrawal and a confidential folder before, during and
 # after the job and at the same time; every deletion path against held content; and a marker in
 # a file and its answers, looked for in every table, log line and error.
 RUSTDRIVE_TEST_DATABASE_URL=... cargo test -p rustdrive-postgres \
   --test ai_races --test deletion_paths --test ai_markers --test ai
+# The operator commands, against a gateway of the test's own.
+RUSTDRIVE_TEST_DATABASE_URL=... cargo test -p rustdrive --test ai_admin
 ```
 
 Raise `PIPELINE_VERSION` (`crates/application/src/usecases/ai/mod.rs`) with every change to the prompts, to what is read of a file, or to the checks of an answer.

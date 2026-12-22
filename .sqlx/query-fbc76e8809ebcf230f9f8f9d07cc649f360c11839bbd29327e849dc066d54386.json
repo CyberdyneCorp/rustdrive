@@ -1,0 +1,29 @@
+{
+  "db_name": "PostgreSQL",
+  "query": "SELECT n.id FROM nodes n\n             WHERE n.tenant_id = $1 AND n.id = ANY($2)\n               AND EXISTS (\n                   SELECT 1 FROM nodes a\n                   WHERE a.tenant_id = n.tenant_id AND a.confidential\n                     AND a.path @> n.path AND a.id <> n.id)",
+  "describe": {
+    "columns": [
+      {
+        "ordinal": 0,
+        "name": "id",
+        "type_info": "Uuid",
+        "origin": {
+          "Table": {
+            "table": "nodes",
+            "name": "id"
+          }
+        }
+      }
+    ],
+    "parameters": {
+      "Left": [
+        "Uuid",
+        "UuidArray"
+      ]
+    },
+    "nullable": [
+      false
+    ]
+  },
+  "hash": "fbc76e8809ebcf230f9f8f9d07cc649f360c11839bbd29327e849dc066d54386"
+}

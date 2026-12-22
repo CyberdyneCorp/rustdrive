@@ -4,6 +4,9 @@
 //! its commit, and at the same time. In every order nothing of the insights remains readable, no
 //! document's object is left behind, and nothing is sent after the end.
 //!
+//! And a person deleting insights while a job for them is queued, ends, or is queued by the sweep
+//! (task 4.1): either the deletion is refused and changes nothing, or nothing is left.
+//!
 //! Needs `RUSTDRIVE_TEST_DATABASE_URL` (a superuser); skipped otherwise.
 #![allow(clippy::unwrap_used, clippy::expect_used, reason = "test code")]
 
@@ -19,12 +22,16 @@ use rustdrive_application::ErrorCode;
 use rustdrive_application::content::gc::{BlobGc, GcDeps, GcMode, GcSettings, NoHolds};
 use rustdrive_application::fakes::FakeModelGateway;
 use rustdrive_application::jobs::Finished;
+use rustdrive_application::ports::model_gateway::GatewayError;
 use rustdrive_application::usecases::ai::testing::SlowGateway;
-use rustdrive_application::usecases::ai::{read_insights, withdraw_consent};
+use rustdrive_application::usecases::ai::{
+    Asked, InsightsAnswer, WAIT_FOR_GATEWAY, delete_insights, read_insights, request_insights,
+    withdraw_consent,
+};
 use rustdrive_application::usecases::keys::{KeyManager, ShredTarget};
 use rustdrive_application::usecases::tree::delete_node;
 use rustdrive_application::usecases::upload::set_confidential;
-use rustdrive_domain::{Node, NodeId, SubjectId};
+use rustdrive_domain::{InsightRequest, JobId, KekVersion, Node, NodeId, SubjectId};
 
 use holds_support::{Stack, stack};
 
@@ -202,6 +209,147 @@ async fn an_end_at_the_same_time_leaves_nothing_readable() {
                 "{end:?} round {round}: {finished:?}"
             );
             assert_ended(&s, &letter.1, end, &format!("round {round}")).await;
+        }
+    }
+}
+
+/// Alice deletes the insights of `file`, in a task of its own.
+fn deleting(s: &Stack, file: NodeId) -> tokio::task::JoinHandle<Result<(), ErrorCode>> {
+    let (services, alice) = (s.services.clone(), s.alice.clone());
+    tokio::spawn(async move {
+        let deleted = delete_insights(&services, &alice, file).await;
+        deleted.map(drop).map_err(|err| err.code())
+    })
+}
+
+async fn jobs_left(s: &Stack) -> i64 {
+    s.number(
+        "SELECT count(*) FROM jobs WHERE kind = 'ai.process' AND state IN ('queued', 'running')",
+    )
+    .await
+}
+
+/// A deletion waits for a transaction that queues a job and then sees the job; a request waits
+/// for a deletion.
+#[tokio::test]
+async fn a_deletion_and_a_job_being_queued_wait_for_each_other() {
+    let Some(s) = stack().await else { return };
+    let (_, file) = letter(&s, 0).await;
+    s.make_insights(file.id).await;
+    let asked = Asked {
+        tenant: s.tenant(),
+        source: s.blobs_of(file.id).await[0],
+        request: InsightRequest {
+            node: file.id,
+            version: file.current_version.unwrap(),
+            by: SubjectId::new("alice"),
+        },
+    };
+    let kek = KekVersion(1);
+    let pause = Duration::from_millis(300);
+
+    let mut queuing = s.services.uow.begin().await.unwrap();
+    let insights = queuing.insights();
+    let locked = insights.lock_source(asked.tenant, asked.source, kek).await;
+    assert!(locked.unwrap());
+    let deletion = deleting(&s, file.id);
+    tokio::time::sleep(pause).await;
+    assert!(!deletion.is_finished(), "waits for the job");
+    let id = JobId::from_uuid(s.services.ids.next());
+    let job = asked.job(id, s.services.clock.now());
+    assert_eq!(queuing.jobs().enqueue(&job).await.unwrap(), id);
+    queuing.commit().await.unwrap();
+    assert_eq!(deletion.await.unwrap(), Err(ErrorCode::Conflict));
+    assert_eq!(s.insights().await, 1);
+    s.run_ai(Arc::new(FakeModelGateway::default())).await;
+
+    let mut removing = s.services.uow.begin().await.unwrap();
+    let insights = removing.insights();
+    let locked = insights.lock_source_for_deletion(asked.tenant, asked.source);
+    locked.await.unwrap();
+    removing
+        .insights()
+        .drop_by_source(asked.tenant, &[asked.source])
+        .await
+        .unwrap();
+    let mut storing = s.services.uow.begin().await.unwrap();
+    let locked = tokio::spawn(async move {
+        let insights = storing.insights();
+        insights.lock_source(asked.tenant, asked.source, kek).await
+    });
+    tokio::time::sleep(pause).await;
+    assert!(!locked.is_finished(), "waits for the deletion");
+    removing.rollback().await.unwrap();
+    assert!(locked.await.unwrap().unwrap());
+    let answer = request_insights(&s.services, &s.alice, file.id).await;
+    assert!(matches!(answer, Ok(InsightsAnswer::Ready(_))), "{answer:?}");
+}
+
+/// The job runs, and somebody deletes at a different point of it each round: refused, and the
+/// insights are there afterwards; or done, and nothing is left or comes later.
+#[tokio::test]
+async fn a_deletion_during_the_job_is_refused_or_leaves_nothing() {
+    let Some(s) = stack().await else { return };
+    let s = Arc::new(s);
+    let mut refused = 0;
+    for round in 0..16 {
+        let (_, file) = letter(&s, round).await;
+        s.ask_insights(file.id).await;
+        let job = {
+            let s = s.clone();
+            tokio::spawn(async move { s.run_ai(Arc::new(FakeModelGateway::default())).await })
+        };
+        tokio::time::sleep(Duration::from_millis(4 * round as u64)).await;
+        let deleted = deleting(&s, file.id).await.unwrap();
+        assert_eq!(job.await.unwrap(), [Finished::Succeeded], "round {round}");
+        assert_eq!(jobs_left(&s).await, 0);
+        let left = match deleted {
+            Ok(()) => 0,
+            Err(ErrorCode::Conflict) => 1,
+            Err(other) => panic!("round {round}: {other:?}"),
+        };
+        refused += left;
+        assert_eq!(s.insights().await, left, "round {round}");
+        s.assert_counted(&format!("round {round}")).await;
+        if left == 1 {
+            assert_eq!(deleting(&s, file.id).await.unwrap(), Ok(()));
+        }
+    }
+    assert!(refused > 0, "the first rounds delete before the job ends");
+}
+
+/// The sweep queues a waiting file while somebody deletes it: the deletion is refused and the
+/// file is sent, or it is done and the file is not sent again.
+#[tokio::test]
+async fn a_deletion_during_the_sweep_is_refused_or_nothing_is_sent() {
+    let Some(s) = stack().await else { return };
+    let s = Arc::new(s);
+    for round in 0..16 {
+        let (_, file) = letter(&s, round).await;
+        s.ask_insights(file.id).await;
+        let down = Arc::new(FakeModelGateway::default());
+        down.script(Err(GatewayError::Unreachable));
+        assert_eq!(s.run_ai(down).await, [Finished::Succeeded]);
+        s.clock.advance(WAIT_FOR_GATEWAY);
+        let sweep = {
+            let s = s.clone();
+            tokio::spawn(async move { s.sweep_insights().await })
+        };
+        tokio::time::sleep(Duration::from_millis(2 * round as u64)).await;
+        let deleted = deleting(&s, file.id).await.unwrap();
+        sweep.await.unwrap();
+        let left = match deleted {
+            Ok(()) => 0,
+            Err(ErrorCode::Conflict) => 1,
+            Err(other) => panic!("round {round}: {other:?}"),
+        };
+        assert_eq!(jobs_left(&s).await, left, "round {round}");
+        assert_eq!(s.insights().await, left, "round {round}");
+        let gateway = Arc::new(FakeModelGateway::default());
+        s.run_ai(gateway.clone()).await;
+        assert_eq!(gateway.requests().is_empty(), left == 0, "round {round}");
+        if left == 1 {
+            assert_eq!(deleting(&s, file.id).await.unwrap(), Ok(()));
         }
     }
 }

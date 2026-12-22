@@ -6,6 +6,7 @@ mod confidential;
 mod deliver;
 mod dispatch;
 mod failure_run;
+mod insights;
 mod outages;
 mod quota;
 mod receiver_doc;

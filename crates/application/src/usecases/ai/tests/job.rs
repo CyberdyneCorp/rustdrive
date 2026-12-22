@@ -298,7 +298,7 @@ async fn an_outage_ends_the_job_with_a_file_that_waits() {
             (file.id, SubjectId::new("alice"))
         );
         for answer in [env.ask(file.id).await, env.read(file.id).await] {
-            assert!(matches!(answer, Ok(InsightsAnswer::Pending)), "{answer:?}");
+            assert!(matches!(answer, Ok(InsightsAnswer::Waiting)), "{answer:?}");
         }
         assert_eq!(env.run_due().await.len(), 0, "no job for it yet");
         env.advance(wait);
