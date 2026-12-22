@@ -9,7 +9,7 @@
 - [ ] 1.1 Record in `docs/ai.md` the gateway operator's answers (AI5: storage, logs, caching, access, HTTPS, notice of model changes) and whether the installation reaches the gateway; verify the owner has seen them. Without them, build and test against the fake only
 - [x] 1.2 Adapter `ai-gateway` implementing `ModelGateway` (describe, transcribe, embed, probe) with the rules of AI4; verify against a local test server: HTTP refused without the setting, no redirect followed, proxy variables ignored, an oversized answer, a stall, 401, 429 with `Retry-After`, 500, an empty and a cut-off answer, and that neither the key nor an error body reaches a log
 - [x] 1.3 The answer check of AI7 (structure, lengths, control and bidirectional characters, catalog labels only); verify table tests and a fuzz target
-- [ ] 1.4 The larger picture from the thumbnail module with its own output limit; verify 2,048 px at most, no EXIF or GPS, thumbnails unchanged, and time and memory in the Coolify image recorded in `docs/ops/reference-runs/`. *Built and tested; open until the measurement in the image is recorded*
+- [x] 1.4 The larger picture from the thumbnail module with its own output limit; verify 2,048 px at most, no EXIF or GPS, thumbnails unchanged, and time and memory in the Coolify image recorded in `docs/ops/reference-runs/`
 - [x] 1.5 Reading text: UTF-8 check and cut at a character boundary; verify tests with binary data named `.txt`, a cut inside a character and an empty file
 - [x] 1.6 The evaluation set for texts, pictures and hostile files, with licences, and its runner (`--fake` in CI); verify the runner refuses any path outside the set
 
