@@ -24,7 +24,7 @@ use rustdrive_domain::{
 };
 
 use super::purge::{PURGE_BATCH, PurgeCause, PurgeReport, drop_batch, purged};
-use super::standing::{Asked, Purpose, stands};
+use super::standing::{Asked, Purpose, stands, waits_for};
 use crate::content::drop_insights;
 use crate::error::AppError;
 use crate::insights::{AiSettings, metrics};
@@ -209,8 +209,9 @@ impl AiSweep {
     }
 
     /// Queues the job of a file that waited, or forgets it when it may not be sent any more:
-    /// nothing was made of it, so there is nothing to audit.
-    async fn queue(&self, asked: &Asked) -> Result<u64, AppError> {
+    /// nothing was made of it, so there is nothing to audit. A record that was deleted, or
+    /// replaced, since it was listed stays that way: it is read again under the lock.
+    pub(super) async fn queue(&self, asked: &Asked) -> Result<u64, AppError> {
         let Some(provider) = self.settings.active_provider() else {
             return Ok(0);
         };
@@ -219,6 +220,16 @@ impl AiSweep {
             return Ok(0);
         }
         let standing = stands(tx.as_mut(), asked, provider, Purpose::Send).await?;
+        if standing.is_none() {
+            let insights = tx.insights();
+            insights
+                .lock_source_for_deletion(asked.tenant, asked.source)
+                .await?;
+        }
+        let record = tx.insights().find(asked.tenant, asked.source).await?;
+        if !record.is_some_and(|r| waits_for(&r, asked)) {
+            return Ok(0);
+        }
         if standing.is_some() {
             let id = JobId::from_uuid(self.ids.next());
             let job = asked.job(id, self.clock.now());

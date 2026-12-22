@@ -50,6 +50,7 @@ macro_rules! ai_contract_tests {
             waiting_records_are_counted_whatever_the_consent,
             insights_no_file_holds_are_listed_by_pages,
             confidential_files_are_not_eligible,
+            files_below_a_confidential_folder_are_told_at_once,
             a_quarantined_file_is_not_eligible_and_a_trashed_one_is,
             a_consent_is_recorded_as_it_was_given,
             a_consent_is_withdrawn_once_and_given_again,
@@ -130,6 +131,15 @@ impl World {
         let mut tx = self.begin().await;
         let found = tx.insights().find(tenant, blob(source)).await;
         found.expect("find")
+    }
+
+    /// Which of `ids` lie below a confidential folder, in ID order.
+    async fn below_confidential(&self, tenant: TenantId, ids: &[NodeId]) -> Vec<NodeId> {
+        let mut tx = self.begin().await;
+        let below = tx.tree().below_confidential(tenant, ids).await;
+        let mut below = below.expect("below_confidential");
+        below.sort();
+        below
     }
 
     /// Drops the records of `sources` and commits.
@@ -394,6 +404,7 @@ pub mod cases {
     };
 
     use super::{AT, Duration, WAIT, World, blob, day, provider, ready, user, without_document};
+    use crate::usecases::upload::below_confidential_folder;
 
     pub async fn nothing_is_known_at_first(w: &World) {
         assert_eq!(w.find(w.a, 1).await, None);
@@ -648,6 +659,33 @@ pub mod cases {
         assert_eq!(w.ineligible(10).await, expected, "1 in a subfolder too");
         w.set_confidential(w.files.docs, false).await;
         assert_eq!(w.ineligible(10).await, []);
+    }
+
+    /// `canDescribe` of a listing asks this for a page of files: it says what the ancestors of
+    /// each say, and nothing of another tenant's.
+    pub async fn files_below_a_confidential_folder_are_told_at_once(w: &World) {
+        let ids = [
+            w.files.team,
+            w.files.docs,
+            w.files.sub,
+            w.files.a,
+            w.files.c,
+        ];
+        assert_eq!(w.below_confidential(w.a, &ids).await, []);
+        w.set_confidential(w.files.docs, true).await;
+        let below = w.below_confidential(w.a, &ids).await;
+        let mut expected = Vec::new();
+        for id in ids {
+            let mut tx = w.begin().await;
+            let below = below_confidential_folder(tx.tree(), w.a, id).await;
+            expected.extend(below.expect("below_confidential_folder").then_some(id));
+        }
+        assert!(expected.contains(&w.files.sub) && expected.contains(&w.files.a));
+        assert!(!expected.contains(&w.files.docs), "itself is not below it");
+        expected.sort();
+        assert_eq!(below, expected);
+        assert_eq!(w.below_confidential(w.b, &ids).await, []);
+        assert_eq!(w.below_confidential(w.a, &[]).await, []);
     }
 
     pub async fn a_quarantined_file_is_not_eligible_and_a_trashed_one_is(w: &World) {

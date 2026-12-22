@@ -18,8 +18,8 @@
 //! hidden by every read, and `ai.sweep` drops them.
 
 use rustdrive_domain::{
-    AiConsent, AiProvider, Blob, BlobId, ConsentState, InsightRequest, JobId, KekVersion, NodeId,
-    SubjectId, TenantId, Timestamp, VersionId,
+    AiConsent, AiProvider, Blob, BlobId, ConsentState, Insight, InsightOutcome, InsightRequest,
+    JobId, KekVersion, NodeId, SubjectId, TenantId, Timestamp, VersionId,
 };
 use serde_json::{Value, json};
 use uuid::Uuid;
@@ -83,6 +83,11 @@ impl Asked {
 /// The deduplication key of the `ai.process` job of `source`.
 pub(super) fn dedup_key(source: BlobId) -> String {
     source.to_string()
+}
+
+/// Whether `record` waits for what `asked` asks.
+pub(super) fn waits_for(record: &Insight, asked: &Asked) -> bool {
+    matches!(&record.outcome, InsightOutcome::Waiting { request, .. } if *request == asked.request)
 }
 
 /// What is about to happen.

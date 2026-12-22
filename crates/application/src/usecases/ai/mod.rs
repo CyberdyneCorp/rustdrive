@@ -9,6 +9,7 @@
 //! | `consent` | An organization's consent: status, giving, withdrawing (AI2, AI17) |
 //! | `standing` | Whether a file may be sent, or a result stored, right now (AI3, AI10) |
 //! | `request` | Asking, reading and deleting (AI3, AI11, AI15) |
+//! | `describable` | Which files of a listing may be asked for (`canDescribe`, AI18) |
 //! | `job` | `ai.process`: read, check the asker's access, record the transfer, send, check, encrypt, commit (AI6 to AI10) |
 //! | `gateway` | The model gateway behind a circuit breaker, with its metrics (AI15, AI16) |
 //! | `document` | The stored form of insights (AI8) |
@@ -19,6 +20,7 @@
 //! prompt or an answer: identifiers, reasons, sizes and times only (AI16).
 
 mod consent;
+mod describable;
 mod document;
 mod gateway;
 mod job;
@@ -32,6 +34,7 @@ pub mod testing;
 mod tests;
 
 pub use consent::{AiStatus, USAGE_DAYS, give_consent, status, withdraw_consent};
+pub use describable::describable;
 pub use gateway::{Breaker, GuardedGateway, OUTAGES_TO_OPEN, PROBE_INTERVAL};
 pub use job::{AiProcessJob, WAIT_FOR_GATEWAY};
 pub use purge::{PURGE_BATCH, PurgeCause, PurgeReport, purge_insights};

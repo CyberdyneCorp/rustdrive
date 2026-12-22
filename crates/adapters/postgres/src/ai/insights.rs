@@ -155,6 +155,25 @@ impl InsightRepo for PgTx {
         lock_derived_source(self.conn(), tenant, source, kek).await
     }
 
+    /// `FOR NO KEY UPDATE` conflicts with the `FOR SHARE` of [`lock_derived_source`], and not with
+    /// the key locks of the rows that reference the blob.
+    async fn lock_source_for_deletion(
+        &mut self,
+        tenant: TenantId,
+        source: BlobId,
+    ) -> Result<(), AppError> {
+        sqlx::query_scalar!(
+            r#"SELECT 1 AS "locked!" FROM blobs WHERE tenant_id = $1 AND id = $2
+               FOR NO KEY UPDATE"#,
+            tenant.as_uuid(),
+            source.as_uuid(),
+        )
+        .fetch_optional(self.conn())
+        .await
+        .map_err(db_err)?;
+        Ok(())
+    }
+
     async fn record(&mut self, insight: &Insight) -> Result<bool, AppError> {
         let columns = columns(&insight.outcome);
         let request = columns.request;

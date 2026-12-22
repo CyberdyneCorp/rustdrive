@@ -14,8 +14,9 @@ use std::time::Duration;
 
 use rustdrive_domain::insight::node_readable_as;
 use rustdrive_domain::{
-    Access, AiProvider, Blob, DomainError, Insight, InsightOutcome, InsightReason, InsightRequest,
-    InsightSource, JobId, Label, Node, NodeId, Rate, Scope, TenantId, Timestamp, VersionId,
+    Access, AiProvider, Blob, BlobId, DomainError, Insight, InsightOutcome, InsightReason,
+    InsightRequest, InsightSource, JobId, Label, Node, NodeId, Rate, Scope, TenantId, Timestamp,
+    VersionId,
 };
 use time::UtcOffset;
 
@@ -23,7 +24,7 @@ use super::document::{Document, MAX_DOCUMENT_BYTES};
 use super::purge::{PurgeCause, PurgeReport, purged};
 use super::standing::{Asked, consent_in_force, dedup_key};
 use super::{AI_KIND, PIPELINE_VERSION};
-use crate::content::{Dek, drop_insights, read_whole};
+use crate::content::{Dek, content_destroyed, drop_insights, read_whole};
 use crate::context::RequestContext;
 use crate::error::AppError;
 use crate::ports::rate_limiter::RateKey;
@@ -39,8 +40,11 @@ pub const PERSON_RATE: u32 = 20;
 #[derive(Debug)]
 pub enum InsightsAnswer {
     Ready(Box<InsightsView>),
-    /// A job makes them, or the gateway is waited for: ask again (202 with `Retry-After`).
+    /// A job is queued or runs: ask again (202 with `Retry-After`).
     Pending,
+    /// The file waits for the gateway and is tried again without anybody asking (202 with
+    /// `Retry-After`).
+    Waiting,
     /// There are none, for `reason`. They may be asked for again at `retry_at`; without one, not
     /// before a newer pipeline.
     NotMade {
@@ -152,23 +156,38 @@ pub async fn read_insights(
 }
 
 /// Deletes what is known about the content of `node`'s current version, also through other
-/// files that hold it; needs write access. Insights being made at this moment may still be
-/// stored afterwards.
+/// files that hold it; needs write access. A file that waits for the gateway is forgotten.
 ///
-/// Fails like [`request_insights`], except that a confidential or trashed file's may be deleted,
-/// and with `no_insights` when there is nothing.
+/// Fails like [`request_insights`], except that a confidential or trashed file's may be deleted;
+/// with `conflict`, deleting nothing, while a job for the content is queued or runs, because it
+/// would store them again; and with `no_insights` when there is nothing.
+///
+/// The job is looked for under a lock that excludes whoever queues one, or stores its result, so
+/// it cannot appear between the look and the deletion. A job counts as running until after its
+/// result is committed: once none is found, the result is there to delete.
 pub async fn delete_insights(
     s: &Services,
     ctx: &RequestContext,
     node: NodeId,
 ) -> Result<PurgeReport, AppError> {
     ctx.require_scope(Scope::Write)?;
-    gate(s, ctx.tenant).await?;
+    let provider = gate(s, ctx.tenant).await?;
     let operation = Some("insights.delete");
     access::authorize_node_for(s, ctx, node, Access::Write, operation).await?;
     let content = download::load(s, ctx.tenant, node, None).await?;
+    let source = content.blob().id;
     let mut tx = s.uow.begin().await?;
-    let dropped = drop_insights(tx.as_mut(), ctx.tenant, &[content.blob().id]).await?;
+    ensure_consent(tx.as_mut(), ctx.tenant, provider).await?;
+    let insights = tx.insights();
+    insights
+        .lock_source_for_deletion(ctx.tenant, source)
+        .await?;
+    if is_being_made(tx.as_mut(), ctx.tenant, source).await? {
+        return Err(AppError::conflict(
+            "the insights are being made; delete them once they are ready",
+        ));
+    }
+    let dropped = drop_insights(tx.as_mut(), ctx.tenant, &[source]).await?;
     if dropped.is_empty() {
         return Err(AppError::no_insights());
     }
@@ -253,11 +272,20 @@ async fn known(s: &Services, tx: &mut dyn Tx, content: &FileContent) -> Result<K
             dek,
         })));
     }
-    let key = dedup_key(source);
-    if tx.jobs().is_pending(tenant, AI_KIND, &key).await? {
+    if is_being_made(tx, tenant, source).await? {
         return Ok(Known::Making);
     }
     Ok(record.map_or(Known::Nothing, Known::Record))
+}
+
+/// Whether a job for `source` is queued or runs.
+async fn is_being_made(
+    tx: &mut dyn Tx,
+    tenant: TenantId,
+    source: BlobId,
+) -> Result<bool, AppError> {
+    let key = dedup_key(source);
+    tx.jobs().is_pending(tenant, AI_KIND, &key).await
 }
 
 impl Known {
@@ -275,7 +303,7 @@ impl Known {
                     reason,
                     retry_at: Some(retry_at),
                 }),
-                _ => Ok(InsightsAnswer::Pending),
+                _ => Ok(InsightsAnswer::Waiting),
             },
             Self::Ready(stored) => {
                 let view = view(s, content, *stored).await?;
@@ -354,6 +382,12 @@ async fn queue(
     let id = JobId::from_uuid(s.ids.next());
     let mut tx = s.uow.begin().await?;
     ensure_consent(tx.as_mut(), ctx.tenant, provider).await?;
+    // Also keeps a deletion of these insights out until the job is there to be seen.
+    let kek = content.blob().kek_version;
+    let insights = tx.insights();
+    if !insights.lock_source(ctx.tenant, asked.source, kek).await? {
+        return Err(content_destroyed());
+    }
     if tx.jobs().enqueue(&asked.job(id, now)).await? != id {
         return Ok(InsightsAnswer::Pending);
     }

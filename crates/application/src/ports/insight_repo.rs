@@ -34,6 +34,16 @@ pub trait InsightRepo: Send {
         kek: KekVersion,
     ) -> Result<bool, AppError>;
 
+    /// Locks `source`'s blob row against [`Self::lock_source`] until the transaction ends, for a
+    /// deletion somebody asks for: whoever queues a job or stores insights of `source` holds that
+    /// lock, so what the deletion finds afterwards stays as it is. Without the blob nothing
+    /// happens.
+    async fn lock_source_for_deletion(
+        &mut self,
+        tenant: TenantId,
+        source: BlobId,
+    ) -> Result<(), AppError>;
+
     /// Records the outcome of an attempt, replacing a refused, failed or waiting record of the
     /// same source. `false`, and nothing changes, when a ready one is there: its document
     /// stays, and making it again starts with dropping it. Both blobs must be the tenant's.

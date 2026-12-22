@@ -148,6 +148,14 @@ pub trait TreeRepo: Send {
     /// Ancestors of `id`, drive root first, `id` itself excluded.
     async fn ancestors(&mut self, tenant: TenantId, id: NodeId) -> Result<Vec<NodeId>, AppError>;
 
+    /// Which of `ids` lie below a confidential folder, in any order; read in one query, for
+    /// listings.
+    async fn below_confidential(
+        &mut self,
+        tenant: TenantId,
+        ids: &[NodeId],
+    ) -> Result<Vec<NodeId>, AppError>;
+
     /// Levels below `id` in its subtree: 0 for a file or an empty folder.
     async fn subtree_height(&mut self, tenant: TenantId, id: NodeId) -> Result<u16, AppError>;
 
