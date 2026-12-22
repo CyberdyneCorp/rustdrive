@@ -60,6 +60,14 @@ describe('AppShell', () => {
 		expect(links('drive.admin.quotas', 'drive.admin.hooks')).toBeNull();
 	});
 
+	it('links AI only for drive.admin.ai', () => {
+		const other = render(AppShell, { shell: shell(true, ['drive.admin.quotas']), children });
+		expect(screen.queryByRole('link', { name: 'AI' })).toBeNull();
+		other.unmount();
+		render(AppShell, { shell: shell(true, ['drive.admin.ai']), children });
+		expect(screen.getByRole('link', { name: 'AI' })).toHaveAttribute('href', '/admin/ai');
+	});
+
 	it('links Sites only for drive.site.publish', () => {
 		render(AppShell, { shell: shell(true), children });
 		expect(screen.queryByRole('link', { name: 'Sites' })).toBeNull();
@@ -152,6 +160,7 @@ describe('navigation', () => {
 		expect(navSection('/settings/webhooks')).toBe('webhooks');
 		expect(navSection('/admin/hooks')).toBe('hooks');
 		expect(navSection('/admin/retention')).toBe('retention');
+		expect(navSection('/admin/ai')).toBe('ai');
 		expect(navSection('/sites')).toBe('sites');
 		expect(navSection('/auth/callback')).toBeNull();
 	});

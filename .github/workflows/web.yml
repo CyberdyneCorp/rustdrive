@@ -88,7 +88,8 @@ jobs:
   # authz.backend = "pyloros", the fake virus scanner, and a hooks-role process:
   # serve-rustdrive.sh). The phase-5 flows (webhooks, hooks, live) are among them, and the
   # phase-6 ones (storage, publish: pins on Kubo, archives on arlocal, a `sites` process), and
-  # thumbnails (the binary embeds the decoder module). See web/README.md.
+  # thumbnails (the binary embeds the decoder module), and AI insights from a fake model gateway
+  # that serve-rustdrive.sh starts. See web/README.md.
   #
   # The app (http://127.0.0.1:28080) calls the API (http://127.0.0.1:8080) cross-origin, allowed
   # by api.cors_allowed_origins in serve-rustdrive.sh. A failure fails the workflow.

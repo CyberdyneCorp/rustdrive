@@ -42,7 +42,9 @@ describe('loadServices', () => {
 			() => app.usage.usage(),
 			() => app.usage.users(),
 			() => app.retention.policies(),
-			() => app.legalHolds.holds('active')
+			() => app.legalHolds.holds('active'),
+			() => app.insights.read('f'),
+			() => app.aiAdmin.status()
 		];
 		// Every area is mapped to the API: without a session each call fails on the
 		// token, before any request.

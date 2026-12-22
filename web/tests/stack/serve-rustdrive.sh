@@ -4,7 +4,8 @@
 # authz.backend = "pyloros" and, unless told otherwise, the fake virus scanner, IPFS on the
 # compose Kubo and Arweave on arlocal; and waits until /readyz answers 200. A `sites` process
 # serves published sites at <slug>.sites.localhost:8091. A second process, `rustdrive serve --role hooks` with nothing but
-# its hooks settings, runs the upload hooks the node calls (hooks.spec.ts). Used by the stack job in .github/workflows/web.yml; see web/README.md.
+# its hooks settings, runs the upload hooks the node calls (hooks.spec.ts), and a fake model gateway
+# (fake-gateway.ts, needs Node) answers for AI insights (insights.spec.ts). Used by the stack job in .github/workflows/web.yml; see web/README.md.
 #
 #   RUSTDRIVE_ENV_FILE  the env file (default deploy/.env.local)
 #   RUSTDRIVE_BIN       the binary (default target/debug/rustdrive; build it with cargo build -p rustdrive)
@@ -81,6 +82,17 @@ export RUSTDRIVE_SITES__DOMAIN="${RUSTDRIVE_SITES__DOMAIN:-sites.localhost}"
 export RUSTDRIVE_SITES__LISTEN="${RUSTDRIVE_SITES__LISTEN:-127.0.0.1:8091}"
 export RUSTDRIVE_SITES__CACHE_SECONDS=5
 
+# AI insights (insights.spec.ts) from a fake gateway on the loopback. The address is not taken
+# from the environment, so this stack can never send a file to a real one.
+gateway="127.0.0.1:${RUSTDRIVE_FAKE_GATEWAY_PORT:-8092}"
+export RUSTDRIVE_AI__ENABLED=true RUSTDRIVE_AI__BASE_URL="http://$gateway/v1" RUSTDRIVE_AI__ALLOW_HTTP=true
+export RUSTDRIVE_AI__API_KEY=fake-gateway-key RUSTDRIVE_AI__PROVIDER_ID=fake-gateway
+export RUSTDRIVE_AI__PROVIDER_NOTICE="A fake gateway on this machine, for tests. <b>Nothing</b> is stored or logged."
+export RUSTDRIVE_AI__MODELS__CHAT=fake-chat RUSTDRIVE_AI__MODELS__VISION=fake-vision RUSTDRIVE_AI__MODELS__OCR=fake-ocr
+node "$root/web/tests/stack/fake-gateway.ts" "$gateway" > "$state/fake-gateway.log" 2>&1 &
+echo $! > "$state/fake-gateway.pid"
+echo "fake model gateway: pid $(cat "$state/fake-gateway.pid"), log $state/fake-gateway.log"
+
 env -i PATH="$PATH" HOME="$HOME" RUSTDRIVE_HOOKS__LISTEN="$RUSTDRIVE_HOOKS__ENDPOINT" \
   RUSTDRIVE_HOOKS__TOKEN_FILE="$hooks_token" RUSTDRIVE_OBSERVABILITY__METRICS_ADDR=127.0.0.1:9465 \
   "$bin" serve --role hooks > "$state/rustdrive-hooks.log" 2>&1 &
@@ -118,7 +130,8 @@ hooks_up() {
 for _ in $(seq 60); do
   if curl -fsS "http://$RUSTDRIVE_API__LISTEN/readyz"; then
     echo
-    if hooks_up && curl -fsS -o /dev/null "http://$RUSTDRIVE_SITES__LISTEN/readyz"; then
+    if hooks_up && curl -fsS -o /dev/null "http://$RUSTDRIVE_SITES__LISTEN/readyz" &&
+      curl -fsS -o /dev/null "http://$gateway/"; then
       exit 0
     fi
     if ! hooks_up; then
@@ -132,6 +145,7 @@ for _ in $(seq 60); do
   sleep 2
 done
 echo "rustdrive did not become ready; logs:" >&2
+cat "$state/fake-gateway.log" >&2
 cat "$state/rustdrive-sites.log" >&2
 cat "$state/rustdrive.log" >&2
 exit 1

@@ -11,6 +11,10 @@ import { httpChangesApi } from './models/changes/ChangesApi';
 import { httpDriveApi, type DriveApi } from './models/drive/DriveApi';
 import { httpFileRequestsApi, type FileRequestsApi } from './models/sharing/FileRequestsApi';
 import { httpLinksApi, type LinksApi } from './models/sharing/LinksApi';
+import type { AiAdminApi } from './models/ai/AiAdminApi';
+import { httpAiAdminApi } from './models/ai/httpAiAdminApi';
+import { httpInsightsApi } from './models/ai/httpInsightsApi';
+import type { InsightsApi } from './models/ai/InsightsApi';
 import type { AnnotationsApi } from './models/annotations/AnnotationsApi';
 import { httpAnnotationsApi } from './models/annotations/httpAnnotationsApi';
 import type { CommentsApi } from './models/comments/CommentsApi';
@@ -85,6 +89,9 @@ export interface Services {
 	/** Admin → Retention: retention policies and legal holds, each behind its own permission. */
 	retention: RetentionApi;
 	legalHolds: LegalHoldsApi;
+	/** AI insights of a file, and Admin → AI: the organization's consent. */
+	insights: InsightsApi;
+	aiAdmin: AiAdminApi;
 }
 
 /**
@@ -160,7 +167,9 @@ async function build(): Promise<Services> {
 		credits: httpCreditsApi(api),
 		usage: httpUsageApi(api),
 		retention: httpRetentionApi(api),
-		legalHolds: httpLegalHoldsApi(api)
+		legalHolds: httpLegalHoldsApi(api),
+		insights: httpInsightsApi(api),
+		aiAdmin: httpAiAdminApi(api)
 	};
 	return current;
 }

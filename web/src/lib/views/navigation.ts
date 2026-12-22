@@ -1,5 +1,5 @@
 /** The sidebar entries of the app shell, matched against the current path for the active state. */
-export type NavSection = 'drives' | 'trash' | 'shared' | 'settings' | 'webhooks' | 'hooks' | 'usage' | 'retention' | 'sites';
+export type NavSection = 'drives' | 'trash' | 'shared' | 'settings' | 'webhooks' | 'hooks' | 'usage' | 'retention' | 'ai' | 'sites';
 
 const PREFIXES: Array<[RegExp, NavSection]> = [
 	[/^\/drives\/[^/]+\/trash\/?$/, 'trash'],
@@ -10,6 +10,7 @@ const PREFIXES: Array<[RegExp, NavSection]> = [
 	[/^\/admin\/hooks\b/, 'hooks'],
 	[/^\/admin\/usage\b/, 'usage'],
 	[/^\/admin\/retention\b/, 'retention'],
+	[/^\/admin\/ai\b/, 'ai'],
 	[/^\/sites\b/, 'sites']
 ];
 

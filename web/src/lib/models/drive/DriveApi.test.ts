@@ -66,6 +66,16 @@ describe('httpDriveApi', () => {
 		expect(await httpDriveApi(api).listDrives()).toEqual({ items: [] });
 	});
 
+	it("reads a file past the browser's HTTP cache, whose 304 keeps an old canDescribe", async () => {
+		const inits: Array<RequestInit | undefined> = [];
+		const api: ApiFetch = async (_path, init) => {
+			inits.push(init);
+			return new Response('{}');
+		};
+		await httpDriveApi(api).getFile('f1');
+		expect(inits[0]?.cache).toBe('no-store');
+	});
+
 	it('sends each file operation to its endpoint', async () => {
 		const { api, sent } = recordingApi({ id: 'x', deleted: 4, kept: 2 });
 		const drives = httpDriveApi(api);

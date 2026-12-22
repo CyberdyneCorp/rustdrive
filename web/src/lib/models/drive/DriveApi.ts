@@ -48,7 +48,9 @@ export function httpDriveApi(api: ApiFetch): DriveApi {
 			return pageOf(list.drives, list.nextPageToken);
 		},
 		getDrive: (driveId) => requestJson(api, `/v1/drives/${segment(driveId)}`),
-		getFile: (fileId) => requestJson(api, file(fileId)),
+		// `canDescribe` and `starred` are not part of the ETag: a copy revalidated by the browser's
+		// HTTP cache (304) would keep their old values, so the file is always read in full.
+		getFile: (fileId) => requestJson(api, file(fileId), { cache: 'no-store' }),
 		listChildren: (parentId, { withLabels, ...options } = {}) =>
 			files(withQuery('/v1/files', { parentId, ...options, fields: labelsField(withLabels) })),
 		listTrash: (driveId, pageToken) => files(withQuery('/v1/trash', { driveId, pageToken })),
