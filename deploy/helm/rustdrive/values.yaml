@@ -40,8 +40,8 @@ configToml: ""
 # database.replica_url, blob.secret_access_key, api.signing_key,
 # identity.introspection_client_secret, kms.vault_token, kms.local_key,
 # authz.pyloros.client_secret, hooks.token, ipfs.cluster_token, arweave.wallet,
-# observability.sentry_dsn. Each role mounts only the ones it needs (docs/ops/helm.md lists
-# them; the Arweave wallet goes to the worker alone), and the hooks pods hooks.token only. The
+# observability.sentry_dsn, ai.api_key. Each role mounts only the ones it needs (docs/ops/helm.md
+# lists them; the Arweave wallet and the AI gateway's key go to the worker alone), and the hooks pods hooks.token only. The
 # catalog's and the shards' URLs go under `database` below.
 #   secrets:
 #     database.url: {secretName: rustdrive-db, key: url}

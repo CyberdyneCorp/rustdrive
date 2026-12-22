@@ -101,7 +101,7 @@ Secret settings: `database.url`, `database.audit_url`, `database.replica_url`,
 `blob.secret_access_key`, `api.signing_key`, `identity.introspection_client_secret`,
 `kms.vault_token`, `kms.local_key` (the `kms.local_key_file` key file, tests only),
 `authz.pyloros.client_secret`, `hooks.token`, `ipfs.cluster_token`, `arweave.wallet` (the
-`arweave.wallet_file` JWK file) and `observability.sentry_dsn`. Each is passed as
+`arweave.wallet_file` JWK file), `observability.sentry_dsn` and `ai.api_key`. Each is passed as
 `RUSTDRIVE_<SETTING>_FILE`, a setting the binary reads (`scripts/test_chart_secret_settings.py`
 checks the list against the binary's configuration both ways). Rendering fails when `config` holds one of these settings or its `_file` form,
 when `secrets` names anything else, when `config` sets a value the chart derives (`*.listen`,
@@ -116,7 +116,7 @@ Each pod mounts only the configured secrets its role needs:
 | Role | Secrets it mounts |
 | --- | --- |
 | api, s3, dav, mcp | `database.url`, `database.replica_url`, `database.catalog.url`, each shard's `url` and `replica_url`, `blob.secret_access_key`, `kms.vault_token`, `kms.local_key`, `observability.sentry_dsn`, `api.signing_key`, `identity.introspection_client_secret`, `authz.pyloros.client_secret` |
-| worker | `database.url`, `database.replica_url`, `database.catalog.url`, each shard's `url`, `replica_url` and `audit_url`, `blob.secret_access_key`, `kms.vault_token`, `kms.local_key`, `observability.sentry_dsn`, `authz.pyloros.client_secret`, `database.audit_url` (the audit chain writer), `ipfs.cluster_token`, `arweave.wallet` (phase-6 C11: only the worker signs with the wallet) |
+| worker | `database.url`, `database.replica_url`, `database.catalog.url`, each shard's `url`, `replica_url` and `audit_url`, `blob.secret_access_key`, `kms.vault_token`, `kms.local_key`, `observability.sentry_dsn`, `authz.pyloros.client_secret`, `database.audit_url` (the audit chain writer), `ipfs.cluster_token`, `arweave.wallet` (phase-6 C11: only the worker signs with the wallet), `ai.api_key` (only the worker calls the AI model gateway) |
 | sites | `database.url`, `database.replica_url`, `database.catalog.url`, each shard's `url` and `replica_url`, `blob.secret_access_key`, `kms.vault_token`, `kms.local_key`, `observability.sentry_dsn` (phase-6 C16: no identity, authorization or signing secret) |
 | hooks | `hooks.token` |
 | migrate Job | the `database.*` secrets, every shard's and the catalog's included |
