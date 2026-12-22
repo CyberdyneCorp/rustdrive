@@ -8,7 +8,7 @@ export interface Timers {
 /** setTimeout stores its delay as a signed 32-bit integer; a longer delay fires at once. */
 export const MAX_TIMER_DELAY_MS = 2_147_483_647;
 
-const browserTimers: Timers = {
+export const browserTimers: Timers = {
 	setTimeout: (callback, ms) => globalThis.setTimeout(callback, ms),
 	clearTimeout: (handle) => globalThis.clearTimeout(handle as ReturnType<typeof setTimeout>)
 };

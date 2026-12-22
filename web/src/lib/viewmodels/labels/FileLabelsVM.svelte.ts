@@ -30,6 +30,8 @@ export class FileLabelsVM {
 	fileId = $state<string | null>(null);
 	/** The labels on the file, by name. */
 	attached = $state<Label[]>([]);
+	/** Whether `attached` is known: false while loading and after a failure to load. */
+	loaded = $state(false);
 	/** The tenant's catalog. */
 	catalog = $state<Label[]>([]);
 	/** The caller cannot change this file's labels (the API answered 403). */
@@ -59,6 +61,7 @@ export class FileLabelsVM {
 		const generation = ++this.#generation;
 		this.fileId = fileId;
 		this.attached = [];
+		this.loaded = false;
 		this.readOnly = false;
 		this.inputError = null;
 		// The state is set inside the command, so the presenter's retry shows what it loaded.
@@ -66,6 +69,7 @@ export class FileLabelsVM {
 			const [attached, catalog] = await Promise.all([this.#api.labelsOf(fileId), this.#api.listLabels()]);
 			if (generation !== this.#generation) return;
 			this.attached = [...attached].sort(byName);
+			this.loaded = true;
 			this.catalog = [...catalog].sort(byName);
 		});
 	}

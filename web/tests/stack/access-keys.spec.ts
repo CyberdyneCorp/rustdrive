@@ -6,7 +6,8 @@
  */
 import { execFile } from 'node:child_process';
 import { promisify } from 'node:util';
-import { expect, test, type Page } from '@playwright/test';
+import { expect, test } from '@playwright/test';
+import { browserStorage } from './browserStorage.ts';
 import { devUser } from './env.ts';
 import { signIn } from './session.ts';
 
@@ -38,46 +39,6 @@ async function listPersonal({ id, secret }: Credential): Promise<{ ok: boolean; 
 		const { stderr = '', message } = error as { stderr?: string; message: string };
 		return { ok: false, output: stderr || message };
 	}
-}
-
-/**
- * Everything the page could have persisted, contents included: web storage, cookies, every
- * record of every IndexedDB object store, and every Cache Storage entry's URL and body.
- */
-async function browserStorage(page: Page): Promise<string> {
-	const stored = await page.evaluate(async () => {
-		const request = <T>(req: IDBRequest<T>) =>
-			new Promise<T>((resolve, reject) => {
-				req.onsuccess = () => resolve(req.result);
-				req.onerror = () => reject(req.error);
-			});
-		const indexedDb: unknown[] = [];
-		for (const { name } of await indexedDB.databases()) {
-			if (!name) continue;
-			const db = await request(indexedDB.open(name));
-			for (const store of Array.from(db.objectStoreNames)) {
-				const records = await request(db.transaction(store).objectStore(store).getAll());
-				indexedDb.push({ name, store, records });
-			}
-			db.close();
-		}
-		const cached: string[] = [];
-		for (const name of await caches.keys()) {
-			const cache = await caches.open(name);
-			for (const key of await cache.keys()) {
-				cached.push(key.url, (await (await cache.match(key))?.text()) ?? '');
-			}
-		}
-		return {
-			local: Object.entries(localStorage),
-			session: Object.entries(sessionStorage),
-			cookies: document.cookie,
-			indexedDb,
-			cached
-		};
-	});
-	const cookies = await page.context().cookies();
-	return JSON.stringify({ stored, cookies });
 }
 
 test('the storage reader sees IndexedDB records and cached response bodies', async ({ page }) => {

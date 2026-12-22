@@ -1,6 +1,7 @@
 <script lang="ts">
 	import { tick, type Snippet } from 'svelte';
 	import { resolve } from '$app/paths';
+	import { ADMIN_AI } from '$lib/models/ai/types';
 	import { ADMIN_HOOKS } from '$lib/models/hooks/types';
 	import { ADMIN_LEGAL_HOLD } from '$lib/models/legalHolds/types';
 	import { ADMIN_RETENTION } from '$lib/models/retention/types';
@@ -117,6 +118,9 @@
 						{/if}
 						{#if shell.holds(ADMIN_RETENTION) || shell.holds(ADMIN_LEGAL_HOLD)}
 							{@render entry(resolve('/admin/retention'), 'retention', 'lock', 'Retention')}
+						{/if}
+						{#if shell.holds(ADMIN_AI)}
+							{@render entry(resolve('/admin/ai'), 'ai', 'insights', 'AI')}
 						{/if}
 						{#if shell.holds(PUBLISH_SITE)}
 							{@render entry(resolve('/sites'), 'sites', 'sites', 'Sites')}

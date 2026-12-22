@@ -2,7 +2,7 @@
 
 Rustdrive can have a model describe a file: a short summary, the text found in a picture, and suggestions from the organization's labels. The model runs behind a **gateway**, a server that the operator of the installation chooses and that somebody else may run. To be described, a file's content leaves Rustdrive unencrypted, so nothing is sent unless three people each agreed. This page describes who decides, what leaves, what is kept and for how long. The design is `openspec/changes/ai-metadata-pipeline/design.md`.
 
-The routes are in [api/insights.md](api/insights.md). In a terminal, `rustdrive insights` reads them and, with `--request`, asks for them ([cli.md](cli.md#ai-insights)); the TUI's preview shows the summary and never asks ([tui.md](tui.md#preview-and-sharing)). The web screens follow in the same change; until then consenting goes through the API.
+The routes are in [api/insights.md](api/insights.md). In the web app people ask for insights in a file's preview, and an administrator consents in Admin → AI ([below](#in-the-web-app)). In a terminal, `rustdrive insights` reads them and, with `--request`, asks for them ([cli.md](cli.md#ai-insights)); the TUI's preview shows the summary and never asks ([tui.md](tui.md#preview-and-sharing)).
 
 ## Who decides
 
@@ -87,6 +87,19 @@ Insights belong to the content, as [thumbnails](thumbnails.md#when-a-thumbnail-i
 A deletion and a job for the same content exclude each other: both take a lock on the content, so a deletion either finds the job and answers 409, or is complete before the job can be queued. Insights never come back after a 204 unless somebody asks again. A file that waits for the gateway has no job; deleting ends the wait.
 
 **What a model writes is not to be trusted.** A file can contain instructions, and no prompt reliably stops a model from following them. So the model gets no tools and no other file, its answer is checked (length, form, control characters), suggested labels must exist in the catalog, and none is attached until a person accepts it. A wrong summary remains possible.
+
+## In the web app
+
+**AI insights**, beside a file's preview, shows when the file has insights, or when the person may ask for them (`canDescribe`).
+
+- **Describe** says next to the button that the content goes to the organization's provider and cannot be called back. While the insights are made, or the file waits for the gateway, the panel says which; the preview works as usual, and the person can leave the page.
+- The summary, the text of a picture (with **Copy text**) and the suggested labels are marked "Written by AI. May be wrong." and shown as plain text. **Accept** attaches one label; nothing is attached without it.
+- **Delete insights** is there for people who may ask, but not while insights are being made or waited for. To have insights made again, delete them and choose **Describe**.
+- Insights are kept in the page's memory only: not in browser storage, URLs or the browser's cache.
+
+**Admin → AI** (`drive.admin.ai`) shows the provider, the whole notice, a warning when the connection is not encrypted, what is sent, the consent, and the use of the last 30 days. If the operator changed the provider or the notice after the page was opened, consenting allows nothing: the page shows the current notice and asks again. Withdrawing says what is deleted and asks for a confirmation. While the operator has the feature off, a consent given before can still be withdrawn there.
+
+A page that is already open does not notice that a consent was given or withdrawn. Opening the file again does; no reload is needed.
 
 ## Limits
 
@@ -192,6 +205,10 @@ RUSTDRIVE_TEST_DATABASE_URL=... cargo test -p rustdrive-postgres \
   --test ai_races --test deletion_paths --test ai_markers --test ai
 # The operator commands, against a gateway of the test's own.
 RUSTDRIVE_TEST_DATABASE_URL=... cargo test -p rustdrive --test ai_admin
+# The web panel and Admin → AI: polling with fake timers, markup that stays text, axe.
+(cd web && npx vitest run src/lib/models/ai src/lib/viewmodels/ai src/lib/views/ai)
+# Consent, describe, accept and withdraw in a browser, on the stack of web/README.md.
+(cd web && npm run test:stack -- insights)
 ```
 
 Raise `PIPELINE_VERSION` (`crates/application/src/usecases/ai/mod.rs`) with every change to the prompts, to what is read of a file, or to the checks of an answer.
