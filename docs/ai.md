@@ -2,7 +2,7 @@
 
 Rustdrive can have a model describe a file: a short summary, the text found in a picture, and suggestions from the organization's labels. The model runs behind a **gateway**, a server that the operator of the installation chooses and that somebody else may run. To be described, a file's content leaves Rustdrive unencrypted, so nothing is sent unless three people each agreed. This page describes who decides, what leaves, what is kept and for how long. The design is `openspec/changes/ai-metadata-pipeline/design.md`.
 
-The routes are in [api/insights.md](api/insights.md). The web, terminal and command-line screens for people follow in the same change; until then consenting and asking go through the API.
+The routes are in [api/insights.md](api/insights.md). In a terminal, `rustdrive insights` reads them and, with `--request`, asks for them ([cli.md](cli.md#ai-insights)); the TUI's preview shows the summary and never asks ([tui.md](tui.md#preview-and-sharing)). The web screens follow in the same change; until then consenting goes through the API.
 
 ## Who decides
 
