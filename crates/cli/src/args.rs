@@ -72,6 +72,9 @@ pub enum ClientCommand {
     /// Read and write metadata namespaces.
     #[command(subcommand)]
     Meta(MetaCommand),
+    /// Show what an AI wrote about a file: a summary, the text in a picture, suggested labels.
+    /// Only `--request` sends the file to an AI provider.
+    Insights(InsightsArgs),
     /// Print the change feed; `--follow` keeps polling.
     Changes(ChangesArgs),
     /// Make a remote folder match a local folder.
@@ -99,6 +102,7 @@ impl ClientCommand {
             Self::Link(c) => c.name(),
             Self::Request(c) => c.name(),
             Self::Meta(c) => c.name(),
+            Self::Insights(_) => "insights",
             Self::Changes(_) => "changes",
             Self::Sync(_) => "sync",
             Self::Audit(AuditCommand::Verify(_)) => "audit verify",
@@ -225,6 +229,17 @@ pub struct ShareRemoveArgs {
 pub struct PathArg {
     #[arg(value_name = "REMOTE")]
     pub path: RemotePath,
+}
+
+#[derive(Debug, Clone, Args)]
+pub struct InsightsArgs {
+    #[arg(value_name = "REMOTE")]
+    pub path: RemotePath,
+    /// Ask for the insights and wait for them. This SENDS THE FILE to the AI provider your
+    /// organization consented to, unless the insights exist already. Without this option
+    /// nothing is sent.
+    #[arg(long)]
+    pub request: bool,
 }
 
 /// The role a share link gives.

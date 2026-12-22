@@ -19,7 +19,7 @@ Every example on this page runs in CI: `crates/cli/tests/e2e_docs.rs` runs the c
 
 **Plain HTTP.** The server must be HTTPS, or HTTP on a loopback address. `RUSTDRIVE_INSECURE_HTTP_HOSTS` (comma-separated `host` or `host:port`) also allows plain HTTP to the hosts it lists, for test clients inside a cluster without TLS; the token travels to them in the clear, so never set it against a real deployment ([authentication.md](authentication.md)).
 
-**Output.** Results go to stdout, progress and prompts to stderr. Errors go to stderr as `rustdrive: <message>` (on a styled terminal as `error: <message>`, the prefix in red), and the process exits with a code of the [exit-code table](#exit-codes). With `--json` an error is one problem+json document (RFC 9457) on stderr with the exit code as the extension member `exitCode`: when the server refused the request, its problem as it sent it (`type`, `title`, `status`, the stable `code` and `detail`, as in [api/conventions.md](api/conventions.md)); when the CLI itself failed (not signed in, a local file, a broken audit chain), `type` `about:blank`, the exit code's `title` from the table and the message as `detail`. The `--json` shapes below are the contract scripts can rely on; the plain text is for people and may change.
+**Output.** Results go to stdout, progress and prompts to stderr. Errors go to stderr as `rustdrive: <message>` (on a styled terminal as `error: <message>`, the prefix in red), and the process exits with a code of the [exit-code table](#exit-codes). With `--json` an error is one problem+json document (RFC 9457) on stderr with the exit code as the extension member `exitCode`: when the server refused the request, its problem as it sent it (`type`, `title`, `status`, the stable `code` and `detail`, as in [api/conventions.md](api/conventions.md)); when the CLI itself failed (not signed in, a local file, a broken audit chain), `type` `about:blank`, the exit code's `title` from the table and the message as `detail`. JSON never carries a raw control or text-reordering character: those are escaped inside its strings. The `--json` shapes below are the contract scripts can rely on; the plain text is for people and may change.
 
 **Placeholders.** The examples use `https://drive.example.com` for the server, `<subject>` for another user's identity-provider subject, and `<permission-id>`, `<link-id>`, `<request-id>` and `<cursor>` for values an earlier command printed. They start from a local folder holding `report.pdf`, `notes.txt`, `contract.json`, `password.txt` and `site/` (with `index.html` and `about.html`), and a personal drive with an empty folder `inbox`.
 
@@ -257,6 +257,48 @@ $ rustdrive --json meta set drive:/report.pdf hook.exif '{}'  # exit 4
 ```
 
 A namespace with a registered schema also prints `schemaVersion`, the schema version the document was validated against.
+
+## AI insights
+
+`insights` prints what an AI wrote about a file: a summary, the text found in a picture, suggested labels, and who made it and when ([api/insights.md](api/insights.md)). It only reads. An AI can be wrong, and a file can make it write anything, so the output says that an AI wrote it.
+
+**`--request` sends the file** to the AI provider your organization consented to ([ai.md](ai.md)), unless the insights exist already, and needs write access. Then it waits, reading again after the server's `Retry-After`, for up to 10 minutes; stopping it with Ctrl+C does not take the request back.
+
+<!-- cli-docs: insights -->
+```console
+$ rustdrive insights drive:/letter.txt
+Written by AI: it can be wrong.
+summary:          A letter from Ann about an invoice due in May.
+language:         en
+made:             2026-12-22T10:00:00Z by chat-v1 at example
+$ rustdrive --json insights drive:/letter.txt --request
+{
+  "fileId": "7c1d9e52-4a3b-4f60-8d2e-5b6c7d8e9f01",
+  "versionId": "8d2e0f63-5b4c-4071-9e3f-6c7d8e9f0a12",
+  "summary": "A letter from Ann about an invoice due in May.",
+  "language": "en",
+  "suggestedLabels": [],
+  "truncated": false,
+  "outdated": false,
+  "models": ["chat-v1"],
+  "provider": "example",
+  "madeAt": "2026-12-22T10:00:00Z"
+}
+```
+
+The text of a picture is in `text`, which other files do not have; plain output prints it last, indented. Suggested labels, when there are any, get a line of their own; none is on the file until a person attaches it.
+
+The command exits 0 only when it prints insights. Otherwise the message says why:
+
+| What | Exit |
+| --- | --- |
+| Still being made, or waiting for an AI service that does not answer (the file is sent when it does, which can take hours). With `--json`, stdout also has `{"state": "making"}` or `{"state": "waiting"}` | 1 |
+| No insights: nobody asked, or an attempt made none (`reason`) | 1 |
+| AI insights are not turned on (`ai_off`), the file is never sent (`ai_not_allowed`), or a limit is reached (`ai_limit`, `rate_limited`) | 1 |
+| `--request` without write access | 4 |
+| The file's content was destroyed | 5 |
+
+Plain output has no terminal escape sequences, control characters or characters that reorder text: they are removed from everything the AI or the provider wrote. `--json` keeps them, escaped (`\u001b`). There is no option to delete insights; use the web app or the [API](api/insights.md#deleting).
 
 ## Sharing
 
@@ -587,7 +629,7 @@ Every command maps its outcome through one table (`crates/cli/src/exit.rs`). The
 | 2 | Usage error: a malformed argument or option (clap's own code), or a command that cannot run as given |
 | 3 | Not signed in: no session, or the session or token was refused (HTTP 401); run `rustdrive login` |
 | 4 | Permission denied: HTTP 403 |
-| 5 | Gone: HTTP 410, such as an expired change-feed cursor; `changes --resync` recovers |
+| 5 | Gone: HTTP 410, such as an expired change-feed cursor (`changes --resync` recovers) or destroyed content |
 | 6 | Verification failed: `audit verify` found a broken chain |
 | 7 | Storage quota exceeded: HTTP 507, the organization's limit or your cap has no room for the write |
 
@@ -604,7 +646,7 @@ The CLI renders its styled output with Termite (decision D10, reversed in visual
 
 ## Testing the examples
 
-`crates/cli/tests/e2e_docs.rs` reads this page: each line starting with `$ rustdrive` in a `console` block is a command, the lines after it its output, and a trailing `# exit N` the exit code it must end with (0 otherwise). With `--json`, the printed JSON must have the documented keys at every level and values of the same kind; `null` matches anything. A failing `--json` command's documented output is its problem+json on stderr, compared the same way. A documented non-empty array must be printed non-empty; `[]` documents a list that may be empty. Plain output is not compared. A block runs as a signed-in member unless an HTML comment above it names an admin (`<!-- cli-docs: admin -->`) or a new CLI with nobody signed in (`<!-- cli-docs: fresh -->`). The test also fails when a command of the CLI has no example with `--json` output, or when the exit-code table differs from the one the CLI uses.
+`crates/cli/tests/e2e_docs.rs` reads this page: each line starting with `$ rustdrive` in a `console` block is a command, the lines after it its output, and a trailing `# exit N` the exit code it must end with (0 otherwise). With `--json`, the printed JSON must have the documented keys at every level and values of the same kind; `null` matches anything. A failing `--json` command's documented output is its problem+json on stderr, compared the same way. A documented non-empty array must be printed non-empty; `[]` documents a list that may be empty. Plain output is not compared. A block runs as a signed-in member unless an HTML comment above it names an admin (`<!-- cli-docs: admin -->`), a new CLI with nobody signed in (`<!-- cli-docs: fresh -->`), or a member of an in-process server that has AI insights turned on (`<!-- cli-docs: insights -->`). The test also fails when a command of the CLI has no example with `--json` output, or when the exit-code table differs from the one the CLI uses.
 
 ```sh
 cargo test -p rustdrive-cli --test e2e_docs

@@ -17,9 +17,12 @@ use std::sync::Arc;
 use std::sync::atomic::AtomicBool;
 use std::time::Duration;
 
+use axum::Router;
+use axum::routing::MethodRouter;
 use clap::Parser;
 use rustdrive_application::fakes::{FakeAuthenticator, FakeWorld};
 use rustdrive_application::tenancy::TenantRouter;
+use rustdrive_application::usecases::ai::testing as ai;
 use rustdrive_application::usecases::upload::testing::provision_keys;
 use rustdrive_cli::{ClientCommand, ClientGlobals, Environment, Exit, Io, execute_in};
 use rustdrive_client::Client;
@@ -27,6 +30,7 @@ use rustdrive_client::auth::{FileTokenStore, Session, TokenSet, TokenStore};
 use rustdrive_client::types::PageQuery;
 use rustdrive_client::types::drives::DriveKind;
 use rustdrive_client::types::files::{CreateFileRequest, CreateKind, File};
+use rustdrive_domain::NodeId;
 use rustdrive_http::{ApiState, AppState, router};
 use tempfile::TempDir;
 use uuid::Uuid;
@@ -35,6 +39,8 @@ use uuid::Uuid;
 pub const MEMBER: &str = "smoke-user";
 pub const ADMIN: &str = "smoke-admin";
 const FAKE_MEMBER_TOKEN: &str = "member-token";
+/// Another token of the member, for what a refresh issues.
+pub const FRESH_TOKEN: &str = "fresh-token";
 const FAKE_ADMIN_TOKEN: &str = "admin-token";
 
 #[derive(Debug, Parser)]
@@ -172,7 +178,44 @@ impl Stack {
     /// Always the in-process router over fakes, for what only the fakes can set up (such as a
     /// read-only drive grant, which the phase-1 rule of a real server cannot express).
     pub async fn fake() -> Self {
-        let world = FakeWorld::new();
+        Self::fake_with(FakeWorld::new(), |router| router).await
+    }
+
+    /// Like [`Stack::fake`], with AI insights turned on and consented to. Nothing makes them
+    /// but [`Stack::make_insights`] or the test's own worker.
+    pub async fn with_insights() -> Self {
+        Self::insights_with(|router| router).await
+    }
+
+    /// Like [`Stack::with_insights`], but `insights` answers every request of
+    /// `/v1/files/{id}/insights`, as a server that hides nothing from the client would.
+    pub async fn answering(insights: MethodRouter) -> Self {
+        Self::insights_with(|router| {
+            Router::new()
+                .route("/v1/files/{id}/insights", insights)
+                .fallback_service(router)
+        })
+        .await
+    }
+
+    async fn insights_with(wrap: impl FnOnce(Router) -> Router) -> Self {
+        let mut world = FakeWorld::new();
+        ai::turn_on(&mut world.services.settings);
+        let stack = Self::fake_with(world, wrap).await;
+        if let Some(world) = stack.world() {
+            ai::consent(&world.services, &world.admin_ctx(ADMIN)).await;
+        }
+        stack
+    }
+
+    /// Makes the insights of the member's file `id`; the model's summary is `summary`.
+    pub async fn make_insights(&self, id: Uuid, summary: &str) {
+        let world = self.world().expect("a fake stack");
+        let ctx = world.ctx(MEMBER);
+        ai::make_insights(&world.services, &ctx, NodeId::from_uuid(id), summary).await;
+    }
+
+    async fn fake_with(world: FakeWorld, wrap: impl FnOnce(Router) -> Router) -> Self {
         provision_keys(&world).await;
         for subject in [MEMBER, ADMIN] {
             world.join(subject).await;
@@ -180,8 +223,9 @@ impl Stack {
         }
         let auth = FakeAuthenticator::default();
         auth.insert(FAKE_MEMBER_TOKEN, world.ctx(MEMBER));
+        auth.insert(FRESH_TOKEN, world.ctx(MEMBER));
         auth.insert(FAKE_ADMIN_TOKEN, world.admin_ctx(ADMIN));
-        let base = serve(&world, auth).await;
+        let base = serve(wrap(app(&world, auth))).await;
         Self::Fake {
             world: Box::new(world),
             base,
@@ -237,7 +281,7 @@ fn env(name: &str) -> String {
     std::env::var(name).unwrap_or_else(|_| panic!("RUSTDRIVE_TEST_SERVER is set, {name} is not"))
 }
 
-async fn serve(world: &FakeWorld, auth: FakeAuthenticator) -> String {
+fn app(world: &FakeWorld, auth: FakeAuthenticator) -> Router {
     let health = ApiState {
         probes: Vec::new(),
         draining: Arc::new(AtomicBool::new(false)),
@@ -247,7 +291,10 @@ async fn serve(world: &FakeWorld, auth: FakeAuthenticator) -> String {
         auth: Arc::new(auth),
         router: Arc::new(TenantRouter::single(world.services.clone())),
     };
-    let app = router(health, state);
+    router(health, state)
+}
+
+async fn serve(app: Router) -> String {
     let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
     let addr = listener.local_addr().unwrap();
     tokio::spawn(async move { axum::serve(listener, app).await.unwrap() });

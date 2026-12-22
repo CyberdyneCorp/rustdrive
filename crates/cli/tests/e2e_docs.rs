@@ -12,8 +12,10 @@
 //! it carries IDs and times.
 //!
 //! A block runs as the signed-in member unless an HTML comment right above it says otherwise:
-//! `<!-- cli-docs: admin -->` (the organization admin) or `<!-- cli-docs: fresh -->` (a new
-//! CLI with nobody signed in and no server remembered). What the document's values stand for:
+//! `<!-- cli-docs: admin -->` (the organization admin), `<!-- cli-docs: fresh -->` (a new
+//! CLI with nobody signed in and no server remembered) or `<!-- cli-docs: insights -->` (the
+//! member of an in-process server with AI insights turned on, whose [`DESCRIBED`] file has
+//! them; the test server has the feature off). What the document's values stand for:
 //!
 //! - `https://drive.example.com` is the test server; `drive:/<path>` is `<path>` inside a fresh
 //!   scratch folder of the member's personal drive, which holds an empty `inbox` folder;
@@ -37,8 +39,10 @@ use std::time::Duration;
 use axum::routing::{get, post};
 use axum::{Json, Router};
 use clap::{CommandFactory, Parser};
-use cli_support::{ADMIN, Cli, Outcome, Stack, mkdir, personal_root, unique};
+use cli_support::{ADMIN, Cli, MEMBER, Outcome, Stack, mkdir, personal_root, unique};
+use rustdrive_application::usecases::upload::testing::upload_bytes;
 use rustdrive_cli::{ClientCommand, ClientGlobals, Exit};
+use rustdrive_domain::NodeId;
 use serde_json::{Value, json};
 
 const DOC: &str = include_str!("../../../docs/cli.md");
@@ -59,6 +63,12 @@ const LOCAL_FILES: [(&str, &str); 6] = [
     ("site/index.html", "<h1>Home</h1>\n"),
     ("site/about.html", "<h1>About</h1>\n"),
 ];
+
+/// The file of the `insights` blocks, and what its insights say.
+const DESCRIBED: (&str, &str) = (
+    "letter.txt",
+    "A letter from Ann about an invoice due in May.",
+);
 
 /// Which `--json` output a placeholder is read from, and where in it.
 const CAPTURES: [(&str, &str, &str); 4] = [
@@ -82,6 +92,7 @@ enum Identity {
     Member,
     Admin,
     Fresh,
+    Insights,
 }
 
 /// One `$ rustdrive …` line and what the document says it prints.
@@ -157,6 +168,7 @@ fn marker(line: &str) -> Option<Identity> {
     match name.trim() {
         "admin" => Some(Identity::Admin),
         "fresh" => Some(Identity::Fresh),
+        "insights" => Some(Identity::Insights),
         other => panic!("docs/cli.md: unknown cli-docs marker `{other}`"),
     }
 }
@@ -347,6 +359,19 @@ async fn mock_issuer(token: &str) -> String {
     base
 }
 
+/// A server with AI insights, whose member has [`DESCRIBED`] with its insights in `folder`.
+async fn insights_stack(folder: &str) -> Stack {
+    let stack = Stack::with_insights().await;
+    let client = stack.member_client();
+    let folder = mkdir(&client, personal_root(&client).await, folder).await;
+    let world = stack.world().unwrap();
+    let parent = NodeId::from_uuid(folder.id);
+    let (name, summary) = DESCRIBED;
+    let file = upload_bytes(world, &world.ctx(MEMBER), parent, name, b"Dear Ann").await;
+    stack.make_insights(file.node.id.as_uuid(), summary).await;
+    stack
+}
+
 /// The state the examples share.
 struct Run {
     stack: Stack,
@@ -355,6 +380,8 @@ struct Run {
     scratch: String,
     member: Cli,
     admin: Cli,
+    /// The member of the `insights` blocks, and their server.
+    insights: (Cli, Stack),
     captured: HashMap<&'static str, String>,
 }
 
@@ -374,7 +401,9 @@ impl Run {
             std::fs::create_dir_all(path.parent().unwrap()).unwrap();
             std::fs::write(path, content).unwrap();
         }
+        let with_insights = insights_stack(&scratch).await;
         Self {
+            insights: (with_insights.member(), with_insights),
             issuer: mock_issuer(stack.member_token()).await,
             member: stack.member(),
             admin: Cli::signed_in(stack.base(), stack.admin_token()),
@@ -423,6 +452,7 @@ impl Run {
                 Identity::Member => &self.member,
                 Identity::Admin => &self.admin,
                 Identity::Fresh => &fresh,
+                Identity::Insights => &self.insights.0,
             };
             let outcome = self.execute(cli, command).await;
             if let Some(outcome) = outcome {

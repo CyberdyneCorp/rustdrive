@@ -377,7 +377,7 @@ fn screen(state: &State, screen: ScreenId, p: &Palette) -> Node {
         ScreenId::Browser => browser::view(&state.browser),
         ScreenId::Queue => queue::view(&state.queue),
         ScreenId::Activity => activity::view(&state.activity),
-        ScreenId::Preview => preview::view(&state.preview),
+        ScreenId::Preview => preview::view(&state.preview, page_width(state)),
         ScreenId::Share => share::view(&state.share),
         ScreenId::Search => search::view(&state.search),
         ScreenId::Palette => palette::view(&state.palette),

@@ -36,7 +36,7 @@ time.workspace = true
 # accident, and `termite-free` in cli.yml keeps it out of the server crates.
 termite-tui = { git = "https://github.com/vanedaltro/termite", tag = "v0.2.0" }
 # Client commands run on a current-thread runtime (decision C11).
-tokio = { workspace = true, features = ["rt"] }
+tokio = { workspace = true, features = ["rt", "time"] }
 uuid.workspace = true
 
 [dev-dependencies]

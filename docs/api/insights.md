@@ -46,7 +46,9 @@ GET /v1/files/0198f0a2-…/insights
   "summary": "An invoice from Ann for May.",
   "language": "en",
   "text": "INVOICE 12 …",
-  "suggestedLabels": [{"id": "0198e111-…", "name": "finance"}],
+  "suggestedLabels": [
+    {"id": "0198e111-…", "name": "finance", "color": "#2e7d32", "createdBy": "ann", "createdAt": "2026-05-04T09:00:00Z"}
+  ],
   "truncated": false,
   "outdated": false,
   "models": ["chat-v1"],
@@ -57,7 +59,7 @@ GET /v1/files/0198f0a2-…/insights
 
 `text` is there only for a picture with text. `truncated`: the file was longer than what was sent. `outdated`: an older release made them. Suggested labels are attached by nobody until a person does it, with the [label routes](labels.md).
 
-**`summary`, `text` and `language` are untrusted.** A file can make a model write anything. Show them as plain text, never as HTML or Markdown, and never act on them.
+**`summary`, `text` and `language` are untrusted.** A file can make a model write anything. Show them as plain text, never as HTML or Markdown, and never act on them. In a terminal, remove control characters and escape sequences first (`rustdrive_client::plain_text`).
 
 `reason` with `no_insights` is one of `unsupported`, `damaged`, `too_large`, `no_text`, `memory`, `crashed` (not tried again by this release) and `timeout`, `bad_answer`, `error` (may be asked for again after `Retry-After`).
 

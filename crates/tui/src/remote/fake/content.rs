@@ -8,8 +8,8 @@ use uuid::Uuid;
 
 use super::{Call, FakeRemote, Inner};
 use crate::remote::{
-    AnnotationRow, FileDetails, MetadataDoc, RemoteEntry, RemoteError, RemoteResult,
-    ThumbnailAnswer,
+    AnnotationRow, FileDetails, InsightsAnswer, MetadataDoc, RemoteEntry, RemoteError,
+    RemoteResult, ThumbnailAnswer,
 };
 
 #[derive(Debug, Default)]
@@ -25,6 +25,8 @@ struct Stored {
     annotations: Vec<AnnotationRow>,
     /// Set when the file offers a thumbnail (`hasThumbnail`).
     thumbnail: Option<Thumbnail>,
+    /// What reads of the insights answer, in turn; the last one stays.
+    insights: Vec<InsightsAnswer>,
 }
 
 /// A thumbnail the fake offers: `pending` answers of "being made", then the picture, or
@@ -72,6 +74,13 @@ impl FakeRemote {
         let thumbnail = stored.thumbnail.get_or_insert_with(Thumbnail::default);
         thumbnail.pending = times;
         thumbnail.retry_after = retry_after;
+    }
+
+    /// Reads of the insights of `file` answer `answers` in turn, and the last one from then on.
+    /// Without this a file has none.
+    pub fn set_insights(&self, file: Uuid, answers: &[InsightsAnswer]) {
+        let mut inner = self.lock();
+        inner.content.nodes.entry(file).or_default().insights = answers.to_vec();
     }
 
     pub fn add_annotation(&self, file: Uuid, annotation: AnnotationRow) {
@@ -144,6 +153,19 @@ impl FakeRemote {
             }) => ThumbnailAnswer::Ready(picture.clone()),
             _ => ThumbnailAnswer::None,
         })
+    }
+
+    pub(super) fn insights_answer(&self, file: Uuid) -> RemoteResult<InsightsAnswer> {
+        let mut inner = self.begin(Call::Insights(file))?;
+        inner.readable(file)?;
+        let Some(stored) = inner.content.nodes.get_mut(&file) else {
+            return Ok(InsightsAnswer::None);
+        };
+        if stored.insights.len() > 1 {
+            return Ok(stored.insights.remove(0));
+        }
+        let last = stored.insights.first().cloned();
+        Ok(last.unwrap_or(InsightsAnswer::None))
     }
 
     pub(super) fn annotation_rows(&self, file: Uuid) -> RemoteResult<Vec<AnnotationRow>> {

@@ -41,8 +41,8 @@
 - [x] 4.2 Verify that share links, S3, WebDAV, MCP, the feed, SSE and webhooks show nothing of insights
 - [x] 4.3 `rustdrive admin ai status|check|purge`; verify `check` sends only the built-in sample, and that a purge can be interrupted and resumed
 - [x] 4.4 Web: insights panel and Admin → AI; verify view-model tests with fake timers, Testing Library tests that markup in an answer stays text, an axe check, and a Playwright flow against a fake gateway (consent, describe, accept a label, withdraw). Delete is not offered while the answer is pending (202); verify in the view-model tests
-- [ ] 4.5 TUI summary and `rustdrive insights`; verify replay snapshots and escape sequences removed. The TUI does not offer Delete while the answer is pending, and `rustdrive insights` reports the 409 as "still being made"; verify both
-- [ ] 4.6 Docs: `docs/api/insights.md`, `docs/cli.md`, `docs/tui.md`
+- [x] 4.5 TUI summary and `rustdrive insights`; verify replay snapshots and escape sequences removed. Neither deletes insights (AI18, `specs/cli`, `specs/tui`): verify that the TUI offers no Delete, and that `rustdrive insights` reports a pending answer (202) as "still being made"
+- [x] 4.6 Docs: `docs/api/insights.md`, `docs/cli.md`, `docs/tui.md`
 
 ## 5. Release 1 gate (wave D)
 

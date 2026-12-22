@@ -1,7 +1,8 @@
 //! AI insights of a file (`/v1/files/{fileId}/insights`) and the organization's consent
 //! (`/v1/admin/ai`). Ask only for files whose `canDescribe` is true.
 //!
-//! **What a model wrote is untrusted**: print it as text only, with control characters removed.
+//! **What a model wrote is untrusted**: print it as text only, through
+//! [`plain_text`](crate::plain_text).
 //! While the feature is off every call answers 404 `ai_off`
 //! ([`ErrorCode::AiOff`](crate::types::ErrorCode::AiOff)).
 

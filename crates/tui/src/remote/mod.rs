@@ -407,6 +407,31 @@ pub enum ThumbnailAnswer {
     None,
 }
 
+/// What `GET /v1/files/{id}/insights` answered. There is no call that asks for insights: the TUI
+/// only reads them.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum InsightsAnswer {
+    Ready(Summary),
+    /// Not there yet; read again after `retry_after`.
+    Pending {
+        /// The model service does not answer, so it can take hours.
+        waiting: bool,
+        retry_after: Duration,
+    },
+    /// None for this file (404 `no_insights`), or the feature is off (404 `ai_off`).
+    None,
+}
+
+/// What a model wrote about a file. `text` is untrusted.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct Summary {
+    pub text: String,
+    /// Only the beginning of the file was read.
+    pub truncated: bool,
+    /// Made by an earlier version of the pipeline.
+    pub outdated: bool,
+}
+
 /// One metadata namespace's document, formatted as indented JSON for display.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct MetadataDoc {
