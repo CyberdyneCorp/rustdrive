@@ -15,12 +15,12 @@
 
 ## 2. Schema, domain and ports (wave A)
 
-- [ ] 2.1 Migrations 1600 to 1609: `tenant_ai`, `ai_insights`, `ai_usage` (no cascades); verify a migration test on a populated database and a second run that applies nothing
-- [ ] 2.2 Manifest rules; verify `move_manifest.rs` and `online_schema.rs` pass, and fail with a rule removed
-- [ ] 2.3 Domain: states, reasons, eligible types, permission `drive.admin.ai`, error codes, audited and hidden events; verify table tests and that no event reaches the feed or webhooks
-- [ ] 2.4 Ports, fakes and Postgres adapters with `.sqlx` entries; verify one shared test suite on both
-- [ ] 2.5 Configuration `ai.*` with bounds; verify off by default, startup refused without notice or key, and the key redacted in the printed configuration
-- [ ] 2.6 Docs: `docs/operations.md`, `docs/authz.md`, `docs/ops/upgrades.md`
+- [x] 2.1 Migrations 1600 to 1609: `tenant_ai`, `ai_insights`, `ai_usage` (no cascades); verify a migration test on a populated database and a second run that applies nothing
+- [x] 2.2 Manifest rules; verify `move_manifest.rs` and `online_schema.rs` pass, and fail with a rule removed
+- [x] 2.3 Domain: states, reasons, eligible types, permission `drive.admin.ai`, error codes, audited and hidden events; verify table tests and that no event reaches the feed or webhooks
+- [x] 2.4 Ports, fakes and Postgres adapters with `.sqlx` entries; verify one shared test suite on both
+- [x] 2.5 Configuration `ai.*` with bounds; verify off by default, startup refused without notice or key, and the key redacted in the printed configuration
+- [x] 2.6 Docs: `docs/operations.md`, `docs/authz.md`, `docs/ops/upgrades.md`
 
 ## 3. Consent, processing and deletion (wave B)
 
