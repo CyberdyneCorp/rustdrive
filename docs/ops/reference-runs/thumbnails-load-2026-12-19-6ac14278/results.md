@@ -35,7 +35,7 @@ in alternating order ([report](uploads/report.json)). No 5xx, no failed check.
 | Off: uploads | 5,567 | 5,927 | 5,376 | 5,761 | 5,440 | 6,713 | 5,664 |
 | On: uploads | 5,649 | 6,055 | 5,828 | 6,030 | 6,382 | 6,077 | 6,043 |
 
-**On is 4.7 % faster than off**, within the 2 % limit. The runs' own spread (2.1 to 4.6 s) is far
+**On measured 4.7 % faster than off**, which does not settle the 2 % limit. The runs' own spread (2.1 to 4.6 s) is far
 larger than 2 %, because the machine was shared: this run shows no cost, but it cannot resolve
 one of 2 %. That matches the design: an upload runs no new statement with thumbnails on.
 

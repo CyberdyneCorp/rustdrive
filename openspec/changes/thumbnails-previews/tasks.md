@@ -50,7 +50,7 @@ Release 1 is groups 1 to 6, release 2 group 7. **Wave A:** groups 1 and 2 in par
 ## 6. Release 1 gate
 
 - [x] 6.1 Fenced and online moves of a tenant with ready, refused and pending thumbnails; verify checksums, pictures served and a shred dropping them on the destination, and the departed purge finishing
-- [x] 6.2 Load: an upload benchmark with and without the feature, and a folder of 500 photos opened during a virus scan and webhook deliveries; verify uploads within 2 % and no other job kind waiting longer than before, recorded in `docs/ops/reference-runs/`
+- [ ] 6.2 Load: an upload benchmark with and without the feature, and a folder of 500 photos opened during a virus scan and webhook deliveries; verify uploads within 2 % and no other job kind waiting longer than before, recorded in `docs/ops/reference-runs/`. Run once on 19 December 2026 ([results](../../../docs/ops/reference-runs/thumbnails-load-2026-12-19-6ac14278/results.md)): no cost seen, but rounds spread 2.1 to 4.6 s on a shared laptop, too wide to show 2 %, and `virus_scan` waited longer in one of three rounds. Open until repeated on a quiet 2-CPU amd64 host
 - [x] 6.3 Small installation: the Coolify compose file unchanged, started from the new image; verify a photo's thumbnail, the off switch and the purge, and document memory in `docs/ops/coolify.md`
 - [x] 6.4 `docs/architecture.md` (decision log, data model, risk register) and ROADMAP (backlog item, capability map); formatting, lints, complexity, all tests and gates, and `openspec validate --all --strict` pass
 
