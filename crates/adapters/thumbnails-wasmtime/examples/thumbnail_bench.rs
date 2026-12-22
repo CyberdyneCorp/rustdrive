@@ -1,6 +1,7 @@
 //! Measures the design's table (thumbnails task 1.4, AI pipeline task 1.4): decode, shrink to
-//! 512 px (or to the size given, 2048 for the picture a model is sent) and encode, one thread, in the sandbox with the default limits, on pictures generated here. Prints a
-//! Markdown table; docs/ops/reference-runs/ keeps the results.
+//! 512 px (or to the size given: 2048 for the picture a model is sent) and encode, one thread,
+//! in the sandbox with the default limits, on pictures generated here. Prints a Markdown table;
+//! docs/ops/reference-runs/ keeps the results.
 //!
 //! ```text
 //! RUSTDRIVE_THUMBNAIL_MODULE=/abs/path/rustdrive_thumbnailer.wasm \

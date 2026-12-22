@@ -154,6 +154,10 @@ cargo run --release -p rustdrive-thumbnails-wasmtime --example thumbnail_bench 5
 
 The run's directory holds the command used to limit the container and the table it printed.
 
+## Pictures for a model
+
+The AI metadata pipeline sends a model a picture of at most 2,048 px made by the same sandbox ([thumbnails.md](../../thumbnails.md#the-larger-picture)). Task 1.4 of the change `ai-metadata-pipeline` measures it in the server image (distroless, the image the Coolify installation runs), limited to 2 CPUs and 2 GiB, with `thumbnail_bench 5 2048`. It has no limit of its own; the renders must stay well under the 10 s and 256 MiB of the decoder.
+
 ## Thumbnail load
 
 Thumbnails are made on first view by a `thumbnail` job ([thumbnails.md](../../thumbnails.md)). Task 6.2 of the change `thumbnails-previews` checks what they cost everything else (design TH13): uploads must not slow down, and while a folder of photos fills in, no other kind of job may wait longer than without it.

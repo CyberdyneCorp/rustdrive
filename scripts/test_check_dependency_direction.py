@@ -192,5 +192,14 @@ class PublishingCratesUseOnlyTheCore(unittest.TestCase):
         self.assertIn("rustdrive-ipfs-kubo must not depend on ['rustdrive-egress']", found)
 
 
+class TheModelGatewayUsesOnlyItsPort(unittest.TestCase):
+    def test_it_may_not_reach_what_reads_files(self) -> None:
+        allowed = {"rustdrive-ai-gateway": ({"rustdrive-application", "rustdrive-domain"}, set())}
+        kinds = {"rustdrive-ai-gateway": "adapter", "rustdrive-s3": "adapter"}
+        self.assertEqual(violations(allowed, kinds), [])
+        reaching = {"rustdrive-ai-gateway": ({"rustdrive-application", "rustdrive-s3"}, set())}
+        self.assertIn("rustdrive-ai-gateway must not depend on ['rustdrive-s3']", violations(reaching, kinds))
+
+
 if __name__ == "__main__":
     unittest.main()
