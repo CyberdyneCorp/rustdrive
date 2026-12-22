@@ -24,6 +24,8 @@ On a fresh dev stack, `deploy/pyloros/seed-dev.sh` does everything. Against any 
 deploy/pyloros/setup.sh
 ```
 
+An administrator with an authenticator app is asked for a code; without a terminal, pass it in `PYLOROS_ADMIN_OTP`. Never turn MFA off for this.
+
 On top of the phase-1 objects, it ensures:
 
 | Object | Value |
