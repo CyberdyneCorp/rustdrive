@@ -4,7 +4,7 @@ import { API_URL, APP_ORIGIN, APP_PORT, APP_SERVER, CLIENT_ID, ISSUER } from './
 
 /** The same pinned image deploy/web/README.md documents for serving the app. */
 const CADDY_IMAGE = 'caddy:2.11.9-alpine@sha256:003a97808e781aa9f7e75cc2f43d34d461099031faf5e20faefb9f61126836f0';
-const CONTAINER = 'rustdrive-web-e2e';
+const CONTAINER = process.env.E2E_CONTAINER ?? 'rustdrive-web-e2e';
 
 const appEnv = {
 	RUSTDRIVE_IDENTITY__ISSUER: ISSUER,
