@@ -13,7 +13,9 @@ use image::codecs::png::PngEncoder;
 use image::codecs::webp::WebPEncoder;
 use image::{ExtendedColorType, Frame, ImageEncoder, Rgb, RgbImage};
 use rustdrive_application::ports::blob_store::{BlobError, ByteStream};
-use rustdrive_application::ports::{Rendering, ThumbnailRenderer};
+use rustdrive_application::ports::{
+    MAX_THUMBNAIL_BYTES, MODEL_PICTURE_SIZE, RenderedThumbnail, Rendering, ThumbnailRenderer,
+};
 use rustdrive_domain::{ThumbnailReason, ThumbnailSize};
 use rustdrive_thumbnails_wasmtime::{ThumbnailLimits, WasmThumbnailRenderer, embedded_module};
 
@@ -399,4 +401,112 @@ async fn five_hundred_mutated_and_truncated_samples_each_end_in_a_picture_or_a_r
     eprintln!("500 samples: {ready} ready, refused {refused:?}");
     assert_eq!(ready + refused.values().sum::<usize>(), 500);
     assert!(ready > 0 && !refused.is_empty());
+}
+
+/// A little-endian EXIF block: turned a quarter (orientation 6), at a GPS position.
+fn exif_with_position() -> Vec<u8> {
+    let entry = |tag: u16, kind: u16, count: u32, value: u32| {
+        let mut bytes = Vec::new();
+        bytes.extend(tag.to_le_bytes());
+        bytes.extend(kind.to_le_bytes());
+        bytes.extend(count.to_le_bytes());
+        bytes.extend(value.to_le_bytes());
+        bytes
+    };
+    let gps = 8 + 2 + 2 * 12 + 4;
+    let mut exif = b"II\x2a\x00\x08\x00\x00\x00\x02\x00".to_vec();
+    exif.extend(entry(0x0112, 3, 1, 6));
+    exif.extend(entry(0x8825, 4, 1, gps));
+    exif.extend(0u32.to_le_bytes());
+    exif.extend(2u16.to_le_bytes());
+    exif.extend(entry(0x0001, 2, 2, u32::from(b'N')));
+    exif.extend(entry(0x0002, 5, 3, gps + 2 + 2 * 12 + 4));
+    exif.extend(0u32.to_le_bytes());
+    for (numerator, denominator) in [(38u32, 1u32), (43, 1), (2210, 100)] {
+        exif.extend(numerator.to_le_bytes());
+        exif.extend(denominator.to_le_bytes());
+    }
+    exif
+}
+
+/// The markers of the segments before the first scan.
+fn markers(jpeg: &[u8]) -> Vec<u8> {
+    let mut found = Vec::new();
+    let mut at = 2;
+    while jpeg[at + 1] != 0xDA {
+        assert_eq!(jpeg[at], 0xFF, "a marker at {at}");
+        found.push(jpeg[at + 1]);
+        at += 2 + usize::from(u16::from_be_bytes([jpeg[at + 2], jpeg[at + 3]]));
+    }
+    found
+}
+
+async fn model_picture(decoder: &WasmThumbnailRenderer, input: &[u8]) -> RenderedThumbnail {
+    let len = u64::try_from(input.len()).unwrap();
+    let rendered = decoder
+        .render(stream(input), len, MODEL_PICTURE_SIZE)
+        .await
+        .unwrap();
+    match rendered {
+        Rendering::Ready(picture) => picture,
+        Rendering::Refused(reason) => panic!("refused: {reason}"),
+    }
+}
+
+/// The picture a model gateway is sent (AI pipeline AI6).
+#[tokio::test]
+async fn the_larger_picture_has_2048_pixels_at_most_and_no_exif_or_position() {
+    let Some(decoder) = decoder() else { return };
+    let photo = picture(2600, 1300);
+    let mut jpeg = Vec::new();
+    let mut encoder = JpegEncoder::new_with_quality(&mut jpeg, 90);
+    encoder.set_exif_metadata(exif_with_position()).unwrap();
+    encoder
+        .write_image(&photo, 2600, 1300, ExtendedColorType::Rgb8)
+        .unwrap();
+    let mut png = Vec::new();
+    let mut encoder = PngEncoder::new(&mut png);
+    encoder.set_exif_metadata(exif_with_position()).unwrap();
+    encoder
+        .write_image(&photo, 2600, 1300, ExtendedColorType::Rgb8)
+        .unwrap();
+    for input in [jpeg, png] {
+        let position = exif_with_position();
+        assert!(input.windows(position.len()).any(|w| w == position));
+        let sent = model_picture(decoder, &input).await;
+        assert_eq!((sent.width, sent.height), (1024, 2048), "upright");
+        assert_ready(&Rendering::Ready(sent.clone()), (1024, 2048));
+        // JFIF, tables and the frame: no application segment for EXIF, XMP or ICC, no comment.
+        let markers = markers(&sent.jpeg);
+        assert!(
+            markers
+                .iter()
+                .all(|m| matches!(m, 0xE0 | 0xDB | 0xC0 | 0xC4)),
+            "{markers:02X?}"
+        );
+        assert!(!sent.jpeg.windows(4).any(|w| w == b"Exif"));
+    }
+    let small = model_picture(decoder, &self::png(&picture(300, 200))).await;
+    assert_eq!((small.width, small.height), (300, 200), "never enlarged");
+}
+
+#[tokio::test]
+async fn thumbnails_keep_their_own_limits_beside_the_larger_picture() {
+    let Some(decoder) = decoder() else { return };
+    let photo = jpeg(&picture(2400, 1600));
+    let before = render(decoder, &photo).await;
+    let larger = model_picture(decoder, &photo).await;
+    assert_eq!((larger.width, larger.height), (2048, 1365));
+    assert_eq!(render(decoder, &photo).await, before);
+    assert_ready(&before, (512, 341));
+    // Noise does not compress: the same 512 x 512 pixels are too much for a thumbnail only.
+    let mut rng = XorShift(0x5EED_1234_ABCD_0002);
+    let noise = png(&RgbImage::from_fn(512, 512, |_, _| {
+        Rgb([rng.byte(), rng.byte(), rng.byte()])
+    }));
+    assert_eq!(
+        render(decoder, &noise).await,
+        Rendering::Refused(ThumbnailReason::Crashed)
+    );
+    assert!(model_picture(decoder, &noise).await.jpeg.len() > MAX_THUMBNAIL_BYTES);
 }

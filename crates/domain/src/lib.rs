@@ -26,6 +26,7 @@ pub mod legal_hold;
 pub mod link;
 pub mod lock;
 pub mod metadata;
+pub mod model_answer;
 pub mod name;
 pub mod node;
 pub mod quota;
@@ -74,6 +75,7 @@ pub use lock::{DavLock, LockDepth, LockScope, LockToken};
 pub use metadata::{
     HookName, MetadataDoc, MetadataEntry, MetadataSchema, MetadataWriter, Namespace, Protocol,
 };
+pub use model_answer::{AnswerProblem, Description, LanguageCode, Transcript};
 pub use name::NodeName;
 pub use node::{NewNode, Node, NodeKind, Trash};
 pub use quota::{Level, LevelPolicy, PlanName, PlanStatus, QuotaScope, Refusal};
