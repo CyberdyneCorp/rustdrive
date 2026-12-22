@@ -33,6 +33,7 @@ mod me;
 mod metadata;
 mod operator;
 mod pagination;
+pub mod plain_text;
 pub mod resume;
 mod search;
 mod sharing;
