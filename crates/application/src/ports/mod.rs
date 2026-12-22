@@ -8,7 +8,7 @@
 //!   `ipfs_pin_repo`, `remote_pinning_settings_repo`, `arweave_archive_repo`, `credits_repo`,
 //!   `confirmation_token_repo`, `anchoring_settings_repo`, `audit_anchor_repo`, `site_repo`,
 //!   `site_snapshot_repo`, `retention_repo`, `retention_due`, `legal_hold_repo`,
-//!   `thumbnail_repo`): methods take
+//!   `thumbnail_repo`, `insight_repo`, `ai_consent_repo`, `ai_usage_repo`): methods take
 //!   `&mut self` and run inside one database transaction, reached through [`crate::uow::Tx`]. Every method
 //!   takes the [`TenantId`] it acts on, except the few cross-tenant work lists of singletons
 //!   and the token lookups of public links, which say so.
@@ -124,6 +124,10 @@ pub mod retention_repo;
 // Thumbnails (change `thumbnails-previews`).
 pub mod thumbnail_renderer;
 pub mod thumbnail_repo;
+// AI insights (change `ai-metadata-pipeline`).
+pub mod ai_consent_repo;
+pub mod ai_usage_repo;
+pub mod insight_repo;
 
 pub use annotation_repo::{AnnotationFilter, AnnotationRepo};
 pub use audit_log::AuditLog;
@@ -231,3 +235,7 @@ pub use thumbnail_renderer::{
     MAX_THUMBNAIL_BYTES, RenderedThumbnail, Rendering, ThumbnailRenderer,
 };
 pub use thumbnail_repo::ThumbnailRepo;
+
+pub use ai_consent_repo::AiConsentRepo;
+pub use ai_usage_repo::{AiDailyUsage, AiUsageRepo};
+pub use insight_repo::InsightRepo;

@@ -421,6 +421,19 @@ impl Tx for PgTx {
         self
     }
 
+    // AI insights.
+    fn insights(&mut self) -> &mut dyn rustdrive_application::ports::InsightRepo {
+        self
+    }
+
+    fn ai_consent(&mut self) -> &mut dyn rustdrive_application::ports::AiConsentRepo {
+        self
+    }
+
+    fn ai_usage(&mut self) -> &mut dyn rustdrive_application::ports::AiUsageRepo {
+        self
+    }
+
     fn ipfs_pins(&mut self) -> &mut dyn rustdrive_application::ports::IpfsPinRepo {
         self
     }

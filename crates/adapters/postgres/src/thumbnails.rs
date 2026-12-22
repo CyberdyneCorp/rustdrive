@@ -9,6 +9,7 @@ use rustdrive_domain::{
     BlobId, KekVersion, TenantId, Thumbnail, ThumbnailOutcome, ThumbnailReason, ThumbnailSize,
     ThumbnailState, Timestamp,
 };
+use sqlx::PgConnection;
 use uuid::Uuid;
 
 use crate::error::db_err;
@@ -98,6 +99,36 @@ fn columns(outcome: ThumbnailOutcome) -> Columns {
     }
 }
 
+/// Locks what something derived from `source` depends on, a thumbnail or insights, and tells
+/// whether it may be stored under KEK `kek`. `FOR SHARE` conflicts with the `UPDATE`s of a shred
+/// (`destroy`, `set_kek_state`), of a GC claim and of a reference change, so whichever commits
+/// first, the other sees it.
+pub(crate) async fn lock_derived_source(
+    conn: &mut PgConnection,
+    tenant: TenantId,
+    source: BlobId,
+    kek: KekVersion,
+) -> Result<bool, AppError> {
+    let version =
+        i32::try_from(kek.0).map_err(|_| AppError::internal("blobs: KEK version out of range"))?;
+    let ok = sqlx::query_scalar!(
+        r#"SELECT (b.state = 'active' AND b.refcount > 0
+                       AND ks.state <> 'destroyed' AND kp.state <> 'destroyed') AS "ok!"
+               FROM blobs b
+               JOIN tenant_keks ks ON ks.tenant_id = b.tenant_id AND ks.version = b.kek_version
+               JOIN tenant_keks kp ON kp.tenant_id = b.tenant_id AND kp.version = $3
+               WHERE b.tenant_id = $1 AND b.id = $2
+               FOR SHARE OF b, ks, kp"#,
+        tenant.as_uuid(),
+        source.as_uuid(),
+        version,
+    )
+    .fetch_optional(conn)
+    .await
+    .map_err(db_err)?;
+    Ok(ok.unwrap_or(false))
+}
+
 #[async_trait]
 impl ThumbnailRepo for PgTx {
     async fn find(
@@ -122,32 +153,13 @@ impl ThumbnailRepo for PgTx {
         row.as_ref().map(to_thumbnail).transpose()
     }
 
-    /// `FOR SHARE` conflicts with the `UPDATE`s of a shred (`destroy`, `set_kek_state`), of a
-    /// GC claim and of a reference change, so whichever commits first, the other sees it.
     async fn lock_source(
         &mut self,
         tenant: TenantId,
         source: BlobId,
         kek: KekVersion,
     ) -> Result<bool, AppError> {
-        let version = i32::try_from(kek.0)
-            .map_err(|_| AppError::internal("thumbnails: KEK version out of range"))?;
-        let ok = sqlx::query_scalar!(
-            r#"SELECT (b.state = 'active' AND b.refcount > 0
-                       AND ks.state <> 'destroyed' AND kp.state <> 'destroyed') AS "ok!"
-               FROM blobs b
-               JOIN tenant_keks ks ON ks.tenant_id = b.tenant_id AND ks.version = b.kek_version
-               JOIN tenant_keks kp ON kp.tenant_id = b.tenant_id AND kp.version = $3
-               WHERE b.tenant_id = $1 AND b.id = $2
-               FOR SHARE OF b, ks, kp"#,
-            tenant.as_uuid(),
-            source.as_uuid(),
-            version,
-        )
-        .fetch_optional(self.conn())
-        .await
-        .map_err(db_err)?;
-        Ok(ok.unwrap_or(false))
+        lock_derived_source(self.conn(), tenant, source, kek).await
     }
 
     async fn record(&mut self, thumbnail: &Thumbnail) -> Result<bool, AppError> {

@@ -1,0 +1,209 @@
+{
+  "db_name": "PostgreSQL",
+  "query": "SELECT tenant_id, source_blob_id, state, reason, blob_id, pipeline_version,\n                    provider_id, models, truncated, input_tokens, output_tokens, retry_at,\n                    node_id, version_id, requested_by, created_at\n             FROM ai_insights\n             WHERE state = 'waiting' AND retry_at <= $1\n               AND tenant_id IN (SELECT tenant_id FROM tenant_residency WHERE state = 'active')\n             ORDER BY retry_at, tenant_id, source_blob_id\n             LIMIT $2",
+  "describe": {
+    "columns": [
+      {
+        "ordinal": 0,
+        "name": "tenant_id",
+        "type_info": "Uuid",
+        "origin": {
+          "Table": {
+            "table": "ai_insights",
+            "name": "tenant_id"
+          }
+        }
+      },
+      {
+        "ordinal": 1,
+        "name": "source_blob_id",
+        "type_info": "Uuid",
+        "origin": {
+          "Table": {
+            "table": "ai_insights",
+            "name": "source_blob_id"
+          }
+        }
+      },
+      {
+        "ordinal": 2,
+        "name": "state",
+        "type_info": "Text",
+        "origin": {
+          "Table": {
+            "table": "ai_insights",
+            "name": "state"
+          }
+        }
+      },
+      {
+        "ordinal": 3,
+        "name": "reason",
+        "type_info": "Text",
+        "origin": {
+          "Table": {
+            "table": "ai_insights",
+            "name": "reason"
+          }
+        }
+      },
+      {
+        "ordinal": 4,
+        "name": "blob_id",
+        "type_info": "Uuid",
+        "origin": {
+          "Table": {
+            "table": "ai_insights",
+            "name": "blob_id"
+          }
+        }
+      },
+      {
+        "ordinal": 5,
+        "name": "pipeline_version",
+        "type_info": "Int4",
+        "origin": {
+          "Table": {
+            "table": "ai_insights",
+            "name": "pipeline_version"
+          }
+        }
+      },
+      {
+        "ordinal": 6,
+        "name": "provider_id",
+        "type_info": "Text",
+        "origin": {
+          "Table": {
+            "table": "ai_insights",
+            "name": "provider_id"
+          }
+        }
+      },
+      {
+        "ordinal": 7,
+        "name": "models",
+        "type_info": "TextArray",
+        "origin": {
+          "Table": {
+            "table": "ai_insights",
+            "name": "models"
+          }
+        }
+      },
+      {
+        "ordinal": 8,
+        "name": "truncated",
+        "type_info": "Bool",
+        "origin": {
+          "Table": {
+            "table": "ai_insights",
+            "name": "truncated"
+          }
+        }
+      },
+      {
+        "ordinal": 9,
+        "name": "input_tokens",
+        "type_info": "Int8",
+        "origin": {
+          "Table": {
+            "table": "ai_insights",
+            "name": "input_tokens"
+          }
+        }
+      },
+      {
+        "ordinal": 10,
+        "name": "output_tokens",
+        "type_info": "Int8",
+        "origin": {
+          "Table": {
+            "table": "ai_insights",
+            "name": "output_tokens"
+          }
+        }
+      },
+      {
+        "ordinal": 11,
+        "name": "retry_at",
+        "type_info": "Timestamptz",
+        "origin": {
+          "Table": {
+            "table": "ai_insights",
+            "name": "retry_at"
+          }
+        }
+      },
+      {
+        "ordinal": 12,
+        "name": "node_id",
+        "type_info": "Uuid",
+        "origin": {
+          "Table": {
+            "table": "ai_insights",
+            "name": "node_id"
+          }
+        }
+      },
+      {
+        "ordinal": 13,
+        "name": "version_id",
+        "type_info": "Uuid",
+        "origin": {
+          "Table": {
+            "table": "ai_insights",
+            "name": "version_id"
+          }
+        }
+      },
+      {
+        "ordinal": 14,
+        "name": "requested_by",
+        "type_info": "Text",
+        "origin": {
+          "Table": {
+            "table": "ai_insights",
+            "name": "requested_by"
+          }
+        }
+      },
+      {
+        "ordinal": 15,
+        "name": "created_at",
+        "type_info": "Timestamptz",
+        "origin": {
+          "Table": {
+            "table": "ai_insights",
+            "name": "created_at"
+          }
+        }
+      }
+    ],
+    "parameters": {
+      "Left": [
+        "Timestamptz",
+        "Int8"
+      ]
+    },
+    "nullable": [
+      false,
+      false,
+      false,
+      true,
+      true,
+      false,
+      false,
+      false,
+      false,
+      false,
+      false,
+      true,
+      true,
+      true,
+      true,
+      false
+    ]
+  },
+  "hash": "ef74ec0e213bb46f16c8d91104bfd94e102285fa17d375037af750a711cbeab5"
+}

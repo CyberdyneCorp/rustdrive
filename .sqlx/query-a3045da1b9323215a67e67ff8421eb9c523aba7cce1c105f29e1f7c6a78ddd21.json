@@ -1,0 +1,29 @@
+{
+  "db_name": "PostgreSQL",
+  "query": "SELECT c.tenant_id FROM tenant_ai c\n             WHERE (c.withdrawn_at IS NOT NULL OR c.lapsed_at <= $1)\n               AND c.tenant_id IN (SELECT tenant_id FROM tenant_residency WHERE state = 'active')\n               AND EXISTS (SELECT 1 FROM ai_insights i WHERE i.tenant_id = c.tenant_id)\n             ORDER BY c.tenant_id\n             LIMIT $2",
+  "describe": {
+    "columns": [
+      {
+        "ordinal": 0,
+        "name": "tenant_id",
+        "type_info": "Uuid",
+        "origin": {
+          "Table": {
+            "table": "tenant_ai",
+            "name": "tenant_id"
+          }
+        }
+      }
+    ],
+    "parameters": {
+      "Left": [
+        "Timestamptz",
+        "Int8"
+      ]
+    },
+    "nullable": [
+      false
+    ]
+  },
+  "hash": "a3045da1b9323215a67e67ff8421eb9c523aba7cce1c105f29e1f7c6a78ddd21"
+}

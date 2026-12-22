@@ -1,0 +1,29 @@
+{
+  "db_name": "PostgreSQL",
+  "query": "INSERT INTO ai_insights (tenant_id, source_blob_id, state, reason, blob_id,\n                                      pipeline_version, provider_id, models, truncated,\n                                      input_tokens, output_tokens, retry_at, node_id,\n                                      version_id, requested_by, created_at)\n             VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9, $10, $11, $12, $13, $14, $15, $16)\n             ON CONFLICT (tenant_id, source_blob_id) DO UPDATE\n             SET state = EXCLUDED.state, reason = EXCLUDED.reason, blob_id = EXCLUDED.blob_id,\n                 pipeline_version = EXCLUDED.pipeline_version,\n                 provider_id = EXCLUDED.provider_id, models = EXCLUDED.models,\n                 truncated = EXCLUDED.truncated, input_tokens = EXCLUDED.input_tokens,\n                 output_tokens = EXCLUDED.output_tokens, retry_at = EXCLUDED.retry_at,\n                 node_id = EXCLUDED.node_id, version_id = EXCLUDED.version_id,\n                 requested_by = EXCLUDED.requested_by, created_at = EXCLUDED.created_at\n             WHERE ai_insights.state <> 'ready'",
+  "describe": {
+    "columns": [],
+    "parameters": {
+      "Left": [
+        "Uuid",
+        "Uuid",
+        "Text",
+        "Text",
+        "Uuid",
+        "Int4",
+        "Text",
+        "TextArray",
+        "Bool",
+        "Int8",
+        "Int8",
+        "Timestamptz",
+        "Uuid",
+        "Uuid",
+        "Text",
+        "Timestamptz"
+      ]
+    },
+    "nullable": []
+  },
+  "hash": "73fbcff8fc755a5249988d9acd2964076ed01767aaaff34b0606e195c860f98f"
+}

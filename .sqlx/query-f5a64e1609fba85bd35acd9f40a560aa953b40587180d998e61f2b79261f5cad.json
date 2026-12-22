@@ -1,0 +1,66 @@
+{
+  "db_name": "PostgreSQL",
+  "query": "SELECT day, files, input_tokens, output_tokens FROM ai_usage\n             WHERE tenant_id = $1 AND day BETWEEN $2 AND $3\n             ORDER BY day",
+  "describe": {
+    "columns": [
+      {
+        "ordinal": 0,
+        "name": "day",
+        "type_info": "Date",
+        "origin": {
+          "Table": {
+            "table": "ai_usage",
+            "name": "day"
+          }
+        }
+      },
+      {
+        "ordinal": 1,
+        "name": "files",
+        "type_info": "Int8",
+        "origin": {
+          "Table": {
+            "table": "ai_usage",
+            "name": "files"
+          }
+        }
+      },
+      {
+        "ordinal": 2,
+        "name": "input_tokens",
+        "type_info": "Int8",
+        "origin": {
+          "Table": {
+            "table": "ai_usage",
+            "name": "input_tokens"
+          }
+        }
+      },
+      {
+        "ordinal": 3,
+        "name": "output_tokens",
+        "type_info": "Int8",
+        "origin": {
+          "Table": {
+            "table": "ai_usage",
+            "name": "output_tokens"
+          }
+        }
+      }
+    ],
+    "parameters": {
+      "Left": [
+        "Uuid",
+        "Date",
+        "Date"
+      ]
+    },
+    "nullable": [
+      false,
+      false,
+      false,
+      false
+    ]
+  },
+  "hash": "f5a64e1609fba85bd35acd9f40a560aa953b40587180d998e61f2b79261f5cad"
+}

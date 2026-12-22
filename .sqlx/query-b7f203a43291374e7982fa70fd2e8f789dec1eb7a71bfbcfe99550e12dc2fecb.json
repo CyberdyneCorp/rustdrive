@@ -1,0 +1,18 @@
+{
+  "db_name": "PostgreSQL",
+  "query": "INSERT INTO tenant_ai (tenant_id, provider_id, notice_sha256, consented_by,\n                                    consented_at)\n             VALUES ($1, $2, $3, $4, $5)\n             ON CONFLICT (tenant_id) DO UPDATE\n             SET provider_id = EXCLUDED.provider_id, notice_sha256 = EXCLUDED.notice_sha256,\n                 consented_by = EXCLUDED.consented_by, consented_at = EXCLUDED.consented_at,\n                 withdrawn_by = NULL, withdrawn_at = NULL, lapsed_at = NULL",
+  "describe": {
+    "columns": [],
+    "parameters": {
+      "Left": [
+        "Uuid",
+        "Text",
+        "Bytea",
+        "Text",
+        "Timestamptz"
+      ]
+    },
+    "nullable": []
+  },
+  "hash": "b7f203a43291374e7982fa70fd2e8f789dec1eb7a71bfbcfe99550e12dc2fecb"
+}

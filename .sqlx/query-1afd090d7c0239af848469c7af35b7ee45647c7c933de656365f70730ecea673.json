@@ -1,0 +1,16 @@
+{
+  "db_name": "PostgreSQL",
+  "query": "INSERT INTO ai_usage (tenant_id, day, files)\n             SELECT $1, $2, 1 WHERE $3::bigint > 0\n             ON CONFLICT (tenant_id, day) DO UPDATE SET files = ai_usage.files + 1\n             WHERE ai_usage.files < $3",
+  "describe": {
+    "columns": [],
+    "parameters": {
+      "Left": [
+        "Uuid",
+        "Date",
+        "Int8"
+      ]
+    },
+    "nullable": []
+  },
+  "hash": "1afd090d7c0239af848469c7af35b7ee45647c7c933de656365f70730ecea673"
+}

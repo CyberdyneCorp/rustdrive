@@ -1,0 +1,112 @@
+{
+  "db_name": "PostgreSQL",
+  "query": "SELECT tenant_id, provider_id, notice_sha256, consented_by, consented_at,\n                    withdrawn_by, withdrawn_at, lapsed_at\n             FROM tenant_ai WHERE tenant_id = $1",
+  "describe": {
+    "columns": [
+      {
+        "ordinal": 0,
+        "name": "tenant_id",
+        "type_info": "Uuid",
+        "origin": {
+          "Table": {
+            "table": "tenant_ai",
+            "name": "tenant_id"
+          }
+        }
+      },
+      {
+        "ordinal": 1,
+        "name": "provider_id",
+        "type_info": "Text",
+        "origin": {
+          "Table": {
+            "table": "tenant_ai",
+            "name": "provider_id"
+          }
+        }
+      },
+      {
+        "ordinal": 2,
+        "name": "notice_sha256",
+        "type_info": "Bytea",
+        "origin": {
+          "Table": {
+            "table": "tenant_ai",
+            "name": "notice_sha256"
+          }
+        }
+      },
+      {
+        "ordinal": 3,
+        "name": "consented_by",
+        "type_info": "Text",
+        "origin": {
+          "Table": {
+            "table": "tenant_ai",
+            "name": "consented_by"
+          }
+        }
+      },
+      {
+        "ordinal": 4,
+        "name": "consented_at",
+        "type_info": "Timestamptz",
+        "origin": {
+          "Table": {
+            "table": "tenant_ai",
+            "name": "consented_at"
+          }
+        }
+      },
+      {
+        "ordinal": 5,
+        "name": "withdrawn_by",
+        "type_info": "Text",
+        "origin": {
+          "Table": {
+            "table": "tenant_ai",
+            "name": "withdrawn_by"
+          }
+        }
+      },
+      {
+        "ordinal": 6,
+        "name": "withdrawn_at",
+        "type_info": "Timestamptz",
+        "origin": {
+          "Table": {
+            "table": "tenant_ai",
+            "name": "withdrawn_at"
+          }
+        }
+      },
+      {
+        "ordinal": 7,
+        "name": "lapsed_at",
+        "type_info": "Timestamptz",
+        "origin": {
+          "Table": {
+            "table": "tenant_ai",
+            "name": "lapsed_at"
+          }
+        }
+      }
+    ],
+    "parameters": {
+      "Left": [
+        "Uuid"
+      ]
+    },
+    "nullable": [
+      false,
+      false,
+      false,
+      false,
+      false,
+      true,
+      true,
+      true
+    ]
+  },
+  "hash": "de4e353da3ebd60ae016533d56c8ffa626fd61b3346a328762529ed640d90093"
+}

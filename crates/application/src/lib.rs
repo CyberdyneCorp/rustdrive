@@ -22,6 +22,7 @@
 //! - [`quota`]: storage accounting, quota refusals and level events (quotas Q8–Q13).
 //! - [`retention`]: retention and legal hold settings.
 //! - [`thumbnails`]: thumbnail settings and the repository's contract suite.
+//! - [`insights`]: AI insight settings and the repositories' contract suite.
 
 pub mod audit;
 pub mod auth;
@@ -32,6 +33,7 @@ pub mod content;
 pub mod context;
 pub mod credentials;
 pub mod error;
+pub mod insights;
 pub mod ipfs;
 pub mod jobs;
 pub mod metadata_schemas;
