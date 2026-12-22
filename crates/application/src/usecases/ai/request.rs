@@ -6,7 +6,7 @@
 //! lookup, so it cannot be asked for.
 //!
 //! Asking sends nothing itself: it queues one `ai.process` job per content, which checks
-//! everything again before each request ([`super::standing`]). A file asked for counts once
+//! everything again before each request, this person's write access included ([`super::job`]). A file asked for counts once
 //! toward the organization's day, also when it then waits for the gateway.
 
 use std::fmt;

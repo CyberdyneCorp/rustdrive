@@ -7,16 +7,19 @@
 //! 3. Reads it with no transaction open: a picture becomes a JPEG of the sandboxed decoder, text
 //!    is checked and cut. The type is decided from the bytes.
 //! 4. Sends it: a text once, a picture for its text and then for its description. **Before each
-//!    request one transaction checks everything again and records `ai.content_sent`.** An answer
-//!    that cannot be used is asked for once more, with more room.
+//!    request the person who asked must still have write access, and then one transaction checks
+//!    everything else again and records `ai.content_sent`.** An answer that cannot be used is
+//!    asked for once more, with more room.
 //! 5. Encrypts the document, stores it, and commits it under the locks of AI10. If the content
 //!    was shredded or collected, the consent withdrawn (even if given again since), or the file
 //!    made confidential meanwhile, the answer is dropped and its object deleted (deletion path
 //!    P35).
 //!
 //! An outage ends the job with a record that waits, so it holds no slot and dead-letters
-//! nothing; `ai.sweep` queues it again. The last attempt of a job that keeps failing, or that
-//! kills its worker, sends nothing and records the failure.
+//! nothing; `ai.sweep` queues it again. A file whose access cannot be decided waits the same way.
+//! Once the person who asked has lost write access their waiting record is dropped (deletion path
+//! P36), and the file must be asked for again. The last attempt of a job that keeps failing, or
+//! that kills its worker, sends nothing and records the failure.
 
 use std::fmt;
 use std::sync::Arc;
@@ -27,8 +30,8 @@ use bytes::Bytes;
 use futures::future::BoxFuture;
 use futures::{FutureExt, StreamExt};
 use rustdrive_domain::{
-    AiConsent, AiProvider, Blob, BlobId, EventKind, Insight, InsightOutcome, InsightReason, Label,
-    LabelName, NewEvent, ThumbnailReason, TokenUsage,
+    Access, AiConsent, AiProvider, Blob, BlobId, EventKind, Insight, InsightOutcome, InsightReason,
+    Label, LabelName, NewEvent, ThumbnailReason, TokenUsage,
 };
 use time::UtcOffset;
 
@@ -37,8 +40,10 @@ use super::gateway::{GuardedGateway, operation_of, tokens_of, waiting_reason};
 use super::standing::{Asked, Purpose, stands};
 use super::{AI_KIND, PIPELINE_VERSION};
 use crate::content::{
-    ContentKeys, Dek, TextReading, put_small, read_range, read_text, reference_insight,
+    ContentKeys, Dek, TextReading, drop_insights, put_small, read_range, read_text,
+    reference_insight,
 };
+use crate::context::RequestContext;
 use crate::error::{AppError, ErrorCode};
 use crate::jobs::{JobError, JobHandler};
 use crate::ports::blob_store::{BlobError, ByteStream};
@@ -48,7 +53,7 @@ use crate::ports::model_gateway::{
     OutputBudget,
 };
 use crate::ports::thumbnail_renderer::MODEL_PICTURE_SIZE;
-use crate::ports::{BlobStore, Clock, IdGen, Rendering, ThumbnailRenderer};
+use crate::ports::{AuthzPort, BlobStore, Clock, IdGen, Rendering, ThumbnailRenderer};
 use crate::uow::{Tx, UnitOfWork};
 
 /// How long a file waits for a gateway that did not say.
@@ -64,6 +69,9 @@ const SIGNATURE_BYTES: u64 = 12;
 #[derive(Clone)]
 pub struct AiProcessJob {
     pub uow: Arc<dyn UnitOfWork>,
+    /// Asked before each request whether the person may still write the file. Without a decision
+    /// cache in front, so its answer is as fresh as the graph.
+    pub authz: Arc<dyn AuthzPort>,
     pub store: Arc<dyn BlobStore>,
     pub keys: ContentKeys,
     pub clock: Arc<dyn Clock>,
@@ -122,6 +130,8 @@ struct Made {
 enum Stop {
     /// The file may not be sent, or its result not stored, any more: nothing is recorded.
     Gone,
+    /// The person who asked may not write the file any more: their waiting record goes.
+    Denied,
     /// Recorded as refused, failed or waiting; the duration is how long to wait.
     Without(InsightReason, Duration),
     /// The attempt failed: the job is retried.
@@ -252,8 +262,8 @@ impl AiProcessJob {
         }
     }
 
-    /// Asks once, and once more with a larger budget after an answer that cannot be used. Each
-    /// request is checked and recorded first.
+    /// Asks once, and once more with a larger budget after an answer that cannot be used. Before
+    /// each request the person's access and everything else is checked, and it is recorded.
     async fn ask<'a, T>(
         &'a self,
         work: &Work,
@@ -262,6 +272,7 @@ impl AiProcessJob {
         send: impl Fn(OutputBudget) -> BoxFuture<'a, Result<ModelAnswer<T>, GatewayError>> + Send,
     ) -> Result<T, Stop> {
         for budget in [OutputBudget::Normal, OutputBudget::Larger] {
+            self.still_writes(&work.asked).await?;
             self.record_transfer(work, operation, content).await?;
             let answer = send(budget).await;
             self.count(work, spent, tokens_of(&answer)).await;
@@ -277,6 +288,29 @@ impl AiProcessJob {
             }
         }
         Err(InsightReason::BadAnswer.into())
+    }
+
+    /// Whether the person who asked still has write access: a file may have waited for months
+    /// (AI3). Asked outside [`Self::record_transfer`]'s transaction, just before it, because the
+    /// answer may come over the network and that transaction holds locks.
+    ///
+    /// How old an answer can be: the worker's port has no decision cache (one in front of the
+    /// `ReBAC` graph would add up to `authz.cache_ttl_seconds`). What remains is a revocation that
+    /// is committed but not yet delivered to the graph, and one that commits between this answer
+    /// and the request.
+    async fn still_writes(&self, asked: &Asked) -> Result<(), Stop> {
+        let person = RequestContext::bare(asked.tenant, asked.request.by.clone());
+        match self.authz.node_access(&person, asked.request.node).await {
+            Ok(Some(access)) if access.allows(Access::Write) => Ok(()),
+            Ok(_) => Err(Stop::Denied),
+            // Undetermined: neither sent nor refused. It waits as for the gateway, and under that
+            // reason, which nobody is shown; this line names the real one.
+            Err(err) if err.is(ErrorCode::Unavailable) => {
+                tracing::warn!(error = %err, "access could not be decided: the file waits");
+                Err(InsightReason::GatewayDown.into())
+            }
+            Err(err) => Err(err.into()),
+        }
     }
 
     /// The last check before a request, and its audit entry (AI3, AI16): committed before
@@ -397,6 +431,25 @@ impl AiProcessJob {
         Ok(())
     }
 
+    /// Drops the record that waits for the person of `asked`, under the same locks as
+    /// [`Self::conclude`] (P36). One that waits for somebody else stays, and so does anything
+    /// another attempt made. A content that ended is left to `ai.sweep`.
+    async fn forget(&self, asked: &Asked) -> Result<(), JobError> {
+        tracing::info!(blob = %asked.source, "not sent: the person who asked lost write access");
+        let mut tx = self.begin(asked).await?;
+        let purpose = Purpose::Store(None);
+        let standing = stands(tx.as_mut(), asked, &self.provider, purpose).await?;
+        if standing.is_none() {
+            return Ok(());
+        }
+        let record = tx.insights().find(asked.tenant, asked.source).await?;
+        if record.is_some_and(|r| waits_for(&r, asked)) {
+            drop_insights(tx.as_mut(), asked.tenant, &[asked.source]).await?;
+            tx.commit().await?;
+        }
+        Ok(())
+    }
+
     /// Writes `record`, prunes old jobs and commits. `false`, and nothing changes, when insights
     /// are there already.
     async fn finish(&self, mut tx: Box<dyn Tx>, record: &Insight) -> Result<bool, AppError> {
@@ -442,6 +495,7 @@ impl AiProcessJob {
         match made {
             Ok((work, made)) => self.keep(&work, made, spent).await,
             Err(Stop::Gone) => Ok(()),
+            Err(Stop::Denied) => self.forget(&asked).await,
             Err(Stop::Without(reason, wait)) => {
                 tracing::info!(blob = %asked.source, reason = reason.as_str(), "no insights made");
                 self.conclude(&asked, (reason, wait), spent).await
@@ -455,6 +509,11 @@ impl AiProcessJob {
         let made = self.make(&work, spent).await?;
         Ok((work, made))
     }
+}
+
+/// Whether `record` waits for what `asked` asks.
+fn waits_for(record: &Insight, asked: &Asked) -> bool {
+    matches!(&record.outcome, InsightOutcome::Waiting { request, .. } if *request == asked.request)
 }
 
 /// Whether `now` is the consent `then`: one withdrawn and given again is another.

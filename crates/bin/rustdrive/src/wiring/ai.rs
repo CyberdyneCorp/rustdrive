@@ -50,8 +50,11 @@ fn job(config: &Config, db: &Database) -> anyhow::Result<Option<AiProcessJob>> {
     let clock = Arc::new(SystemClock);
     let gateway = Arc::new(HttpModelGateway::new(&gateway)?);
     let renderer = crate::thumbnails::picture_renderer(config);
+    let uow = super::postgres::unit_of_work(db);
     Ok(Some(AiProcessJob {
-        uow: super::postgres::unit_of_work(db),
+        // Without the API's decision cache, as for webhook deliveries: asked before every request.
+        authz: super::authz::authz(db, uow.clone(), super::authz::rebac(config)?),
+        uow,
         store: Arc::new(super::blob::blob_store(config)?),
         keys: ContentKeys::new(super::kms::kms(config)),
         clock: clock.clone(),

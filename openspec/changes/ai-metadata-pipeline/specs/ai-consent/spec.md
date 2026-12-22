@@ -37,6 +37,14 @@ Only a user with `write` on a file SHALL be able to have it described. Only the 
 - **WHEN** a user asks to describe a file they cannot read
 - **THEN** the system SHALL respond 404, record the denial and send nothing
 
+#### Scenario: Access lost while the file waits
+- **WHEN** the user who asked loses `write` on the file before a request to the gateway
+- **THEN** that request SHALL NOT be sent, and the file SHALL NOT be sent later unless somebody with `write` asks again
+
+#### Scenario: Access cannot be decided
+- **WHEN** the authorization backend does not answer just before a request to the gateway
+- **THEN** nothing SHALL be sent until it confirms the access
+
 ### Requirement: Confidential files are never sent
 Content of files below a confidential folder SHALL never be sent through such a file, on request or automatically. When a file with insights becomes confidential, its insights SHALL stop being readable through it at once, and SHALL be deleted when no other eligible file has the same content.
 

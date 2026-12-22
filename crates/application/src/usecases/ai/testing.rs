@@ -65,6 +65,7 @@ pub fn ai_job(s: &Services, gateway: Arc<dyn ModelGateway>) -> AiProcessJob {
     let breaker = Arc::new(Breaker::default());
     AiProcessJob {
         uow: s.uow.clone(),
+        authz: s.authz.clone(),
         store: s.blobs.clone(),
         keys: s.keys.clone(),
         clock: s.clock.clone(),

@@ -10,6 +10,10 @@
 //!    sent it must also be its current version, and not in the trash;
 //! 3. the content's blob row and the keys, locked: a shred or a collection waits, or is seen.
 //!
+//! Whether the person who asked may still write the file is not asked here: the answer may come
+//! over the network, and these locks must not wait for it. The job asks just before
+//! ([`super::job`]).
+//!
 //! A folder made confidential right after step 2 is not locked out. Its files' insights are
 //! hidden by every read, and `ai.sweep` drops them.
 

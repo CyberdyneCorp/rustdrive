@@ -9,7 +9,7 @@
 //! | `consent` | An organization's consent: status, giving, withdrawing (AI2, AI17) |
 //! | `standing` | Whether a file may be sent, or a result stored, right now (AI3, AI10) |
 //! | `request` | Asking, reading and deleting (AI3, AI11, AI15) |
-//! | `job` | `ai.process`: read, record the transfer, send, check, encrypt, commit (AI6 to AI10) |
+//! | `job` | `ai.process`: read, check the asker's access, record the transfer, send, check, encrypt, commit (AI6 to AI10) |
 //! | `gateway` | The model gateway behind a circuit breaker, with its metrics (AI15, AI16) |
 //! | `document` | The stored form of insights (AI8) |
 //! | `purge` | Dropping insights in audited batches (deletion path P34) |

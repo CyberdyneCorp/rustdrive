@@ -20,6 +20,7 @@ use crate::usecases::Services;
 use crate::usecases::keys::{KeyManager, ShredTarget};
 use crate::usecases::upload::testing::{provision_keys, upload_bytes};
 
+mod access;
 mod consent;
 mod dropping;
 mod job;
@@ -40,7 +41,10 @@ struct Env {
 
 /// The feature on, and no consent.
 async fn unconsented() -> Env {
-    let mut world = FakeWorld::new();
+    unconsented_in(FakeWorld::new()).await
+}
+
+async fn unconsented_in(mut world: FakeWorld) -> Env {
     turn_on(&mut world.services.settings);
     provision_keys(&world).await;
     let (_, root) = world.personal_drive("alice").await;
@@ -55,7 +59,11 @@ async fn unconsented() -> Env {
 }
 
 async fn env() -> Env {
-    let env = unconsented().await;
+    env_in(FakeWorld::new()).await
+}
+
+async fn env_in(world: FakeWorld) -> Env {
+    let env = unconsented_in(world).await;
     testing::consent(env.s(), &env.world.admin_ctx("admin")).await;
     env
 }
@@ -77,7 +85,11 @@ impl Env {
     }
 
     async fn ask(&self, node: NodeId) -> Result<InsightsAnswer, AppError> {
-        request_insights(self.s(), &self.world.ctx("alice"), node).await
+        self.ask_as("alice", node).await
+    }
+
+    async fn ask_as(&self, who: &str, node: NodeId) -> Result<InsightsAnswer, AppError> {
+        request_insights(self.s(), &self.world.ctx(who), node).await
     }
 
     async fn read(&self, node: NodeId) -> Result<InsightsAnswer, AppError> {

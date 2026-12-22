@@ -334,11 +334,16 @@ sites = ["crates/application/src/usecases/ai/job.rs::discard store.delete"]
 id = "P36"
 title = "Insights of content that no eligible file holds"
 gate = "allow"
-entry = ["crates/application/src/usecases/ai/sweep.rs::drop_ineligible"]
+entry = [
+    "crates/application/src/usecases/ai/sweep.rs::drop_ineligible",
+    "crates/application/src/usecases/ai/job.rs::run",
+]
 sites = [
     "crates/application/src/usecases/ai/sweep.rs::drop_ineligible .drop_insights",
     # A record without a document, of a file that waited and may not be sent any more.
     "crates/application/src/usecases/ai/sweep.rs::queue .drop_insights",
+    # The same, when the person who asked lost write access.
+    "crates/application/src/usecases/ai/job.rs::forget .drop_insights",
 ]
 
 [[part]]

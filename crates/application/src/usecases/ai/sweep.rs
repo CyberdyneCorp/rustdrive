@@ -9,7 +9,8 @@
 //! 3. once an hour, deletes the insights of contents that no eligible file holds: deleted for
 //!    good, replaced and pruned, or below a confidential folder;
 //! 4. while the feature is on, queues the files whose wait is over, and forgets those that may
-//!    not be sent any more.
+//!    not be sent any more. Whether the person who asked still has write access is for the job
+//!    to find out, just before it would send.
 //!
 //! Steps 1 to 3 run with the feature off too: switching it off must not keep what a person or
 //! an organization ended. One tenant's failure is logged and does not stop the others'.

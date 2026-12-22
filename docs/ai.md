@@ -36,7 +36,7 @@ An unusable answer is asked for once more, so a file can be sent twice as often 
 
 ### Checked before every request
 
-The worker checks all of this in one transaction immediately before **each** request, and commits an audit entry in the same transaction. If the entry cannot be written, nothing is sent.
+Immediately before **each** request the worker asks whether the person who asked still has write access to the file. Then it checks all of this in one transaction, and commits an audit entry in the same transaction. If the entry cannot be written, nothing is sent.
 
 1. The consent is in force for the configured provider, and is the one the job started under.
 2. The file exists, is not in quarantine or in the trash, and its current version is the one asked for.
@@ -45,7 +45,14 @@ The worker checks all of this in one transaction immediately before **each** req
 
 The entry, `ai.content_sent`, names the file, the version, the person who asked, the provider, the operation and the number of bytes, never content. It is hidden from the change feed and webhooks ([audit.md](audit.md)).
 
-The person's access is checked when they ask. Somebody who loses access to the file in the seconds before the job runs has still asked for it.
+**The person's access** is checked when they ask and again before each request, because a file may wait for days, or for months while `ai.enabled` is off:
+
+- **Lost** (removed from the drive, reduced to reading, a share revoked): nothing is sent, and the file no longer waits. Somebody with write access must ask again.
+- **Undecided**, because the authorization backend does not answer: nothing is sent, and the file waits as in an outage of the gateway.
+
+The question goes to the authorization backend without the [decision cache](authz.md#decision-cache). A revocation counts once it is delivered there; one that commits after the answer does not stop the request that follows it.
+
+The check follows drives, folders and shares, the only things that give write access to a file, and never a role: an administrator's role gives none either. It does not notice that somebody **left the organization**. While that person still owns a personal drive, or is still a member of a shared one, a file they asked for before leaving can be sent. Remove them from shared drives when they leave.
 
 ### What cannot be taken back
 
@@ -101,6 +108,8 @@ Such a job mostly waits, but holds one of the worker's `jobs.concurrency` slots 
 | An unusable answer, twice; a request the gateway rejects | `failed`. May be asked for again after an hour |
 | The gateway is unreachable, slow, busy (429), failing (5xx) or refuses the key | The file **waits**, 5 minutes or as long as the gateway says (`Retry-After`). `ai.sweep` queues it again. Nothing is dead-lettered |
 | Storage or the decoder fails, or the worker dies | Retried; the third attempt sends nothing and records the failure |
+| The person who asked lost write access | Nothing is sent, and the file no longer waits. It must be asked for again |
+| The authorization backend cannot say whether they still have it | The file **waits** 5 minutes, as for the gateway |
 | The consent, the file or its content ended meanwhile | Nothing is stored, and the unfinished object is deleted |
 
 ### When the gateway is down
@@ -133,7 +142,7 @@ A singleton that runs every minute, with the feature on or off:
 1. dates consents that lapsed;
 2. deletes insights whose consent was withdrawn, or lapsed 30 days ago;
 3. once an hour, and when a node takes over, deletes insights of contents without an eligible file;
-4. while the feature is on, queues files whose wait is over, and forgets those that may not be sent any more.
+4. while the feature is on, queues files whose wait is over, and forgets those that may not be sent any more. The job, not the sweep, checks the access of the person who asked.
 
 It leaves an organization alone while it is being moved to another shard.
 
@@ -157,7 +166,8 @@ Every test uses a fake gateway; none needs the real one.
 
 ```sh
 # Fakes: consent, who may ask, what a request contains, every way a job ends, each end between
-# two requests and before the commit, outages, limits, the sweep, the purge.
+# two requests and before the commit, access lost while a file waits, outages, limits, the
+# sweep, the purge.
 cargo test -p rustdrive-application usecases::ai
 # PostgreSQL: shreds, delete with GC, a withdrawal and a confidential folder before, during and
 # after the job and at the same time; every deletion path against held content; and a marker in

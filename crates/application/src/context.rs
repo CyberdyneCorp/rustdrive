@@ -25,6 +25,21 @@ pub struct RequestContext {
 }
 
 impl RequestContext {
+    /// `subject` in `tenant` with no roles, permissions or scopes: for asking what somebody
+    /// else, or somebody whose token is long gone, may do. The [`crate::ports::AuthzPort`]
+    /// adapters decide on tenant and subject alone, so nothing is missing for them.
+    pub fn bare(tenant: TenantId, subject: SubjectId) -> Self {
+        Self {
+            tenant,
+            subject,
+            roles: BTreeSet::new(),
+            permissions: BTreeSet::new(),
+            install_permissions: BTreeSet::new(),
+            scopes: BTreeSet::new(),
+            request_id: None,
+        }
+    }
+
     pub fn has_scope(&self, scope: Scope) -> bool {
         self.scopes.contains(&scope)
     }
