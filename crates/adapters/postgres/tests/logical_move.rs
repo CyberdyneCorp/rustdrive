@@ -1427,6 +1427,49 @@ async fn enable_drops_the_stale_table_sync_slot_of_an_unfinished_table_first() {
     .await;
 }
 
+/// `enable` while a table still copies (L10): another table's error disables the subscription,
+/// but a worker in the middle of its copy only sees that afterwards. Its slot, idle during the
+/// copy, must stay, or the copied table could never resume (`finished` without a slot).
+#[tokio::test]
+async fn enable_keeps_the_table_sync_slot_of_a_copy_still_running() {
+    let test = "enable_keeps_the_table_sync_slot_of_a_copy_still_running";
+    let Some(pair) = Pair::or_skip(test) else {
+        return;
+    };
+    let _serial = SERIAL.lock().await;
+    let source = Shard::new(&pair.publisher).await;
+    let destination = Shard::new(&pair.subscriber).await;
+    let body = async {
+        let (r, m) = seeded(&pair, &source, &destination).await;
+        slow_groups_copy(&source, &destination).await;
+        let oid = r.start(&m).await.unwrap().subscription_oid;
+        wait_sync_slot(&pair.publisher, &source, &destination, oid).await;
+        // As `disable_on_error` does for another table's failed worker.
+        let disable = format!("ALTER SUBSCRIPTION {} DISABLE", m.name());
+        exec(&destination.url, &disable).await;
+
+        r.enable(&m).await.unwrap();
+
+        let groups: i64 = scalar(&destination.url, "SELECT 'groups'::regclass::oid::bigint").await;
+        let slot = format!(
+            "SELECT count(*) FROM pg_replication_slots
+             WHERE database = '{}' AND slot_name LIKE 'pg\\_{oid}\\_sync\\_{groups}\\_%'",
+            source.name
+        );
+        assert_eq!(scalar::<i64>(&pair.publisher, &slot).await, 1, "slot kept");
+        wait_ready(&r, &m).await;
+        assert_eq!(r.progress(&m).await.unwrap().sync_errors, 0);
+        assert_same_rows(&source, &destination, m.tenant).await;
+        teardown_both(&r, &m).await;
+        assert_nothing_left(&r).await;
+    };
+    finally(body, async {
+        source.remove().await;
+        destination.remove().await;
+    })
+    .await;
+}
+
 /// `m`'s subscription created but left disabled (a `start` stopped before enabling it, so
 /// every table is `init`), with a stale table-sync slot of `groups` on the source; its name.
 async fn disabled_with_a_stale_slot(
