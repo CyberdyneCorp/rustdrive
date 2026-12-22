@@ -90,20 +90,17 @@ fn finished<T>(
     answer: Result<(T, TokenUsage), GatewayError>,
 ) -> Result<ModelAnswer<T>, GatewayError> {
     let ms = started.elapsed().as_millis();
-    match answer {
-        Ok((value, usage)) => {
-            tracing::debug!(%operation, ms, input = usage.input, output = usage.output, "the model gateway answered");
-            Ok(ModelAnswer {
-                value,
-                usage,
-                model: model.to_owned(),
-            })
-        }
-        Err(err) => {
-            tracing::warn!(%operation, ms, class = err.class(), error = %err, "a request to the model gateway failed");
-            Err(err)
-        }
-    }
+    let (value, usage) = answer.inspect_err(|err| log_failure(operation, ms, err))?;
+    tracing::debug!(%operation, ms, input = usage.input, output = usage.output, "the model gateway answered");
+    Ok(ModelAnswer {
+        value,
+        usage,
+        model: model.to_owned(),
+    })
+}
+
+fn log_failure(operation: ModelOperation, ms: u128, err: &GatewayError) {
+    tracing::warn!(%operation, ms, class = err.class(), error = %err, "a request to the model gateway failed");
 }
 
 #[async_trait]

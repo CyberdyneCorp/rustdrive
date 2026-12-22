@@ -7,6 +7,7 @@
 #[allow(dead_code, reason = "shared with gateway.rs, which uses all of it")]
 mod support;
 
+use std::fmt::Write as _;
 use std::io::Write;
 use std::sync::{Arc, Mutex};
 
@@ -53,7 +54,7 @@ async fn neither_key_nor_prompt_nor_answer_nor_error_body_is_logged() {
     for server in &servers {
         let gateway = server.gateway();
         let answer = gateway.describe(&content, &[], OutputBudget::Normal).await;
-        errors += &format!("{gateway:?} {answer:?} ");
+        let _ = write!(errors, "{gateway:?} {answer:?} ");
         if let Err(err) = answer {
             errors += &err.to_string();
         }

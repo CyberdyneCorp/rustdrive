@@ -27,7 +27,18 @@ thiserror.workspace = true
 time.workspace = true
 tracing.workspace = true
 
+[[example]]
+name = "ai_evaluation"
+# Its tests check the evaluation set itself, and that no other file can be read.
+test = true
+
 [dev-dependencies]
 axum.workspace = true
+# The evaluation runner (examples/ai_evaluation): options, digests, the real picture decoder.
+clap.workspace = true
+rustdrive-application = { workspace = true, features = ["fakes"] }
+rustdrive-thumbnails-wasmtime.workspace = true
+sha2.workspace = true
+tempfile.workspace = true
 tokio = { workspace = true, features = ["macros", "net", "rt-multi-thread", "time"] }
 tracing-subscriber.workspace = true

@@ -172,6 +172,8 @@ async fn redirects_are_not_followed() {
     assert!(elsewhere.received().is_empty());
 }
 
+type Headers = &'static [(&'static str, &'static str)];
+
 const PROXY_CHILD: &str = "child_describes_with_proxy_variables_set";
 const PROXY_CHILD_BASE: &str = "RUSTDRIVE_TEST_GATEWAY_BASE";
 
@@ -277,7 +279,7 @@ async fn statuses_become_classes() {
         status,
         retry_after: seconds.map(Duration::from_secs),
     };
-    let cases: [(u16, &'static [(&str, &str)], GatewayError); 8] = [
+    let cases: [(u16, Headers, GatewayError); 8] = [
         (401, &[], GatewayError::KeyRefused { status: 401 }),
         (403, &[], GatewayError::KeyRefused { status: 403 }),
         (429, &[("retry-after", "17")], unavailable(429, Some(17))),

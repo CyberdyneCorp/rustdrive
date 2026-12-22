@@ -151,7 +151,7 @@ mod tests {
         assert_eq!(described.usage, FAKE_USAGE);
         let picture = ModelPicture(bytes::Bytes::from_static(b"jpeg"));
         let read = fake.transcribe(&picture, budget).await.unwrap();
-        assert!(!read.value.as_str().is_empty());
+        assert_ne!(read.value.as_str(), "");
         let batch = EmbedBatch::new(vec!["a".into(), "b".into(), "a".into()]).unwrap();
         let Embeddings(vectors) = fake.embed(&batch).await.unwrap().value;
         assert_eq!(vectors.len(), 3);
