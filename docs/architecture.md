@@ -191,6 +191,14 @@ thumbnails(tenant_id, source_blob_id, size, state: ready|refused|failed, blob_id
            reason, decoder_version, retry_at, created_at)
       -- one per content and size; the picture is a blob of its own (random key, no locator);
       -- foreign keys without cascade, ended only by drop_thumbnails; a pending one is a job
+tenant_ai(tenant_id, provider_id, notice_sha256, consented_by, consented_at, withdrawn_by,
+          withdrawn_at, lapsed_at)               -- consent to one provider and notice
+ai_insights(tenant_id, source_blob_id, state: ready|refused|failed|waiting, reason, blob_id,
+            pipeline_version, provider_id, models[], truncated, input_tokens, output_tokens,
+            retry_at, node_id, version_id, requested_by, created_at)
+      -- one per content; the document is a blob of its own (random key, no locator); foreign
+      -- keys without cascade; the request is kept only while waiting; no content in the row
+ai_usage(tenant_id, day, files, input_tokens, output_tokens)
 metadata(node_id, namespace, doc JSONB, schema_id, updated_by, updated_at)   -- GIN index
 metadata_schemas(id, tenant_id, namespace, json_schema, version)
 annotations(id, node_id, version_id, anchor JSONB, body JSONB, author_id, created_at, resolved_at)
@@ -354,7 +362,7 @@ Every use case writes its event to `events` in the same transaction as the state
 
 `file.created|updated|moved|renamed|trashed|restored|deleted`, `version.created`, `permission.added|removed`, `link.created|revoked`, `metadata.updated`, `annotation.*`, `comment.*`, `file_request.upload_received`, `hook.completed|failed`, `ipfs.pinned`, `arweave.confirmed`, `site.published`, `quota.warning|exceeded|cleared`.
 
-The quota events belong to no file: they reach holders of `drive.admin.quotas`, and the user a cap event names. `quota.plan_changed`, `quota.override_set`, `quota.cap_set` and `usage.corrected` stay out of the feed and of webhooks; the first three are audited. `retention.policy_changed`, `retention.refused` and `legal_hold.placed|changed|released` are audited and stay out of both, so a hold is not given away ([retention](retention.md#who-learns-about-a-hold)).
+The quota events belong to no file: they reach holders of `drive.admin.quotas`, and the user a cap event names. `quota.plan_changed`, `quota.override_set`, `quota.cap_set` and `usage.corrected` stay out of the feed and of webhooks; the first three are audited. `retention.policy_changed`, `retention.refused` and `legal_hold.placed|changed|released` are audited and stay out of both, so a hold is not given away ([retention](retention.md#who-learns-about-a-hold)). `ai.content_sent`, `ai.consent_changed` and `ai.purged` are audited and stay out of both too.
 
 ## WebAssembly upload hooks
 

@@ -37,6 +37,7 @@ DECLARE
     snap uuid := gen_random_uuid();
     hold uuid := gen_random_uuid();
     thumb uuid := gen_random_uuid();
+    insight uuid := gen_random_uuid();
 BEGIN
     INSERT INTO tenants (id, org_id, name, short_id, kms_key_id, convergence_secret_wrapped,
                          locator_secret_wrapped, object_secret_wrapped)
@@ -96,6 +97,21 @@ BEGIN
                                 reason, decoder_version, retry_at)
         VALUES (t, b, 512, 'ready', thumb, 2, 1, NULL, 1, NULL),
                (t, b, 256, 'failed', NULL, NULL, NULL, 'timeout', 1, now() + interval '1 hour');
+    END IF;
+    -- AI insights (migration 1600): absent on a shard seeded before it. The document is a blob of
+    -- its own, without a locator.
+    IF to_regclass('public.ai_insights') IS NOT NULL THEN
+        INSERT INTO tenant_ai (tenant_id, provider_id, notice_sha256, consented_by, consented_at)
+        VALUES (t, 'gateway', sha256('notice'), 'admin', now()) ON CONFLICT DO NOTHING;
+        INSERT INTO blobs (tenant_id, id, locator, object_key, size, refcount, wrapped_dek,
+                           kek_version, cipher, segment_size)
+        VALUES (t, insight, NULL, 't/' || tag || '/insight', 2, 1, '\x0d', 2,
+                'xchacha20poly1305', 65536);
+        INSERT INTO ai_insights (tenant_id, source_blob_id, state, blob_id, pipeline_version,
+                                 provider_id, models, input_tokens, output_tokens)
+        VALUES (t, b, 'ready', insight, 1, 'gateway', '{chat}', 900, 80);
+        INSERT INTO ai_usage (tenant_id, day, files, input_tokens, output_tokens)
+        VALUES (t, DATE '2026-12-22', 1, 900, 80);
     END IF;
     -- Retention and legal hold (migration 1400): absent on a shard seeded before it. The
     -- tenant's `tenant_retention` row comes from its trigger and counts the hold.
