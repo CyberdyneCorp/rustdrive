@@ -22,7 +22,7 @@ use time::UtcOffset;
 
 use super::document::{Document, MAX_DOCUMENT_BYTES};
 use super::purge::{PurgeCause, PurgeReport, purged};
-use super::standing::{Asked, consent_in_force, dedup_key};
+use super::standing::{Asked, consent_in_force, dedup_key, is_consented};
 use super::{AI_KIND, PIPELINE_VERSION};
 use crate::content::{Dek, content_destroyed, drop_insights, read_whole};
 use crate::context::RequestContext;
@@ -116,7 +116,7 @@ pub async fn request_insights(
     access::authorize_node_for(s, ctx, node, Access::Write, operation).await?;
     let content = download::load(s, ctx.tenant, node, None).await?;
     let mut tx = s.uow.begin().await?;
-    ensure_consent(tx.as_mut(), ctx.tenant, provider).await?;
+    check_consent(tx.as_mut(), ctx.tenant, provider).await?;
     ensure_sendable(tx.as_mut(), &s.settings, &content.node).await?;
     let known = known(s, tx.as_mut(), &content).await?;
     drop(tx);
@@ -146,7 +146,7 @@ pub async fn read_insights(
     let provider = gate(s, ctx.tenant).await?;
     let content = download::locate(s, ctx, node, None).await?;
     let mut tx = s.uow.begin().await?;
-    ensure_consent(tx.as_mut(), ctx.tenant, provider).await?;
+    check_consent(tx.as_mut(), ctx.tenant, provider).await?;
     if below_confidential_folder(tx.tree(), ctx.tenant, node).await? {
         return Err(AppError::no_insights());
     }
@@ -177,7 +177,7 @@ pub async fn delete_insights(
     let content = download::load(s, ctx.tenant, node, None).await?;
     let source = content.blob().id;
     let mut tx = s.uow.begin().await?;
-    ensure_consent(tx.as_mut(), ctx.tenant, provider).await?;
+    lock_consent(tx.as_mut(), ctx.tenant, provider).await?;
     let insights = tx.insights();
     insights
         .lock_source_for_deletion(ctx.tenant, source)
@@ -205,11 +205,25 @@ async fn gate(s: &Services, tenant: TenantId) -> Result<&AiProvider, AppError> {
     let provider = s.settings.ai.active_provider();
     let provider = provider.ok_or_else(AppError::ai_off)?;
     let mut tx = s.uow.begin().await?;
-    ensure_consent(tx.as_mut(), tenant, provider).await?;
+    check_consent(tx.as_mut(), tenant, provider).await?;
     Ok(provider)
 }
 
-async fn ensure_consent(
+/// `ai_off` unless the consent is in force now; enough for a read.
+async fn check_consent(
+    tx: &mut dyn Tx,
+    tenant: TenantId,
+    provider: &AiProvider,
+) -> Result<(), AppError> {
+    if is_consented(tx, tenant, provider).await? {
+        Ok(())
+    } else {
+        Err(AppError::ai_off())
+    }
+}
+
+/// [`check_consent`], and a withdrawal waits for this transaction, which changes something.
+async fn lock_consent(
     tx: &mut dyn Tx,
     tenant: TenantId,
     provider: &AiProvider,
@@ -381,7 +395,7 @@ async fn queue(
     };
     let id = JobId::from_uuid(s.ids.next());
     let mut tx = s.uow.begin().await?;
-    ensure_consent(tx.as_mut(), ctx.tenant, provider).await?;
+    lock_consent(tx.as_mut(), ctx.tenant, provider).await?;
     // Also keeps a deletion of these insights out until the job is there to be seen.
     let kek = content.blob().kek_version;
     let insights = tx.insights();

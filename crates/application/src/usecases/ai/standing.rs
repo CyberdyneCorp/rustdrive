@@ -143,6 +143,18 @@ pub(super) async fn consent_in_force(
     Ok(consent.filter(|c| c.state(provider) == ConsentState::InForce))
 }
 
+/// Whether the consent is in force, without locking it: for what stores and sends nothing. A
+/// reader must not make a withdrawal wait, and a tenant that is being moved is read in
+/// transactions that may not lock rows.
+pub(super) async fn is_consented(
+    tx: &mut dyn Tx,
+    tenant: TenantId,
+    provider: &AiProvider,
+) -> Result<bool, AppError> {
+    let consent = tx.ai_consent().find(tenant).await?;
+    Ok(consent.is_some_and(|c| c.state(provider) == ConsentState::InForce))
+}
+
 /// Step 2. A quarantined file is missing from the lookup.
 async fn file_allows(tx: &mut dyn Tx, asked: &Asked, purpose: Purpose) -> Result<bool, AppError> {
     let (tenant, request) = (asked.tenant, &asked.request);

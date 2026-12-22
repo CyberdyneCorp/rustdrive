@@ -32,7 +32,7 @@ Withdrawing works at any time, also while the operator has the feature off. Read
 
 The type is decided from the bytes, not from the name. Pictures need a build with the decoder module, but not `thumbnails.enabled`; the limits `thumbnails.max_pixels`, `memory_bytes`, `max_source_bytes` and `timeout_ms` apply.
 
-An unusable answer is asked for once more, so a file can be sent twice as often as the table says.
+An unusable answer is asked for once more, so a file can be sent twice as often as the table says. So can a file whose answer was under way when a [fenced move](#when-the-organization-moves-to-another-shard) began.
 
 ### Checked before every request
 
@@ -112,7 +112,7 @@ A page that is already open does not notice that a consent was given or withdraw
 
 A file counts once, also when it then waits for the gateway. Reading existing insights and asking for a file whose job is queued already cost nothing. Tokens are counted per organization and day; they limit nothing. Insights are not charged to anyone's [storage quota](quotas.md).
 
-Such a job mostly waits, but holds one of the worker's `jobs.concurrency` slots (4 by default). Raise both together.
+Such a job mostly waits, but holds one of the worker's `jobs.concurrency` slots (4 by default). Raise both together ([in the environment](ops/coolify.md#10-ai-insights-optional)).
 
 ## How a job ends
 
@@ -173,6 +173,16 @@ A singleton that runs every minute, with the feature on or off:
 
 It leaves an organization alone while it is being moved to another shard.
 
+## When the organization moves to another shard
+
+The consent, the days' use, the insights and the files that wait move with the organization ([tenant moves](ops/sharding/moves.md)). Nothing is made again: the destination serves the insights without asking the gateway, and today's use still counts there.
+
+- **During the fence** insights can be read. Asking, deleting and withdrawing answer 503 `tenant_moving`; try again after the move.
+- **Files that wait, or whose job is queued,** are sent by the destination only, once. The source sends nothing after the fence.
+- **A file whose answer is under way:** an online move waits for the answer before its fence, and the insights move along. A fenced move starts with the fence, so the answer cannot be stored: the file is sent again, by the destination, with an audit entry of its own.
+
+Every shard's workers need the same `ai.*` settings. With another provider or notice the consent would lapse.
+
 ## Records and metrics
 
 Logs, job rows, events and errors hold identifiers, reasons, sizes and times. They never hold a file's text, a prompt, an answer or the gateway's error text.
@@ -203,11 +213,15 @@ cargo test -p rustdrive-http --test insights
 # a file and its answers, looked for in every table, log line and error.
 RUSTDRIVE_TEST_DATABASE_URL=... cargo test -p rustdrive-postgres \
   --test ai_races --test deletion_paths --test ai_markers --test ai
+# Tenant moves, fenced: insights, consent, use and files that wait arrive and go on. With the
+# logical pair (scripts/pg_logical_pair.sh) also online.
+RUSTDRIVE_TEST_DATABASE_URL=... cargo test -p rustdrive --test tenant_move_online insights::
 # The operator commands, against a gateway of the test's own.
 RUSTDRIVE_TEST_DATABASE_URL=... cargo test -p rustdrive --test ai_admin
 # The web panel and Admin → AI: polling with fake timers, markup that stays text, axe.
 (cd web && npx vitest run src/lib/models/ai src/lib/viewmodels/ai src/lib/views/ai)
-# Consent, describe, accept and withdraw in a browser, on the stack of web/README.md.
+# Consent, describe, accept and withdraw, the text in a picture, and a file that waits while the
+# gateway refuses, in a browser, on the stack of web/README.md.
 (cd web && npm run test:stack -- insights)
 ```
 
