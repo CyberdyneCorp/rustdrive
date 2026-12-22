@@ -10,6 +10,7 @@ use rustdrive_application::Services;
 pub(crate) use rustdrive_application::metrics::Interface;
 use rustdrive_application::metrics::count_upload;
 use rustdrive_application::ports::blob_store::{BlobError, ByteStream};
+use rustdrive_application::usecases::ai::describable;
 use rustdrive_application::usecases::upload::{self as uc, SimpleUpload, Uploaded};
 use rustdrive_domain::{Node, NodeId, NodeKind};
 
@@ -42,9 +43,12 @@ pub(crate) async fn upload_file(
         .and_then(|v| v.parse().ok());
     let uploaded = uc::simple_upload_declared(&services, &ctx, cmd, declared).await?;
     let tag = EntityTag::for_revision(uploaded.node.id.as_uuid(), uploaded.node.revision);
+    let can_describe = !describable(&services, &ctx, [&uploaded.node])
+        .await
+        .is_empty();
     Ok((
         StatusCode::CREATED,
-        Tagged(tag, Json(file_dto(&services, uploaded))),
+        Tagged(tag, Json(file_dto(&services, uploaded, can_describe))),
     ))
 }
 
@@ -69,7 +73,7 @@ pub(crate) fn counted(interface: Interface, body: Body) -> ByteStream {
 
 /// The file an upload wrote, as the API shows it.
 // TODO(W3-TREE): merge with the tree stream's node mapping once both have landed.
-fn file_dto(services: &Services, uploaded: Uploaded) -> File {
+fn file_dto(services: &Services, uploaded: Uploaded, can_describe: bool) -> File {
     let has_thumbnail = services.settings.thumbnails.offers(&uploaded.node);
     let Uploaded { node, starred, .. } = uploaded;
     let Node {
@@ -115,6 +119,7 @@ fn file_dto(services: &Services, uploaded: Uploaded) -> File {
         trashed_at: trash.map(|t| t.at),
         confidential,
         has_thumbnail,
+        can_describe,
         created_by: created_by.as_str().to_owned(),
         created_at,
         modified_at: updated_at,

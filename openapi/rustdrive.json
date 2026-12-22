@@ -157,6 +157,92 @@
         ]
       }
     },
+    "/v1/admin/ai": {
+      "get": {
+        "tags": [
+          "admin"
+        ],
+        "summary": "Get the AI provider's notice, the organization's consent and its use.",
+        "description": "404 `ai_off` while the operator has the feature off.",
+        "operationId": "getAdminAi",
+        "responses": {
+          "200": {
+            "description": "The notice, the consent and the last 30 days of use",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/AdminAi"
+                }
+              }
+            }
+          },
+          "default": {
+            "description": "Error",
+            "content": {
+              "application/problem+json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Problem"
+                }
+              }
+            }
+          }
+        },
+        "security": [
+          {
+            "bearer": [
+              "rustdrive:admin"
+            ]
+          }
+        ]
+      },
+      "put": {
+        "tags": [
+          "admin"
+        ],
+        "summary": "Consent to AI processing for the organization, or withdraw the consent.",
+        "description": "To consent, send back `providerId` and `noticeSha256` as `GET /v1/admin/ai` showed them: 409\n`conflict` when the operator changed either since, so nobody consents to a notice they did\nnot read. From then on people with write access may ask for a file's insights; nothing is\nsent on its own.\n\nWithdrawing stops everything at once and hides all insights, which are then deleted. It also\nworks while the operator has the feature off, when consenting answers 404 `ai_off`.",
+        "operationId": "putAdminAi",
+        "requestBody": {
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/PutAdminAi"
+              }
+            }
+          },
+          "required": true
+        },
+        "responses": {
+          "200": {
+            "description": "Where the consent stands now",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/AdminAi"
+                }
+              }
+            }
+          },
+          "default": {
+            "description": "Error",
+            "content": {
+              "application/problem+json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Problem"
+                }
+              }
+            }
+          }
+        },
+        "security": [
+          {
+            "bearer": [
+              "rustdrive:admin"
+            ]
+          }
+        ]
+      }
+    },
     "/v1/admin/audit": {
       "get": {
         "tags": [
@@ -4078,6 +4164,185 @@
                 }
               }
             }
+          },
+          "default": {
+            "description": "Error",
+            "content": {
+              "application/problem+json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Problem"
+                }
+              }
+            }
+          }
+        },
+        "security": [
+          {
+            "bearer": [
+              "rustdrive:write"
+            ]
+          }
+        ]
+      }
+    },
+    "/v1/files/{fileId}/insights": {
+      "get": {
+        "tags": [
+          "files"
+        ],
+        "summary": "Get a file's AI insights: a summary, the text found in a picture, and suggested labels.",
+        "description": "Needs read access, like a download: 404 without it, 410 `content_destroyed` after a shred.\nReading asks for nothing: 404 `no_insights` until somebody with write access does, with a\n`reason` when an attempt made none, and below a confidential folder. 202 while they are\nmade. 404 `ai_off` while the operator or the organization has the feature off.\n\nThe text was written by a model that read the file, and a file can make it write anything:\nshow it as plain text and say that an AI wrote it.",
+        "operationId": "getFileInsights",
+        "parameters": [
+          {
+            "name": "fileId",
+            "in": "path",
+            "required": true,
+            "schema": {
+              "type": "string",
+              "format": "uuid"
+            }
+          }
+        ],
+        "responses": {
+          "200": {
+            "description": "The insights",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Insights"
+                }
+              }
+            }
+          },
+          "202": {
+            "description": "Not ready: ask again after `Retry-After` seconds",
+            "headers": {
+              "Retry-After": {
+                "schema": {
+                  "type": "integer",
+                  "format": "int32",
+                  "minimum": 0
+                },
+                "description": "Seconds to wait"
+              }
+            },
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/InsightsPending"
+                }
+              }
+            }
+          },
+          "default": {
+            "description": "Error",
+            "content": {
+              "application/problem+json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Problem"
+                }
+              }
+            }
+          }
+        },
+        "security": [
+          {
+            "bearer": [
+              "rustdrive:read"
+            ]
+          }
+        ]
+      },
+      "post": {
+        "tags": [
+          "files"
+        ],
+        "summary": "Ask for a file's AI insights.",
+        "description": "This sends the file's content to the provider the organization consented to. Needs write\naccess. 202 queues it (one job per content, however many people ask); 200 when the insights\nexist already, and nothing is sent. No body is needed.\n\n409 `ai_not_allowed` below a confidential folder or for an unsupported type (`canDescribe`\nis false), 409 `conflict` in the trash, 429 `rate_limited` past 20 files a minute, 429\n`ai_limit` past the organization's files of the day, 404 `ai_off` while the operator or the\norganization has the feature off. `Idempotency-Key` has no effect: asking twice is safe.",
+        "operationId": "requestFileInsights",
+        "parameters": [
+          {
+            "name": "fileId",
+            "in": "path",
+            "required": true,
+            "schema": {
+              "type": "string",
+              "format": "uuid"
+            }
+          }
+        ],
+        "responses": {
+          "200": {
+            "description": "They exist already",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Insights"
+                }
+              }
+            }
+          },
+          "202": {
+            "description": "Queued: ask again after `Retry-After` seconds",
+            "headers": {
+              "Retry-After": {
+                "schema": {
+                  "type": "integer",
+                  "format": "int32",
+                  "minimum": 0
+                },
+                "description": "Seconds to wait"
+              }
+            },
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/InsightsPending"
+                }
+              }
+            }
+          },
+          "default": {
+            "description": "Error",
+            "content": {
+              "application/problem+json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Problem"
+                }
+              }
+            }
+          }
+        },
+        "security": [
+          {
+            "bearer": [
+              "rustdrive:write"
+            ]
+          }
+        ]
+      },
+      "delete": {
+        "tags": [
+          "files"
+        ],
+        "summary": "Delete a file's AI insights.",
+        "description": "Needs write access. They belong to the content, so every file with the same content loses\nthem; labels that people attached stay. 409 `conflict` while they are queued or being made,\nand nothing is deleted: the job could bring them back. A file that waits for the model\nservice is no longer sent. 404 `no_insights` when there are none.",
+        "operationId": "deleteFileInsights",
+        "parameters": [
+          {
+            "name": "fileId",
+            "in": "path",
+            "required": true,
+            "schema": {
+              "type": "string",
+              "format": "uuid"
+            }
+          }
+        ],
+        "responses": {
+          "204": {
+            "description": "Deleted"
           },
           "default": {
             "description": "Error",
@@ -8687,6 +8952,55 @@
         },
         "additionalProperties": false
       },
+      "AdminAi": {
+        "type": "object",
+        "description": "`GET /v1/admin/ai`: the organization's side of AI processing.",
+        "required": [
+          "state",
+          "dailyFiles",
+          "usage"
+        ],
+        "properties": {
+          "consent": {
+            "oneOf": [
+              {
+                "$ref": "#/components/schemas/AiConsent",
+                "description": "Absent when nobody consented yet."
+              },
+              {
+                "type": "null"
+              }
+            ]
+          },
+          "dailyFiles": {
+            "type": "integer",
+            "format": "int32",
+            "description": "Files the organization may have described per UTC day.",
+            "minimum": 0
+          },
+          "provider": {
+            "oneOf": [
+              {
+                "$ref": "#/components/schemas/AiProviderNotice",
+                "description": "Who would receive the files. Absent only in the answer to a withdrawal while the operator\nhas the feature off."
+              },
+              {
+                "type": "null"
+              }
+            ]
+          },
+          "state": {
+            "$ref": "#/components/schemas/AiConsentState"
+          },
+          "usage": {
+            "type": "array",
+            "items": {
+              "$ref": "#/components/schemas/AiUsageDay"
+            },
+            "description": "The days of the last 30 on which something was used, oldest first."
+          }
+        }
+      },
       "AdminUsage": {
         "type": "object",
         "description": "`GET /v1/admin/usage`: [`Usage`] with the plan's state.",
@@ -8754,6 +9068,118 @@
           },
           "tenant": {
             "$ref": "#/components/schemas/TenantUsage"
+          }
+        }
+      },
+      "AiConsent": {
+        "type": "object",
+        "description": "The last consent given.",
+        "required": [
+          "providerId",
+          "noticeSha256",
+          "givenBy",
+          "givenAt"
+        ],
+        "properties": {
+          "givenAt": {
+            "type": "string",
+            "format": "date-time"
+          },
+          "givenBy": {
+            "type": "string"
+          },
+          "noticeSha256": {
+            "type": "string",
+            "description": "The notice consented to."
+          },
+          "providerId": {
+            "type": "string",
+            "description": "The provider consented to."
+          },
+          "withdrawnAt": {
+            "type": [
+              "string",
+              "null"
+            ],
+            "format": "date-time"
+          },
+          "withdrawnBy": {
+            "type": [
+              "string",
+              "null"
+            ]
+          }
+        }
+      },
+      "AiConsentState": {
+        "type": "string",
+        "description": "Where an organization's consent stands.",
+        "enum": [
+          "none",
+          "in_force",
+          "lapsed",
+          "withdrawn"
+        ]
+      },
+      "AiProviderNotice": {
+        "type": "object",
+        "description": "Who receives the files, as the operator describes it.",
+        "required": [
+          "id",
+          "notice",
+          "noticeSha256",
+          "encryptedTransport"
+        ],
+        "properties": {
+          "encryptedTransport": {
+            "type": "boolean",
+            "description": "`false`: files travel to the service unencrypted, which the administrator must be told."
+          },
+          "id": {
+            "type": "string",
+            "example": "example-gateway"
+          },
+          "notice": {
+            "type": "string",
+            "description": "The operator's notice, in full: who runs the service, where, and what it keeps. Plain\ntext."
+          },
+          "noticeSha256": {
+            "type": "string",
+            "description": "SHA-256 of `notice`, lowercase hex: a consent sends it back."
+          }
+        }
+      },
+      "AiUsageDay": {
+        "type": "object",
+        "description": "One UTC day of use.",
+        "required": [
+          "day",
+          "files",
+          "inputTokens",
+          "outputTokens"
+        ],
+        "properties": {
+          "day": {
+            "type": "string",
+            "description": "`YYYY-MM-DD`.",
+            "example": "2026-12-22"
+          },
+          "files": {
+            "type": "integer",
+            "format": "int64",
+            "description": "Files asked for.",
+            "minimum": 0
+          },
+          "inputTokens": {
+            "type": "integer",
+            "format": "int64",
+            "description": "Tokens the model service counted, sent and received.",
+            "minimum": 0
+          },
+          "outputTokens": {
+            "type": "integer",
+            "format": "int64",
+            "minimum": 0
           }
         }
       },
@@ -10449,6 +10875,10 @@
           "modifiedAt"
         ],
         "properties": {
+          "canDescribe": {
+            "type": "boolean",
+            "description": "Whether the caller may ask for the file's AI insights with\n`POST /v1/files/{fileId}/insights`: they are on, the caller may write the file, its type\nand size are supported, and it is neither in the trash nor below a confidential folder."
+          },
           "confidential": {
             "type": "boolean",
             "description": "Folders only: uploads below it use random keys and never dedup."
@@ -11465,6 +11895,98 @@
           "pre_commit",
           "post_commit",
           "test"
+        ]
+      },
+      "Insights": {
+        "type": "object",
+        "description": "What a model wrote about a file. **Untrusted text**: a file can make the model write anything.\nShow it as plain text, never as markup, and say that an AI wrote it.",
+        "required": [
+          "fileId",
+          "versionId",
+          "summary",
+          "language",
+          "suggestedLabels",
+          "truncated",
+          "outdated",
+          "models",
+          "provider",
+          "madeAt"
+        ],
+        "properties": {
+          "fileId": {
+            "type": "string",
+            "format": "uuid"
+          },
+          "language": {
+            "type": "string",
+            "description": "The language of the content, as the model named it.",
+            "example": "en"
+          },
+          "madeAt": {
+            "type": "string",
+            "format": "date-time"
+          },
+          "models": {
+            "type": "array",
+            "items": {
+              "type": "string"
+            },
+            "description": "The models that answered."
+          },
+          "outdated": {
+            "type": "boolean",
+            "description": "Made by an earlier version of the pipeline."
+          },
+          "provider": {
+            "type": "string",
+            "description": "Who ran them, as the operator names them."
+          },
+          "suggestedLabels": {
+            "type": "array",
+            "items": {
+              "$ref": "#/components/schemas/Label"
+            },
+            "description": "Labels of the organization's catalog that may fit. None is on the file until somebody\nattaches it."
+          },
+          "summary": {
+            "type": "string"
+          },
+          "text": {
+            "type": [
+              "string",
+              "null"
+            ],
+            "description": "The text found in a picture; absent for other files."
+          },
+          "truncated": {
+            "type": "boolean",
+            "description": "Only the beginning of the file was read."
+          },
+          "versionId": {
+            "type": "string",
+            "format": "uuid",
+            "description": "The version they are about: the file's current one."
+          }
+        }
+      },
+      "InsightsPending": {
+        "type": "object",
+        "description": "The 202 answer: ask again after `Retry-After` seconds.",
+        "required": [
+          "state"
+        ],
+        "properties": {
+          "state": {
+            "$ref": "#/components/schemas/InsightsProgress"
+          }
+        }
+      },
+      "InsightsProgress": {
+        "type": "string",
+        "description": "Why there are no insights yet.",
+        "enum": [
+          "making",
+          "waiting"
         ]
       },
       "IpfsPin": {
@@ -13120,7 +13642,7 @@
               "string",
               "null"
             ],
-            "description": "`hook_rejected`: the rejecting hook's reason, control characters removed."
+            "description": "`hook_rejected`: the rejecting hook's reason, control characters removed.\n`no_insights`: why an attempt made none, such as `no_text`, `unsupported` or `error`;\nabsent when nobody asked for them."
           },
           "required": {
             "type": [
@@ -13396,6 +13918,34 @@
           },
           "target": {
             "$ref": "#/components/schemas/SiteTarget"
+          }
+        },
+        "additionalProperties": false
+      },
+      "PutAdminAi": {
+        "type": "object",
+        "description": "`PUT /v1/admin/ai`: consent, or withdraw the consent.",
+        "required": [
+          "enabled"
+        ],
+        "properties": {
+          "enabled": {
+            "type": "boolean",
+            "description": "`true` consents, `false` withdraws."
+          },
+          "noticeSha256": {
+            "type": [
+              "string",
+              "null"
+            ],
+            "description": "Required to consent: `provider.noticeSha256` as the administrator was shown it."
+          },
+          "providerId": {
+            "type": [
+              "string",
+              "null"
+            ],
+            "description": "Required to consent: `provider.id` as the administrator was shown it."
           }
         },
         "additionalProperties": false

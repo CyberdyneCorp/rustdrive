@@ -52,6 +52,10 @@ permission_marker!(
     AdminQuotas => Some(Permission::AdminQuotas)
 );
 permission_marker!(
+    /// `drive.admin.ai` (AI insights).
+    AdminAi => Some(Permission::AdminAi)
+);
+permission_marker!(
     /// `drive.webhooks.manage` (phase 5).
     ManageWebhooks => Some(Permission::ManageWebhooks)
 );

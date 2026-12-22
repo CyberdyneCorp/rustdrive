@@ -73,6 +73,13 @@ impl NoticeHash {
     pub fn as_bytes(&self) -> &[u8; 32] {
         &self.0
     }
+
+    /// Reads what [`Display`](fmt::Display) writes, in either case; `None` for anything else.
+    pub fn from_hex(hex: &str) -> Option<Self> {
+        let mut bytes = [0; 32];
+        hex::decode_to_slice(hex, &mut bytes).ok()?;
+        Some(Self(bytes))
+    }
 }
 
 /// Lowercase hex, as `ai.consent_changed` records it.
@@ -217,6 +224,22 @@ mod tests {
         ];
         for (consent, current, expected, what) in cases {
             assert_eq!(consent.state(current), expected, "{what}");
+        }
+    }
+
+    #[test]
+    fn a_notice_hash_reads_back_from_its_hex() {
+        let hash = NoticeHash::of("Kept nowhere.");
+        let hex = hash.to_string();
+        assert_eq!(NoticeHash::from_hex(&hex), Some(hash));
+        assert_eq!(NoticeHash::from_hex(&hex.to_uppercase()), Some(hash));
+        for bad in [
+            "",
+            &hex[1..],
+            &format!("{hex}00"),
+            &hex.replace(&hex[..1], "g"),
+        ] {
+            assert_eq!(NoticeHash::from_hex(bad), None, "{bad}");
         }
     }
 }

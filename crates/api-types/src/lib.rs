@@ -38,6 +38,8 @@ pub mod usage;
 // Retention and legal hold.
 pub mod legal_holds;
 pub mod retention;
+// AI insights.
+pub mod insights;
 
 pub use problem::{ErrorCode, Problem, SchemaViolation};
 

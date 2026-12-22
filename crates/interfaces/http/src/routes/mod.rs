@@ -61,6 +61,9 @@ pub(crate) mod usage;
 // Retention and legal hold.
 pub(crate) mod legal_holds;
 pub(crate) mod retention;
+// AI insights.
+pub(crate) mod admin_ai;
+pub(crate) mod insights;
 
 use utoipa_axum::router::OpenApiRouter;
 use utoipa_axum::routes;
@@ -90,7 +93,7 @@ pub(crate) fn api() -> Api {
     let api = groups(public_links_and_requests(sharing(api)));
     let api = annotations_and_comments(metadata_and_labels(api));
     let api = publishing(events_and_hooks(caller(protocol_credentials(api))));
-    retention(usage(api))
+    insights(retention(usage(api)))
 }
 
 /// `/v1/operator/*` (tui-console K12): mounted by the runtime only with `operator.enabled`,
@@ -184,6 +187,19 @@ fn usage(api: Api) -> Api {
         .routes(routes!(usage::put_user_cap, usage::delete_user_cap))
         .routes(routes!(usage::refresh_plan))
         .routes(routes!(usage::list_usage_snapshots))
+}
+
+/// AI insights of a file, whose answers nobody may keep, and the organization's consent (AI18).
+fn insights(api: Api) -> Api {
+    let of_a_file = Api::new()
+        .routes(routes!(
+            insights::get_insights,
+            insights::request_insights,
+            insights::delete_insights
+        ))
+        .layer(axum::middleware::map_response(insights::private));
+    api.merge(of_a_file)
+        .routes(routes!(admin_ai::get_admin_ai, admin_ai::put_admin_ai))
 }
 
 /// Retention policies and legal holds (retention R20).

@@ -640,6 +640,7 @@ mod tests {
             trashed_at: None,
             confidential: false,
             has_thumbnail: false,
+            can_describe: false,
             created_by: "alice".into(),
             created_at: OffsetDateTime::UNIX_EPOCH,
             modified_at: OffsetDateTime::UNIX_EPOCH,

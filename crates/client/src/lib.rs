@@ -50,11 +50,14 @@ mod publishing;
 mod usage;
 // Retention and legal hold.
 mod retention;
+// AI insights.
+mod insights;
 
 pub use client::Client;
 pub use content::{ByteRange, ByteStream, DownloadOptions, UploadTarget};
 pub use error::{ApiError, Error, Result};
 pub use files::{PartialFile, PartialFileList};
+pub use insights::InsightsAnswer;
 pub use pagination::{Page, collect_all};
 pub use publishing::{ArchiveOutcome, PublishOutcome};
 pub use rustdrive_api_types as types;

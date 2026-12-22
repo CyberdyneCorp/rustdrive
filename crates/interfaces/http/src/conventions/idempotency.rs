@@ -59,12 +59,14 @@ const MAX_REQUEST_BODY: usize = 2 * 1024 * 1024;
 /// Longest accepted key (the column allows 255).
 const MAX_KEY_LEN: usize = 255;
 
-/// Whether a request may be deduplicated: a JSON `POST` that is not an upload.
+/// Whether a request may be deduplicated: a JSON `POST` that is neither an upload nor a request
+/// for insights.
 fn is_eligible(parts: &Parts) -> bool {
     parts.method == Method::POST
         && parts.headers.contains_key(IDEMPOTENCY_KEY)
         && is_json(parts.headers.get(CONTENT_TYPE))
         && !is_upload(parts.uri.path(), parts.uri.query())
+        && !is_insights(parts.uri.path())
 }
 
 fn is_json(content_type: Option<&HeaderValue>) -> bool {
@@ -81,6 +83,13 @@ fn is_upload(path: &str, query: Option<&str>) -> bool {
         .split('&')
         .any(|pair| pair.split('=').next() == Some("uploadType"));
     upload_type || path == "/v1/uploads" || path.starts_with("/v1/uploads/")
+}
+
+/// `POST /v1/files/{fileId}/insights`. Its answer is what a model read in an encrypted file: a
+/// stored response would keep it in plain text, and replay it after a shred, a withdrawn consent
+/// or a lost access. Asking twice queues one job, so nothing is lost.
+fn is_insights(path: &str) -> bool {
+    path.starts_with("/v1/files/") && path.trim_end_matches('/').ends_with("/insights")
 }
 
 /// The key header: 1 to 255 visible ASCII characters.
@@ -365,6 +374,7 @@ mod tests {
             parts(Method::POST, "/v1/files", Some("application/pdf"), key),
             parts(Method::POST, "/v1/uploads", json, key),
             parts(Method::POST, "/v1/uploads/abc", json, key),
+            parts(Method::POST, "/v1/files/x/insights", json, key),
         ];
         for p in ineligible {
             assert!(!is_eligible(&p), "{} {}", p.method, p.uri);

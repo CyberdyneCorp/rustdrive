@@ -9,8 +9,8 @@ pub mod public_token;
 pub use extractor::{Admin, Authenticated, Read, RequireScope, ScopeMarker, Write};
 pub use operator::RequireOperator;
 pub use permissions::{
-    AdminAudit, AdminGroups, AdminHooks, AdminJobs, AdminKeys, AdminMetadataSchemas, AdminQuotas,
-    ArweaveUpload, CreateSharedDrive, ManageWebhooks, NoPermission, PermissionMarker, PinIpfs,
-    PublishSite,
+    AdminAi, AdminAudit, AdminGroups, AdminHooks, AdminJobs, AdminKeys, AdminMetadataSchemas,
+    AdminQuotas, ArweaveUpload, CreateSharedDrive, ManageWebhooks, NoPermission, PermissionMarker,
+    PinIpfs, PublishSite,
 };
 pub use public_token::PublicToken;

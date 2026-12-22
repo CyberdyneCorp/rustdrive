@@ -1,6 +1,8 @@
 //! `ListObjectsV2` (task 2.2).
 
 use axum::http::StatusCode;
+use rustdrive_application::fakes::FakeWorld;
+use rustdrive_application::usecases::ai::testing as ai;
 use rustdrive_application::usecases::download::testing::seed_file;
 use rustdrive_application::usecases::thumbnails::testing::{make_thumbnail, seed_photo};
 use rustdrive_application::usecases::tree::trash_node;
@@ -300,5 +302,36 @@ async fn thumbnails_leave_listings_unchanged() {
     for (params, before) in [flat, nested].into_iter().zip(before) {
         let after = list(&h, &h.alice, "personal", params).await.text();
         assert_eq!(after, before);
+    }
+}
+
+/// Insights are no part of the S3 interface (AI18, task 4.2): listings, the object and its
+/// headers are the same before and after they are made.
+#[tokio::test]
+async fn insights_show_nowhere() {
+    let mut world = FakeWorld::new();
+    ai::turn_on(&mut world.services.settings);
+    ai::consent(&world.services, &world.admin_ctx("admin")).await;
+    let h = Harness::over(world, |g| g).await;
+    let letter = seed_file(&h.world, &h.root, "letter.txt", &[b"Dear Ann"], 1024).await;
+    let mut answers = Vec::new();
+    for made in [false, true] {
+        if made {
+            let (s, ctx) = (&h.world.services, h.alice_ctx());
+            ai::make_insights(s, &ctx, letter.node.id, "A SUMMARY").await;
+        }
+        let listed = list(&h, &h.alice, "personal", &[]).await.text();
+        let object = h.get(&h.alice, "/personal/letter.txt", &[]).await;
+        assert_eq!(object.status, StatusCode::OK, "{}", object.text());
+        let mut headers = format!("{:?}", object.headers);
+        if let Some(id) = object.header("x-amz-request-id") {
+            headers = headers.replace(id, "");
+        }
+        answers.push((listed, object.text(), headers));
+    }
+    assert_eq!(answers[0], answers[1]);
+    let all = format!("{answers:?}").to_lowercase();
+    for leak in ["summary", "insight", "describe"] {
+        assert!(!all.contains(leak), "{leak} in {all}");
     }
 }

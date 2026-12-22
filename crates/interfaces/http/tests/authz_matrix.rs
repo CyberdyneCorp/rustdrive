@@ -49,6 +49,7 @@ use rustdrive_application::ports::{
     Decision, LookupPage, RebacError, RebacPort, ResourcePage, ShareEntry,
 };
 use rustdrive_application::tenancy::TenantRouter;
+use rustdrive_application::usecases::ai::testing as ai;
 use rustdrive_application::usecases::download::testing::{SeededFile, seed_file};
 use rustdrive_application::usecases::keys::testing::provision_keys;
 use rustdrive_application::usecases::thumbnails::testing as thumbnails;
@@ -466,6 +467,8 @@ impl NodeFixture {
         let graph = Recorder::new(backend.port());
         let mut world = world_over(backend, &graph);
         thumbnails::turn_on(&mut world);
+        ai::turn_on(&mut world.services.settings);
+        ai::consent(&world.services, &world.admin_ctx("root")).await;
         let subject = |r: NodeRole| {
             let (index, name) = r.account();
             backend.user(index, name)
@@ -568,6 +571,8 @@ enum Setup {
     Annotation,
     /// A comment thread on the file by the drive owner.
     Comment,
+    /// The file's insights, asked for by the drive owner: a queued job.
+    Insights,
 }
 
 impl Setup {
@@ -594,6 +599,7 @@ impl Setup {
             Setup::Comment => {
                 Call::new(Method::POST, f.file_path("/comments")).json(json!({"body": "hello"}))
             }
+            Setup::Insights => Call::new(Method::POST, f.file_path("/insights")),
         }
     }
 
@@ -604,6 +610,7 @@ impl Setup {
             Setup::FileRequest => reply.body["request"]["id"].as_str().unwrap().to_owned(),
             Setup::UploadSession => reply.headers["location"].to_str().unwrap().to_owned(),
             Setup::Metadata => METADATA.to_owned(),
+            Setup::Insights => String::new(),
             Setup::Label | Setup::Annotation | Setup::Comment => {
                 reply.body["id"].as_str().unwrap().to_owned()
             }
@@ -684,6 +691,25 @@ fn node_rows() -> Vec<NodeRow> {
         row("getFileThumbnail", Read, |f, _| {
             Call::get(format!("/v1/files/{}/thumbnail", f.photo.id))
         }),
+        // Asked for by the owner, they are being made: 202 to a reader, 409 to a deletion.
+        with_setup(
+            row("getFileInsights", Read, |f, _| {
+                Call::get(f.file_path("/insights"))
+            }),
+            Setup::Insights,
+        ),
+        row("requestFileInsights", Write, |f, _| {
+            Call::new(Method::POST, f.file_path("/insights"))
+        }),
+        or(
+            with_setup(
+                row("deleteFileInsights", Write, |f, _| {
+                    Call::new(Method::DELETE, f.file_path("/insights"))
+                }),
+                Setup::Insights,
+            ),
+            &[409],
+        ),
         row("listVersions", Read, |f, _| {
             Call::get(f.file_path("/versions"))
         }),
@@ -1459,6 +1485,7 @@ fn product_rows() -> Vec<ProductRow> {
     .chain(hook_product_rows())
     .chain(usage_product_rows())
     .chain(retention_product_rows())
+    .chain(ai_product_rows())
     .collect()
 }
 
@@ -1546,6 +1573,23 @@ fn usage_product_rows() -> Vec<ProductRow> {
         }),
         r("listUsageSnapshots", strict, || {
             Call::get("/v1/admin/usage/snapshots")
+        }),
+    ]
+}
+
+/// The organization's consent to AI processing (`drive.admin.ai`). The matrix's operator has the
+/// feature off: 404 `ai_off` past the check.
+fn ai_product_rows() -> Vec<ProductRow> {
+    let r = |op, call| ProductRow {
+        op,
+        permission: Permission::AdminAi,
+        allowed: Allowed::Or(&[404]),
+        call,
+    };
+    vec![
+        r("getAdminAi", || Call::get("/v1/admin/ai")),
+        r("putAdminAi", || {
+            Call::new(Method::PUT, "/v1/admin/ai").json(json!({"enabled": false}))
         }),
     ]
 }

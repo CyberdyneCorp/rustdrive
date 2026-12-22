@@ -13,6 +13,7 @@ use rustdrive_application::Services;
 use rustdrive_application::ports::page::{Page, PageCursor, PageRequest};
 use rustdrive_application::ports::tree_repo::{ChildOrder, ChildOrderKey, ChildQuery};
 use rustdrive_application::ports::{SearchOrder, SearchOrderKey};
+use rustdrive_application::usecases::ai::describable;
 use rustdrive_application::usecases::metadata::list_metadata;
 use rustdrive_application::usecases::search::{self, SearchFiles};
 use rustdrive_application::usecases::tree::{self as uc, NodeView};
@@ -107,9 +108,10 @@ impl Listing<'_> {
             page: page_request(after, self.query.page_size),
         };
         let page = uc::list_children(self.services, self.ctx, cmd).await?;
-        file_list(self.services, page, |cursor| {
+        file_list(self.services, self.ctx, page, |cursor| {
             self.tokens.sign(tenant, &binding, cursor, now)
         })
+        .await
     }
 
     /// A page of the search `q` (decision C9).
@@ -132,9 +134,10 @@ impl Listing<'_> {
             page_size: self.query.page_size.unwrap_or(search::DEFAULT_PAGE_SIZE),
         };
         let page = search::search_files(self.services, self.ctx, cmd).await?;
-        file_list(self.services, page, |cursor| {
+        file_list(self.services, self.ctx, page, |cursor| {
             self.tokens.sign(tenant, &binding, cursor, now)
         })
+        .await
     }
 }
 
@@ -214,14 +217,17 @@ pub(crate) fn page_request(after: Option<PageCursor>, size: Option<u16>) -> Page
 }
 
 /// A page of views as a [`FileList`], its cursor signed by `sign`.
-pub(crate) fn file_list(
+pub(crate) async fn file_list(
     services: &Services,
+    ctx: &RequestContext,
     page: Page<NodeView>,
     sign: impl Fn(&PageCursor) -> Result<String, AppError>,
 ) -> ApiResult<FileList> {
     let next_page_token = page.next.as_ref().map(sign).transpose()?;
+    let describable = describable(services, ctx, page.items.iter().map(|v| &v.node)).await;
+    let file = |v: &NodeView| file_dto(services, v, describable.contains(&v.node.id));
     Ok(FileList {
-        files: page.items.iter().map(|v| file_dto(services, v)).collect(),
+        files: page.items.iter().map(file).collect(),
         next_page_token,
     })
 }
@@ -270,7 +276,7 @@ pub(crate) async fn get_file(
     let fields = Fields::parse(query.fields.as_deref())?;
     let id = NodeId::from_uuid(id);
     let view = uc::get_node(&services, &ctx, id).await?;
-    let mut file = file_dto(&services, &view);
+    let mut file = one_file(&services, &ctx, &view).await;
     let mut tag = ExpandedTag::new(&view.node);
     if fields.names("metadata") {
         let docs = list_metadata(&services, &ctx, id).await?;
@@ -390,7 +396,7 @@ pub(crate) async fn update_file(
     };
     let precondition = |node: &Node| if_match.check(&etag(node)).map_err(|e| e.0);
     let view = uc::update_node(&services, &ctx, cmd, precondition).await?;
-    Ok(tagged(&services, &view))
+    Ok(tagged(&services, &ctx, &view).await)
 }
 
 /// Permanently delete a file or folder and its subtree (manage access only).
@@ -442,7 +448,7 @@ pub(crate) async fn copy_file(
         name: request.name,
     };
     let view = uc::copy_node(&services, &ctx, cmd).await?;
-    Ok((StatusCode::CREATED, tagged(&services, &view)))
+    Ok((StatusCode::CREATED, tagged(&services, &ctx, &view).await))
 }
 
 /// A node's entity tag: it changes with every change of the node's own state.
@@ -451,12 +457,23 @@ pub(crate) fn etag(node: &Node) -> EntityTag {
 }
 
 /// The view as a [`File`] carrying its `ETag`.
-pub(crate) fn tagged(services: &Services, view: &NodeView) -> Tagged<Json<File>> {
-    Tagged(etag(&view.node), Json(file_dto(services, view)))
+pub(crate) async fn tagged(
+    services: &Services,
+    ctx: &RequestContext,
+    view: &NodeView,
+) -> Tagged<Json<File>> {
+    let file = one_file(services, ctx, view).await;
+    Tagged(etag(&view.node), Json(file))
+}
+
+/// A single node as the caller sees it.
+async fn one_file(services: &Services, ctx: &RequestContext, view: &NodeView) -> File {
+    let describable = describable(services, ctx, [&view.node]).await;
+    file_dto(services, view, !describable.is_empty())
 }
 
 /// The caller's view of a node on the wire. `hasThumbnail` follows `thumbnails.*` (TH6).
-pub(crate) fn file_dto(services: &Services, view: &NodeView) -> File {
+pub(crate) fn file_dto(services: &Services, view: &NodeView, can_describe: bool) -> File {
     let node = &view.node;
     let (kind, shortcut_target_id) = match node.kind {
         NodeKind::Folder => (FileKind::Folder, None),
@@ -480,6 +497,7 @@ pub(crate) fn file_dto(services: &Services, view: &NodeView) -> File {
         trashed_at: node.trash.as_ref().map(|t| t.at),
         confidential: node.confidential,
         has_thumbnail: services.settings.thumbnails.offers(node),
+        can_describe,
         created_by: node.created_by.as_str().to_owned(),
         created_at: node.created_at,
         modified_at: node.updated_at,

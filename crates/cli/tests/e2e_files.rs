@@ -549,6 +549,7 @@ fn node(id: Uuid, name: &str, kind: FileKind, size: u64) -> File {
         trashed_at: None,
         confidential: false,
         has_thumbnail: false,
+        can_describe: false,
         created_by: "mock".into(),
         created_at: OffsetDateTime::UNIX_EPOCH,
         modified_at: OffsetDateTime::UNIX_EPOCH,

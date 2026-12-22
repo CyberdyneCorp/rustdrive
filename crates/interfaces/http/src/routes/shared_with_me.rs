@@ -3,9 +3,13 @@
 
 use rustdrive_api_types::PageQuery;
 use rustdrive_api_types::sharing::{SharedItem, SharedWithMeList};
+use std::collections::BTreeSet;
+
 use rustdrive_application::Services;
+use rustdrive_application::usecases::ai::describable;
 use rustdrive_application::usecases::sharing::shared_with_me::{self as uc, SharedNode};
 use rustdrive_application::usecases::tree::NodeView;
+use rustdrive_domain::NodeId;
 
 use super::files::file_dto;
 use super::permissions::{page_request, role_dto, subject_type};
@@ -36,6 +40,7 @@ pub(crate) async fn list_shared_with_me(
     let now = services.clock.now();
     let page = page_request(&tokens, &ctx, &binding, query, now)?;
     let shared = uc::shared_with_me(&services, &ctx, &page).await?;
+    let describable = describable(&services, &ctx, shared.items.iter().map(|i| &i.node)).await;
     Ok(Json(SharedWithMeList {
         next_page_token: shared
             .next
@@ -45,18 +50,19 @@ pub(crate) async fn list_shared_with_me(
         items: shared
             .items
             .into_iter()
-            .map(|item| item_dto(&services, item))
+            .map(|item| item_dto(&services, item, &describable))
             .collect(),
     }))
 }
 
-fn item_dto(services: &Services, shared: SharedNode) -> SharedItem {
+fn item_dto(services: &Services, shared: SharedNode, describable: &BTreeSet<NodeId>) -> SharedItem {
     let view = NodeView {
         node: shared.node,
         starred: shared.starred,
     };
+    let can_describe = describable.contains(&view.node.id);
     SharedItem {
-        file: file_dto(services, &view),
+        file: file_dto(services, &view, can_describe),
         role: role_dto(shared.role),
         via: subject_type(shared.via),
         shared_by: Some(shared.shared_by.as_str().to_owned()),

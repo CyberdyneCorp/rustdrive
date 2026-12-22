@@ -8,9 +8,14 @@ use std::time::Duration;
 
 use async_trait::async_trait;
 use futures::future::BoxFuture;
-use rustdrive_domain::{AiProvider, AiProviderId, Description, LabelName, NoticeHash, Transcript};
+use rustdrive_domain::{
+    AiProvider, AiProviderId, Description, LabelName, NodeId, NoticeHash, Transcript,
+};
 
-use super::{AiProcessJob, AiSweep, Breaker, GuardedGateway, MAX_RUNNING, give_consent};
+use super::{
+    AiProcessJob, AiSweep, Breaker, GuardedGateway, InsightsAnswer, MAX_RUNNING, give_consent,
+    read_insights, request_insights,
+};
 use crate::context::RequestContext;
 use crate::error::AppError;
 use crate::fakes::{FakeModelGateway, FakeSingletonLock, FakeThumbnailRenderer};
@@ -102,6 +107,23 @@ pub async fn run_ai_jobs(s: &Services, job: &AiProcessJob) -> Vec<Finished> {
         finished.push(runner.run_claimed(&job).await.expect("run"));
     }
     finished
+}
+
+/// Makes the insights of `node`, asked for by `ctx`; the model's summary is `summary`, which a
+/// leak test then looks for. The feature must be on and consented to.
+///
+/// # Panics
+///
+/// If they are not made: test code.
+pub async fn make_insights(s: &Services, ctx: &RequestContext, node: NodeId, summary: &str) {
+    let gateway = Arc::new(FakeModelGateway::default());
+    let answer = serde_json::json!({"summary": summary, "labels": [], "language": "en"});
+    gateway.script(Ok(answer.to_string()));
+    request_insights(s, ctx, node).await.expect("a request");
+    let finished = run_ai_jobs(s, &ai_job(s, gateway)).await;
+    assert_eq!(finished, [Finished::Succeeded]);
+    let read = read_insights(s, ctx, node).await.expect("insights");
+    assert!(matches!(read, InsightsAnswer::Ready(view) if view.summary == summary));
 }
 
 /// `ai.sweep` as the worker builds it.
