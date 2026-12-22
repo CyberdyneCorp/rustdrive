@@ -5,6 +5,7 @@
 //! it without any port.
 
 pub mod access;
+pub mod ai_consent;
 pub mod annotation;
 pub mod arweave;
 pub mod blob;
@@ -20,6 +21,7 @@ pub mod file_request;
 pub mod group;
 pub mod hook;
 pub mod ids;
+pub mod insight;
 pub mod ipfs;
 pub mod label;
 pub mod legal_hold;
@@ -44,6 +46,9 @@ pub mod version;
 pub mod webhook;
 
 pub use access::{Access, InstallPermission, Permission, Role, Scope};
+pub use ai_consent::{
+    AiConsent, AiProvider, AiProviderId, ConsentState, LAPSED_CONSENT_GRACE, NoticeHash, Withdrawal,
+};
 pub use annotation::{Anchor, Annotation, AnnotationBody, Resolution, ensure_annotatable};
 pub use blob::{Blob, BlobState, Locator};
 pub use comment::{Comment, CommentBody, thread_of};
@@ -63,6 +68,10 @@ pub use ids::{
     HoldId, HookBindingId, HookComponentId, HookRunId, JobId, LabelId, LinkId, MultipartId, NodeId,
     OrgId, PermissionId, PinId, PolicyId, ReceiptId, SiteId, SnapshotId, SubjectId, TenantId,
     UploadId, VersionId, WebhookId,
+};
+pub use insight::{
+    Insight, InsightOutcome, InsightReason, InsightRequest, InsightSource, InsightState,
+    RETRY_INSIGHTS_AFTER, TokenCount,
 };
 pub use label::{Label, LabelColor, LabelName};
 pub use legal_hold::{

@@ -211,6 +211,12 @@ event_kinds! {
     // Thumbnails (TH12): an operator's purge, audited and never in the feed or webhooks, which
     // say nothing about thumbnails.
     ThumbnailsPurged => "thumbnails.purged", Hidden, true;
+    // AI insights (AI16): a file about to be sent to the model gateway, consent given or
+    // withdrawn, insights deleted by a person or an operator. Audited and never in the feed or
+    // webhooks, which say nothing about insights.
+    AiContentSent => "ai.content_sent", Hidden, true;
+    AiConsentChanged => "ai.consent_changed", Hidden, true;
+    AiPurged => "ai.purged", Hidden, true;
 }
 
 impl fmt::Display for EventKind {
@@ -582,6 +588,24 @@ mod tests {
         assert_eq!(kind.as_str(), "thumbnails.purged");
         assert_eq!(kind.feed_visibility(), FeedVisibility::Hidden);
         assert!(kind.always_audited());
+    }
+
+    #[test]
+    fn ai_kinds_are_audited_and_never_in_the_feed() {
+        let cases = [
+            (EventKind::AiContentSent, "ai.content_sent"),
+            (EventKind::AiConsentChanged, "ai.consent_changed"),
+            (EventKind::AiPurged, "ai.purged"),
+        ];
+        let known = EventKind::ALL
+            .iter()
+            .filter(|k| k.as_str().starts_with("ai."));
+        assert_eq!(known.count(), cases.len());
+        for (kind, name) in cases {
+            assert_eq!(EventKind::parse(name), Some(kind));
+            assert_eq!(kind.feed_visibility(), FeedVisibility::Hidden, "{name}");
+            assert!(kind.always_audited(), "{name}");
+        }
     }
 
     #[test]

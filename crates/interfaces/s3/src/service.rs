@@ -210,10 +210,14 @@ fn s3s_config(settings: &S3Settings) -> S3Config {
 pub fn s3_error(err: &AppError) -> S3Error {
     use ErrorCode as C;
     let code = match err.code() {
-        // No S3 path asks for a thumbnail (TH14); mapped for completeness.
-        C::NotFound | C::Quarantined | C::ContentDestroyed | C::NoThumbnail => {
-            S3ErrorCode::NoSuchKey
-        }
+        // No S3 path asks for a thumbnail (TH14) or insights (AI18); mapped for completeness,
+        // like the other AI codes below.
+        C::NotFound
+        | C::Quarantined
+        | C::ContentDestroyed
+        | C::NoThumbnail
+        | C::AiOff
+        | C::NoInsights => S3ErrorCode::NoSuchKey,
         C::Unauthenticated | C::PasswordRequired => S3ErrorCode::InvalidAccessKeyId,
         // A rejecting upload hook's reason is the message (decision C13 of phase 5).
         // S3 answers `AccessDenied` for a locked object too (retention R20).
@@ -223,7 +227,7 @@ pub fn s3_error(err: &AppError) -> S3Error {
         C::PreconditionFailed => S3ErrorCode::PreconditionFailed,
         C::RangeNotSatisfiable => S3ErrorCode::InvalidRange,
         C::PayloadTooLarge => S3ErrorCode::EntityTooLarge,
-        C::RateLimited => S3ErrorCode::SlowDown,
+        C::RateLimited | C::AiLimit => S3ErrorCode::SlowDown,
         C::Unavailable
         | C::RoleClaimsMissing
         | C::TenantMoving
@@ -236,6 +240,7 @@ pub fn s3_error(err: &AppError) -> S3Error {
         | C::OffsetMismatch
         | C::LastOwner
         | C::ConfirmationInvalid
+        | C::AiNotAllowed
         | C::SlugTaken => S3ErrorCode::OperationAborted,
         // No phase-6 path reaches S3 (decision C25); mapped for completeness.
         C::InsufficientCredits => S3ErrorCode::AccessDenied,

@@ -511,16 +511,19 @@ async fn shutdown_ends_every_stream() {
     assert_eq!(status, StatusCode::SERVICE_UNAVAILABLE);
 }
 
-/// Retention R6: holds, policy changes and refusals are pushed to nobody, and cannot be asked
-/// for.
+/// Retention R6 and AI pipeline AI16: holds, policy changes, refusals and what is sent to a
+/// model are pushed to nobody, and cannot be asked for.
 #[tokio::test]
-async fn retention_decisions_are_never_pushed() {
+async fn retention_decisions_and_ai_events_are_never_pushed() {
     let kinds = [
         EventKind::LegalHoldPlaced,
         EventKind::LegalHoldChanged,
         EventKind::LegalHoldReleased,
         EventKind::RetentionRefused,
         EventKind::RetentionPolicyChanged,
+        EventKind::AiContentSent,
+        EventKind::AiConsentChanged,
+        EventKind::AiPurged,
     ];
     let api = api();
     let (_, root) = api.world.personal_drive("alice").await;

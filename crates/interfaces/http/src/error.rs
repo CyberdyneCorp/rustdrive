@@ -121,6 +121,10 @@ pub(crate) fn status_of(code: ErrorCode) -> (StatusCode, WireCode) {
         C::SlugTaken => (StatusCode::CONFLICT, WireCode::SlugTaken),
         C::Retained => (StatusCode::CONFLICT, WireCode::Retained),
         C::NoThumbnail => (StatusCode::NOT_FOUND, WireCode::NoThumbnail),
+        C::AiOff => (StatusCode::NOT_FOUND, WireCode::AiOff),
+        C::NoInsights => (StatusCode::NOT_FOUND, WireCode::NoInsights),
+        C::AiNotAllowed => (StatusCode::CONFLICT, WireCode::AiNotAllowed),
+        C::AiLimit => (StatusCode::TOO_MANY_REQUESTS, WireCode::AiLimit),
         C::TenantMoving => (StatusCode::SERVICE_UNAVAILABLE, WireCode::TenantMoving),
         // A refused transaction the router could not retry elsewhere (phase 8 T5): internal.
         C::ShardUnavailable | C::TenantNotHere => {
@@ -296,6 +300,26 @@ mod tests {
             &AppError::no_thumbnail(),
             StatusCode::NOT_FOUND
         ));
+    }
+
+    /// AI pipeline AI2, AI3, AI15 and AI18: refusals of the caller, not failures.
+    #[test]
+    fn ai_refusals_have_their_own_codes() {
+        let cases = [
+            (AppError::ai_off(), 404, WireCode::AiOff),
+            (AppError::no_insights(), 404, WireCode::NoInsights),
+            (AppError::ai_not_allowed(), 409, WireCode::AiNotAllowed),
+            (
+                AppError::ai_limit(std::time::Duration::from_secs(60)),
+                429,
+                WireCode::AiLimit,
+            ),
+        ];
+        for (error, expected, wire) in cases {
+            let (status, code) = status_of(error.code());
+            assert_eq!((status.as_u16(), code), (expected, wire));
+            assert!(!is_failure(&error, status), "{expected}");
+        }
     }
 
     #[test]

@@ -85,10 +85,20 @@ pub enum ErrorCode {
     /// A file the caller may read has no thumbnail: not a supported picture, refused by the
     /// decoder, or thumbnails are off (404, thumbnails TH6 and TH9).
     NoThumbnail,
+    /// The operator has no model gateway enabled, or the organization has not consented to it
+    /// (404, AI pipeline AI2). Nothing was sent.
+    AiOff,
+    /// A file the caller may read has no insights (404, AI18).
+    NoInsights,
+    /// The file's content is never sent: below a confidential folder, or not a supported type
+    /// (409, AI3).
+    AiNotAllowed,
+    /// The organization asked for as many files as it may in a day (429, AI15).
+    AiLimit,
 }
 
 impl ErrorCode {
-    pub const ALL: [ErrorCode; 47] = [
+    pub const ALL: [ErrorCode; 51] = [
         ErrorCode::InvalidRequest,
         ErrorCode::Unauthenticated,
         ErrorCode::InsufficientScope,
@@ -136,6 +146,10 @@ impl ErrorCode {
         ErrorCode::QuotaExceeded,
         ErrorCode::Retained,
         ErrorCode::NoThumbnail,
+        ErrorCode::AiOff,
+        ErrorCode::NoInsights,
+        ErrorCode::AiNotAllowed,
+        ErrorCode::AiLimit,
     ];
 
     pub fn as_str(self) -> &'static str {
@@ -187,6 +201,10 @@ impl ErrorCode {
             ErrorCode::QuotaExceeded => "quota_exceeded",
             ErrorCode::Retained => "retained",
             ErrorCode::NoThumbnail => "no_thumbnail",
+            ErrorCode::AiOff => "ai_off",
+            ErrorCode::NoInsights => "no_insights",
+            ErrorCode::AiNotAllowed => "ai_not_allowed",
+            ErrorCode::AiLimit => "ai_limit",
         }
     }
 }
@@ -504,6 +522,35 @@ impl AppError {
     /// TH6). Only for a readable file: without access the answer stays `not_found`.
     pub fn no_thumbnail() -> Self {
         Self::new(ErrorCode::NoThumbnail, "the file has no thumbnail")
+    }
+
+    /// 404 `ai_off`: no gateway is enabled, or the organization has not consented (AI2).
+    pub fn ai_off() -> Self {
+        Self::new(ErrorCode::AiOff, "AI insights are not turned on")
+    }
+
+    /// 404 `no_insights`: the caller may read the file, which has none (AI18). Only for a
+    /// readable file: without access the answer stays `not_found`.
+    pub fn no_insights() -> Self {
+        Self::new(ErrorCode::NoInsights, "the file has no insights")
+    }
+
+    /// 409 `ai_not_allowed`: the file may not be sent to a model (AI3).
+    pub fn ai_not_allowed() -> Self {
+        Self::new(
+            ErrorCode::AiNotAllowed,
+            "this file cannot be described: it is in a confidential folder or its type is not \
+             supported",
+        )
+    }
+
+    /// 429 `ai_limit` with `Retry-After`: the organization's daily files are used up (AI15).
+    pub fn ai_limit(retry_after: Duration) -> Self {
+        Self::new(
+            ErrorCode::AiLimit,
+            "your organization reached its daily limit of described files",
+        )
+        .with_retry_after(retry_after)
     }
 
     /// 409 `confirmation_invalid`: the token was used, expired, or confirms another request
@@ -886,6 +933,39 @@ mod tests {
         assert_eq!(e.code().client_facing(), ErrorCode::NoThumbnail);
         assert!(!e.code().is_unavailable());
         assert!(e.extra().is_none() && e.retry_after().is_none());
+    }
+
+    #[test]
+    fn ai_refusals_have_their_own_codes() {
+        let day = Duration::from_hours(24);
+        let cases = [
+            (AppError::ai_off(), ErrorCode::AiOff, "ai_off", None),
+            (
+                AppError::no_insights(),
+                ErrorCode::NoInsights,
+                "no_insights",
+                None,
+            ),
+            (
+                AppError::ai_not_allowed(),
+                ErrorCode::AiNotAllowed,
+                "ai_not_allowed",
+                None,
+            ),
+            (
+                AppError::ai_limit(day),
+                ErrorCode::AiLimit,
+                "ai_limit",
+                Some(day),
+            ),
+        ];
+        for (error, code, wire, retry_after) in cases {
+            assert_eq!(error.code(), code);
+            assert_eq!(code.as_str(), wire);
+            assert_eq!(code.client_facing(), code, "{wire}");
+            assert!(!code.is_unavailable() && error.extra().is_none(), "{wire}");
+            assert_eq!(error.retry_after(), retry_after, "{wire}");
+        }
     }
 
     #[test]

@@ -21,6 +21,7 @@ const ADMIN: [Permission; Permission::ALL.len() - 1] = [
     Permission::PublishSite,
     Permission::AdminQuotas,
     Permission::AdminRetention,
+    Permission::AdminAi,
 ];
 
 /// Permissions every holder of `role` gets.

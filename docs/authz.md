@@ -34,6 +34,7 @@ Every query of the `AuthzPort` and of every repository is scoped to the caller's
 | `drive.admin.quotas` | Set and clear per-user storage caps, refresh the tenant's plan and read every user's usage (the tenant's limit itself is set only by operators) ([quotas.md](quotas.md)); also needs the `rustdrive:admin` scope | yes | no | no |
 | `drive.admin.retention` | Read and change retention policies: how long trash and old versions are kept, for the tenant, a drive or a folder. A drive's organizers do not get it, because a policy deletes other people's content; also needs the `rustdrive:admin` scope | yes | no | no |
 | `drive.admin.legal_hold` | Place, list and lift legal holds. It gives no access to the held content. It counts only when Pyloros grants it: `setup.py` gives it to the `admin` role, and an operator can move it to a role of its own ([below](#separating-legal-holds-from-administration)); also needs the `rustdrive:admin` scope | by default | no | no |
+| `drive.admin.ai` | Consent to AI processing for the organization, or withdraw it: whether file contents may be sent to the operator's model gateway. It gives no access to files; also needs the `rustdrive:admin` scope | yes | no | no |
 
 A token's `org_permissions` can grant any of them on top of the table. A caller without the permission gets **403** `forbidden` and an `authz.denied` event (below).
 

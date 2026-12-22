@@ -71,6 +71,7 @@ PRODUCT_PERMISSIONS = {
     "drive.admin.quotas": "Set user storage caps and read tenant usage",
     "drive.admin.retention": "Read and change retention policies",
     "drive.admin.legal_hold": "Place, list and lift legal holds",
+    "drive.admin.ai": "Consent to AI processing for the organization, or withdraw it",
 }
 # Installation-wide permissions (tui-console K11). They count only in the operator organization
 # and no product role implies them, so the tenant admin role never grants one.
