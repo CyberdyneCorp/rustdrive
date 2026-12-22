@@ -2,7 +2,8 @@
 //! per result on stdout, the shape scripts rely on (`docs/cli.md`). Errors always go to
 //! stderr; with `--json` as problem+json (RFC 9457) with the exit code as the extension member
 //! `exitCode`: the server's problem as it sent it, else `type`, `title` and `detail` of the
-//! CLI's own failure.
+//! CLI's own failure. Control and bidirectional characters inside its strings are escaped, so
+//! printing JSON never drives the terminal.
 //!
 //! Commands write through [`Io`], never to the process's streams directly, so the end-to-end
 //! tests run them in process and read what they printed (decision C14).
@@ -12,6 +13,7 @@
 
 use std::io::{self, IsTerminal, Read, Write};
 
+use rustdrive_client::plain_text::escape_json;
 use serde::Serialize;
 use serde_json::{Value, json};
 
@@ -89,8 +91,9 @@ impl Output {
         styled: impl FnOnce(&T) -> Option<String>,
     ) -> Result<(), Failure> {
         let text = if self.json {
-            serde_json::to_string_pretty(value)
-                .map_err(|e| Failure::new(Exit::Failure, format!("cannot encode JSON: {e}")))?
+            let json = serde_json::to_string_pretty(value)
+                .map_err(|e| Failure::new(Exit::Failure, format!("cannot encode JSON: {e}")))?;
+            escape_json(&json)
         } else if self.styling.stdout {
             styled(value).unwrap_or_else(|| plain(value))
         } else {
@@ -114,7 +117,7 @@ impl Output {
             .then(|| pretty::error(&failure.message))
             .flatten();
         let line = if self.json {
-            problem_json(failure).to_string()
+            escape_json(&problem_json(failure).to_string())
         } else {
             styled.unwrap_or_else(|| format!("rustdrive: {}", failure.message))
         };

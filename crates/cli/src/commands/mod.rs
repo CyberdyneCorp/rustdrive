@@ -6,6 +6,7 @@ pub mod audit;
 pub mod auth;
 pub mod changes;
 pub mod cp;
+pub mod insights;
 pub mod link;
 pub mod ls;
 pub mod meta;

@@ -66,7 +66,7 @@ pub async fn execute_in(
 /// Every command, by name, to its handler in `commands/*.rs`.
 #[expect(
     clippy::cognitive_complexity,
-    reason = "clippy counts each arm's expanded `.await`; a flat table of 15 arms, SonarSource \
+    reason = "clippy counts each arm's expanded `.await`; a flat table of 16 arms, SonarSource \
               cognitive complexity 1"
 )]
 async fn dispatch(
@@ -83,6 +83,7 @@ async fn dispatch(
         ClientCommand::Mv(args) => commands::mv::run(args, ctx, io).await,
         ClientCommand::Rm(args) => commands::rm::run(args, ctx, io).await,
         ClientCommand::Meta(command) => commands::meta::run(command, ctx, io).await,
+        ClientCommand::Insights(args) => commands::insights::run(args, ctx, io).await,
         ClientCommand::Sync(args) => commands::sync::run(args, ctx, io).await,
         ClientCommand::Share(command) => commands::share::run(command, ctx, io).await,
         ClientCommand::Link(command) => commands::link::run(command, ctx, io).await,
