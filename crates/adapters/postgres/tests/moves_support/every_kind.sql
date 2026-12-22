@@ -111,7 +111,7 @@ BEGIN
                                  provider_id, models, input_tokens, output_tokens)
         VALUES (t, b, 'ready', insight, 1, 'gateway', '{chat}', 900, 80);
         INSERT INTO ai_usage (tenant_id, day, files, input_tokens, output_tokens)
-        VALUES (t, DATE '2026-12-22', 1, 900, 80);
+        VALUES (t, DATE '2026-12-22', 1, 900, 80) ON CONFLICT DO NOTHING;
     END IF;
     -- Retention and legal hold (migration 1400): absent on a shard seeded before it. The
     -- tenant's `tenant_retention` row comes from its trigger and counts the hold.

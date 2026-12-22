@@ -7,14 +7,17 @@
 //! finishes the deletion, so nothing the withdrawal ended comes back.
 
 use rustdrive_domain::{
-    AiConsent, AiProvider, ConsentState, EventKind, NewEvent, Permission, Scope,
+    AiConsent, AiProvider, ConsentState, EventKind, NewEvent, Permission, Scope, TenantId,
+    Timestamp,
 };
 use time::{Duration, UtcOffset};
 
 use super::purge::{PURGE_BATCH, PurgeCause, purge_insights};
 use crate::context::RequestContext;
 use crate::error::AppError;
+use crate::insights::AiSettings;
 use crate::ports::AiDailyUsage;
+use crate::uow::UnitOfWork;
 use crate::usecases::{Services, access};
 
 /// How many days of use the status shows, today included.
@@ -41,13 +44,22 @@ pub struct AiStatus {
 /// The organization's side of AI processing.
 pub async fn status(s: &Services, ctx: &RequestContext) -> Result<AiStatus, AppError> {
     authorize(s, ctx, "ai.status").await?;
-    let settings = &s.settings.ai;
+    tenant_status(&*s.uow, &s.settings.ai, ctx.tenant, s.clock.now()).await
+}
+
+/// [`status`] of `tenant` for the operator's command, which has no caller to authorize.
+pub async fn tenant_status(
+    uow: &dyn UnitOfWork,
+    settings: &AiSettings,
+    tenant: TenantId,
+    now: Timestamp,
+) -> Result<AiStatus, AppError> {
     let provider = settings.active_provider();
-    let today = s.clock.now().to_offset(UtcOffset::UTC).date();
+    let today = now.to_offset(UtcOffset::UTC).date();
     let since = today - Duration::days(USAGE_DAYS - 1);
-    let mut tx = s.uow.begin().await?;
-    let consent = tx.ai_consent().find(ctx.tenant).await?;
-    let usage = tx.ai_usage().days(ctx.tenant, since, today).await?;
+    let mut tx = uow.begin().await?;
+    let consent = tx.ai_consent().find(tenant).await?;
+    let usage = tx.ai_usage().days(tenant, since, today).await?;
     tx.rollback().await?;
     Ok(AiStatus {
         state: provider.and_then(|p| consent.as_ref().map(|c| c.state(p))),

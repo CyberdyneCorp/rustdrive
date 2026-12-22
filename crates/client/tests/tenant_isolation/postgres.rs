@@ -14,6 +14,7 @@ use rustdrive_application::outbox::Relationships;
 use rustdrive_application::ports::clock::SystemClock;
 use rustdrive_application::ports::id_gen::UuidV7Ids;
 use rustdrive_application::ports::kms::KmsKeyId;
+use rustdrive_application::usecases::ai::testing as ai;
 use rustdrive_application::usecases::tenancy::Provisioner;
 use rustdrive_application::{RequestContext, Services, Settings};
 use rustdrive_domain::{OrgId, Permission, Role, Scope, SubjectId, TenantId};
@@ -93,6 +94,8 @@ impl Stack for PgStack {
 /// unit of work and the fake KMS and hooks.
 pub(crate) fn pg_services(db: &Database, uow: PgUnitOfWork, blobs: Arc<FakeBlobStore>) -> Services {
     let kms = Arc::new(FakeKms);
+    let mut settings = Settings::default();
+    ai::turn_on(&mut settings);
     Services {
         uow: Arc::new(uow),
         authz: Arc::new(PgAuthz::new(db)),
@@ -108,7 +111,7 @@ pub(crate) fn pg_services(db: &Database, uow: PgUnitOfWork, blobs: Arc<FakeBlobS
         search: Arc::new(rustdrive_postgres::PgSearchIndex::new(db)),
         schemas: Arc::new(rustdrive_application::metadata_schemas::JsonSchemaValidator::new()),
         routes: rustdrive_application::tenancy::RoutingKeys::local(),
-        settings: Settings::default(),
+        settings,
     }
 }
 

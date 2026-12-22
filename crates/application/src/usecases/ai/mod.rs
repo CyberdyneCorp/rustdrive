@@ -33,7 +33,7 @@ pub mod testing;
 #[cfg(test)]
 mod tests;
 
-pub use consent::{AiStatus, USAGE_DAYS, give_consent, status, withdraw_consent};
+pub use consent::{AiStatus, USAGE_DAYS, give_consent, status, tenant_status, withdraw_consent};
 pub use describable::describable;
 pub use gateway::{Breaker, GuardedGateway, OUTAGES_TO_OPEN, PROBE_INTERVAL};
 pub use job::{AiProcessJob, WAIT_FOR_GATEWAY};

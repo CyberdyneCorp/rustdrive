@@ -8,6 +8,7 @@ use rustdrive_client::types::drives::{
 };
 use rustdrive_client::types::file_requests::CreateFileRequestRequest;
 use rustdrive_client::types::files::{CreateFileRequest, CreateKind, ListFilesQuery, TrashQuery};
+use rustdrive_client::types::insights::PutAdminAi;
 use rustdrive_client::types::labels::CreateLabelRequest;
 use rustdrive_client::types::legal_holds::{HoldFilter, HoldOn, ListHoldsQuery, PlaceHoldRequest};
 use rustdrive_client::types::links::{CreateLinkRequest, LinkRole};
@@ -18,7 +19,7 @@ use rustdrive_client::types::retention::{
 use rustdrive_client::types::sharing::CreateGroupRequest;
 use rustdrive_client::types::usage::ListUserUsageQuery;
 use rustdrive_client::types::versions::ListVersionsQuery;
-use rustdrive_client::{Client, DownloadOptions, NewUpload, UploadTarget};
+use rustdrive_client::{Client, DownloadOptions, InsightsAnswer, NewUpload, UploadTarget};
 use serde_json::json;
 use uuid::Uuid;
 
@@ -123,6 +124,7 @@ impl TenantA {
         let (link, request, group) = sharing_objects(alice, admin, file, folder).await;
         let label = metadata_objects(alice, admin, file).await;
         let hold = retention_objects(admin, file, folder).await;
+        insights_asked_for(alice, admin, file).await;
         let rotation = admin.rotate_keys().await.unwrap().id;
         // Last: the audit chain takes in every event above.
         let job = stack.seed_admin_data().await;
@@ -205,6 +207,8 @@ impl TenantA {
             self.label_snapshot(alice).await,
             caps(admin).await,
             self.retention_snapshot(admin).await,
+            format!("{:?}", admin.get_admin_ai().await.unwrap()),
+            format!("{:?}", alice.file_insights(self.file).await.unwrap()),
         ]);
         state
     }
@@ -312,6 +316,23 @@ async fn sharing_objects(
 async fn metadata_objects(alice: &Client, admin: &Client, file: Uuid) -> Uuid {
     register_schema(admin).await;
     labeled(alice, file).await
+}
+
+/// The consent to the provider both stacks configure.
+pub(crate) fn ai_consent() -> PutAdminAi {
+    let provider = rustdrive_application::usecases::ai::testing::provider();
+    PutAdminAi {
+        enabled: true,
+        provider_id: Some(provider.id.to_string()),
+        notice_sha256: Some(provider.notice.to_string()),
+    }
+}
+
+/// A's consent to AI, and insights of `file` asked for: no worker runs, so they stay queued.
+async fn insights_asked_for(alice: &Client, admin: &Client, file: Uuid) {
+    admin.put_admin_ai(&ai_consent()).await.unwrap();
+    let asked = alice.request_file_insights(file).await.unwrap();
+    assert!(matches!(asked, InsightsAnswer::Pending { .. }), "{asked:?}");
 }
 
 /// A policy on `folder` that keeps more, and [`HOLD`] on `file`; returns the hold.
