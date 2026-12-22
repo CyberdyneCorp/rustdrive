@@ -99,9 +99,10 @@ mod retention_repo;
 // Thumbnails.
 pub mod thumbnail_renderer;
 mod thumbnail_repo;
-// AI insights.
+// The AI metadata pipeline.
 mod ai_repos;
 mod insight_repo;
+pub mod model_gateway;
 
 use std::collections::{BTreeMap, BTreeSet};
 use std::sync::Arc;
@@ -192,6 +193,8 @@ pub use thumbnail_renderer::FakeThumbnailRenderer;
 pub use thumbnail_repo::ThumbnailTable;
 pub use usage_repo::{QuotaRow, UsageTable, UserRow};
 pub use usage_reports::UsageReportTable;
+// The AI metadata pipeline.
+pub use model_gateway::{FAKE_USAGE, FakeModelGateway, GatewayRequest};
 
 use crate::context::RequestContext;
 use crate::error::AppError;

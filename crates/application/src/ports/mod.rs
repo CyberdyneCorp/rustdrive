@@ -16,7 +16,7 @@
 //!   `virus_scan`, `audit_log`, `singleton_lock`, `hook_runner`, `egress_client`, `clock`,
 //!   `id_gen`, `health`, phase 6's `ipfs`, `remote_pinning` and `arweave`, phase 7's
 //!   `wal_positions`, the thumbnails' `thumbnail_renderer`,
-//!   `search_index`, `schema_validator`):
+//!   the AI pipeline's `model_gateway`, `search_index`, `schema_validator`):
 //!   shared `Arc<dyn ..>` objects outside any transaction.
 //!
 //! Each trait has one Postgres (or other) adapter in its own file, and an in-memory fake in
@@ -124,10 +124,11 @@ pub mod retention_repo;
 // Thumbnails (change `thumbnails-previews`).
 pub mod thumbnail_renderer;
 pub mod thumbnail_repo;
-// AI insights (change `ai-metadata-pipeline`).
+// The AI metadata pipeline (change `ai-metadata-pipeline`).
 pub mod ai_consent_repo;
 pub mod ai_usage_repo;
 pub mod insight_repo;
+pub mod model_gateway;
 
 pub use annotation_repo::{AnnotationFilter, AnnotationRepo};
 pub use audit_log::AuditLog;
@@ -232,10 +233,15 @@ pub use retention_repo::{
 };
 // Thumbnails.
 pub use thumbnail_renderer::{
-    MAX_THUMBNAIL_BYTES, RenderedThumbnail, Rendering, ThumbnailRenderer,
+    MAX_MODEL_PICTURE_BYTES, MAX_THUMBNAIL_BYTES, MODEL_PICTURE_SIZE, RenderedThumbnail, Rendering,
+    ThumbnailRenderer,
 };
 pub use thumbnail_repo::ThumbnailRepo;
-
+// The AI metadata pipeline.
 pub use ai_consent_repo::AiConsentRepo;
 pub use ai_usage_repo::{AiDailyUsage, AiUsageRepo};
 pub use insight_repo::InsightRepo;
+pub use model_gateway::{
+    EmbedBatch, Embeddings, GatewayError, ModelAnswer, ModelContent, ModelGateway, ModelOperation,
+    ModelPicture, OutputBudget, TokenUsage,
+};

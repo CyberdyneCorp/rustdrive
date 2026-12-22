@@ -31,7 +31,7 @@ Follow `docs/deploy-coolify.md` in the Pyloros repository. For Rustdrive, check 
 2. `OAUTH_DEVICE_GRANT_ENABLED=true`, which `rustdrive login` and the TUI need. The page where the user enters the code is built in since 0.3.0. The web app, S3 and WebDAV don't use it.
 3. SMTP works. The first administrator is confirmed by email.
 
-Then register and verify the first administrator as that guide shows. **Leave MFA off until step 3 is done**: the setup script signs in with a password only. Check:
+Then register and verify the first administrator as that guide shows. Check:
 
 ```sh
 curl -fsS https://api.pyloros.example.com/api/v1/health/ready
@@ -71,7 +71,7 @@ cyberauth users roles grant USER_ID --org ORG_ID --role admin \
   --client "$(sed -n 's/^RUSTDRIVE_PYLOROS_SERVICE_CLIENT_ID=//p' "$HOME/rustdrive-coolify.env")"
 ```
 
-Repeat the last three commands for each person, with the role `admin`, `member` or `guest`. You can now turn on MFA for the administrator. Turn it off again before rerunning `setup.sh`.
+Repeat the last three commands for each person, with the role `admin`, `member` or `guest`. Turn on MFA with an authenticator app for the administrator: `setup.sh` then asks for the code (or reads `PYLOROS_ADMIN_OTP` when there is no terminal).
 
 ## 4. Publish the images
 

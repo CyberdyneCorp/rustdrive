@@ -1,0 +1,8 @@
+{
+  "service": "label-printer",
+  "listen": "0.0.0.0:8099",
+  "printer": {"model": "TX-200", "dpi": 300, "paper": "62mm"},
+  "retry": {"attempts": 5, "wait_seconds": 20},
+  "alerts": {"paper_low_percent": 10, "notify": "warehouse@example.com"},
+  "features": {"barcodes": true, "colour": false}
+}

@@ -42,9 +42,13 @@ A stream that fails, or that is longer or shorter than the content's size, is an
 | Time per decode | 10 s | `thumbnails.timeout_ms` |
 | Instructions per decode | none | fuel is off by default: metering slows every decode, and the time limit already stops any loop |
 | Decodes at once, per shard | 2 | `jobs.kinds.thumbnail.max_running` |
-| Thumbnail size accepted from the sandbox | 256 KiB | fixed |
+| Thumbnail size accepted from the sandbox | 256 KiB (4 MiB for the [larger picture](#the-larger-picture)) | fixed |
 
 The memory limit is exact: the sandbox's linear memory cannot grow past it, and a growth that would is stopped and recorded as `memory`. The time limit is checked every 10 ms while the decoder runs, so a decoder that loops forever is stopped within a few milliseconds of its deadline (the tests allow one second). A 12-megapixel JPEG needs 42 MiB and 0.16 s on two laptop cores; [the measurements](ops/reference-runs/README.md#thumbnail-decoding) give the rest.
+
+## The larger picture
+
+The same renderer makes a picture of at most 2,048 px a side for the AI metadata pipeline (`openspec/changes/ai-metadata-pipeline`, AI6): what a model is sent instead of the file, so no EXIF, GPS position or other metadata leaves with it. The decoder, its limits and the checks are those of a thumbnail; only the size limit of the answer differs, 4 MiB instead of 256 KiB. An answer above that ends as `crashed`: only pictures close to random noise get there, a page scanned at 300 dpi takes about 0.6 MB. The picture is never stored. Nothing asks for it yet. A 12-megapixel JPEG took 0.28 s and 51 MiB in the server image on a busy laptop; [the measurements](ops/reference-runs/README.md#pictures-for-a-model) give the rest.
 
 ## The sandbox
 
@@ -55,7 +59,7 @@ For each file the renderer:
 1. creates a fresh instance with its own memory limit and deadline, so nothing carries over from one tenant's file to the next;
 2. asks the module for room for the file (`thumb_alloc`) and streams the decrypted bytes into the instance's memory as storage delivers them, without a second copy in the host;
 3. asks for the thumbnail (`thumb_render`, with the size and the pixel limit), on a blocking thread;
-4. checks the answer before anyone trusts it: at most 256 KiB, inside the instance's memory, a JPEG from its start marker to its end marker, and a frame of 1 to 512 pixels a side; anything else is `crashed`;
+4. checks the answer before anyone trusts it: within its size limit, inside the instance's memory, a JPEG from its start marker to its end marker, and a frame of 1 pixel to the size asked for a side; anything else is `crashed`;
 5. drops the instance.
 
 | Export | Use |

@@ -1,0 +1,11 @@
+CITY CLINIC LABORATORY
+Sample taken: 11 May 2026, 08:20, fasting
+
+Haemoglobin        13.9 g/dL     (12.0 to 15.5)
+White cells         6.1 /nL      (4.0 to 10.0)
+Platelets          244 /nL       (150 to 400)
+Glucose            104 mg/dL     (70 to 99)     HIGH
+Total cholesterol  187 mg/dL     (below 200)
+Ferritin            18 ng/mL     (15 to 150)
+
+Comment: glucose slightly above the reference range. We suggest repeating the test in three months and discussing the result with your doctor.

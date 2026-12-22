@@ -4,7 +4,9 @@ name: Thumbnails
 # (crates/adapters/thumbnails-wasmtime/guest, its own workspace and lock file) for
 # wasm32-unknown-unknown, runs its golden tests natively, then the sandbox suite with the module
 # embedded and RUSTDRIVE_REQUIRE_THUMBNAIL_MODULE set, so a missing module fails the decoder
-# tests (zero imports included) instead of skipping them. The image workflows build the module
+# tests (zero imports included) instead of skipping them, then the AI evaluation set
+# (evaluation/ai) against a fake model, which reads its pictures with that module. The image
+# workflows build the module
 # in the Dockerfile's `thumbnailer` stage.
 
 on:
@@ -58,3 +60,8 @@ jobs:
           cargo test --locked -p rustdrive --bin rustdrive thumbnails
         env:
           RUSTDRIVE_REQUIRE_THUMBNAIL_MODULE: "1"
+      # Every file of the set through the product's reading and checks; no gateway is called.
+      - name: AI evaluation set against a fake model
+        run: |
+          cargo test --locked -p rustdrive-ai-gateway --example ai_evaluation
+          cargo run --locked -p rustdrive-ai-gateway --example ai_evaluation -- --fake

@@ -26,6 +26,7 @@ members = [
     "crates/adapters/egress",
     "crates/adapters/ipfs-kubo",
     "crates/adapters/arweave",
+    "crates/adapters/ai-gateway",
     "crates/interfaces/sites",
 ]
 # WebAssembly hook components (wasm32-wasip2), built one by one by scripts/build_hooks.sh.
@@ -150,6 +151,7 @@ rustdrive-hooks-wasmtime = { version = "0.1.0", path = "crates/adapters/hooks-wa
 rustdrive-hooks-client = { version = "0.1.0", path = "crates/adapters/hooks-client" }
 rustdrive-thumbnails-wasmtime = { version = "0.1.0", path = "crates/adapters/thumbnails-wasmtime" }
 rustdrive-egress = { version = "0.1.0", path = "crates/adapters/egress" }
+rustdrive-ai-gateway = { version = "0.1.0", path = "crates/adapters/ai-gateway" }
 wasmtime = { version = "=48.0.12", default-features = false, features = ["anyhow", "async", "cranelift", "component-model", "parallel-compilation", "runtime", "std"] }
 wasmtime-wasi = { version = "=48.0.12", default-features = false, features = ["p2"] }
 tokio-util = { version = "0.7.20", features = ["codec"] }

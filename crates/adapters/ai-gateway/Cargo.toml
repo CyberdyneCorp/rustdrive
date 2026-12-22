@@ -1,0 +1,44 @@
+[package]
+name = "rustdrive-ai-gateway"
+description = "The model gateway behind the ModelGateway port: an OpenAI-compatible service the operator configured."
+version.workspace = true
+edition.workspace = true
+rust-version.workspace = true
+license.workspace = true
+publish.workspace = true
+
+[lints]
+workspace = true
+
+[dependencies]
+async-trait.workspace = true
+base64.workspace = true
+bytes.workspace = true
+futures.workspace = true
+# Its own client for an endpoint of the operator (design AI4), as for IPFS: the egress guard
+# refuses the private addresses such a gateway usually has.
+reqwest = { workspace = true, features = ["stream"] }
+rustdrive-application.workspace = true
+rustdrive-domain.workspace = true
+secrecy.workspace = true
+serde.workspace = true
+serde_json.workspace = true
+thiserror.workspace = true
+time.workspace = true
+tracing.workspace = true
+
+[[example]]
+name = "ai_evaluation"
+# Its tests check the evaluation set itself, and that no other file can be read.
+test = true
+
+[dev-dependencies]
+axum.workspace = true
+# The evaluation runner (examples/ai_evaluation): options, digests, the real picture decoder.
+clap.workspace = true
+rustdrive-application = { workspace = true, features = ["fakes"] }
+rustdrive-thumbnails-wasmtime.workspace = true
+sha2.workspace = true
+tempfile.workspace = true
+tokio = { workspace = true, features = ["macros", "net", "rt-multi-thread", "time"] }
+tracing-subscriber.workspace = true

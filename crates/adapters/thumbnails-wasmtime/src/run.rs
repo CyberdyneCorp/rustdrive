@@ -8,11 +8,12 @@ use std::time::{Duration, Instant};
 use bytes::Bytes;
 use rustdrive_application::error::AppError;
 use rustdrive_application::ports::RenderedThumbnail;
-use rustdrive_domain::ThumbnailReason;
+use rustdrive_application::ports::thumbnail_renderer::max_picture_bytes;
+use rustdrive_domain::{ThumbnailReason, ThumbnailSize};
 use wasmtime::{Engine, Instance, Memory, Module, Store, Trap, TypedFunc};
 
 use crate::limits::{DeadlineExceeded, Limiter, MemoryLimitExceeded, ThumbnailLimits, on_epoch};
-use crate::output::{MAX_OUTPUT_BYTES, checked_dimensions};
+use crate::output::checked_dimensions;
 
 /// Why a render stopped before a thumbnail: the file's fault, or not.
 #[derive(Debug)]
@@ -165,21 +166,21 @@ impl Run {
         self.exports.memory.data_size(&self.store)
     }
 
-    /// Renders the file to at most `max_side` pixels and checks the answer. Blocks: run it off
+    /// Renders the file to at most `size` pixels a side and checks the answer. Blocks: run it off
     /// the async threads.
-    pub fn render(&mut self, max_side: u32) -> Result<RenderedThumbnail, Stop> {
+    pub fn render(&mut self, size: ThumbnailSize) -> Result<RenderedThumbnail, Stop> {
         if self.written != self.len {
             return Err(AppError::internal("the stream is shorter than the content's size").into());
         }
         arm(&mut self.store, self.limits.timeout);
-        let args = (max_side, self.limits.max_pixels);
+        let args = (u32::from(size.get()), self.limits.max_pixels);
         let code = self
             .exports
             .render
             .call(&mut self.store, args)
             .map_err(|err| trapped(&err))?;
         match code {
-            0 => self.output(max_side),
+            0 => self.output(size),
             1 => Err(ThumbnailReason::Unsupported.into()),
             2 => Err(ThumbnailReason::Damaged.into()),
             3 => Err(ThumbnailReason::TooLarge.into()),
@@ -187,7 +188,7 @@ impl Run {
         }
     }
 
-    fn output(&mut self, max_side: u32) -> Result<RenderedThumbnail, Stop> {
+    fn output(&mut self, size: ThumbnailSize) -> Result<RenderedThumbnail, Stop> {
         let crashed = |_| Stop::Refused(ThumbnailReason::Crashed);
         let ptr = self
             .exports
@@ -201,7 +202,7 @@ impl Run {
             .map_err(|err| trapped(&err))?;
         let start = usize::try_from(ptr).map_err(crashed)?;
         let len = usize::try_from(len).map_err(crashed)?;
-        if len > MAX_OUTPUT_BYTES {
+        if len > max_picture_bytes(size) {
             return Err(ThumbnailReason::Crashed.into());
         }
         let jpeg = self
@@ -210,12 +211,11 @@ impl Run {
             .data(&self.store)
             .get(start..start.saturating_add(len))
             .ok_or(ThumbnailReason::Crashed)?;
-        let (width, height) = checked_dimensions(jpeg, max_side).ok_or(ThumbnailReason::Crashed)?;
-        let side = |v: u32| u16::try_from(v).map_err(|_| Stop::from(ThumbnailReason::Crashed));
+        let (width, height) = checked_dimensions(jpeg, size).ok_or(ThumbnailReason::Crashed)?;
         Ok(RenderedThumbnail {
             jpeg: Bytes::copy_from_slice(jpeg),
-            width: side(width)?,
-            height: side(height)?,
+            width,
+            height,
         })
     }
 }

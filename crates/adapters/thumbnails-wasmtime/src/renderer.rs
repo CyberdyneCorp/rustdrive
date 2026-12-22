@@ -114,7 +114,7 @@ impl WasmThumbnailRenderer {
         &self,
         source: ByteStream,
         len: u64,
-        max_side: u32,
+        size: ThumbnailSize,
     ) -> Result<RenderedThumbnail, Stop> {
         let limits = self.inner.limits;
         if len > limits.max_source_bytes {
@@ -125,7 +125,7 @@ impl WasmThumbnailRenderer {
         let mut run =
             blocking(move || Run::start(&inner.engine, &inner.module, inner.limits, len32)).await?;
         copy(&mut run, source).await?;
-        let finish = blocking(move || run.render(max_side));
+        let finish = blocking(move || run.render(size));
         tokio::time::timeout(limits.timeout + GRACE, finish)
             .await
             .unwrap_or(Err(ThumbnailReason::Timeout.into()))
@@ -170,7 +170,7 @@ impl ThumbnailRenderer for WasmThumbnailRenderer {
         len: u64,
         size: ThumbnailSize,
     ) -> Result<Rendering, AppError> {
-        match self.rendered(source, len, u32::from(size.get())).await {
+        match self.rendered(source, len, size).await {
             Ok(thumbnail) => Ok(Rendering::Ready(thumbnail)),
             Err(Stop::Refused(reason)) => Ok(Rendering::Refused(reason)),
             Err(Stop::Failed(err)) => Err(err),

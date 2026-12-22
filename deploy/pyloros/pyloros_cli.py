@@ -5,6 +5,7 @@ Standard library only, so the scripts run on any Python 3.9+ without a virtualen
 
 from __future__ import annotations
 
+import getpass
 import json
 import os
 import secrets
@@ -24,6 +25,10 @@ DEFAULT_ADMIN_EMAIL = "admin@rustdrive.example.com"
 ENV_PYLOROS_URL = "RUSTDRIVE_PYLOROS_URL"
 ENV_ADMIN_EMAIL = "RUSTDRIVE_DEV_ADMIN_EMAIL"
 ENV_ADMIN_PASSWORD = "RUSTDRIVE_DEV_ADMIN_PASSWORD"
+
+
+# What `cyberauth auth login` says when the account has an authenticator and no code was given.
+OTP_REQUIRED = "requires a TOTP code"
 
 
 class SetupError(Exception):
@@ -154,9 +159,10 @@ class Cyberauth:
         out = proc.stdout.strip()
         return json.loads(out) if out.startswith(("{", "[")) else out
 
-    def login(self, email: str, password: str) -> dict:
+    def login(self, email: str, password: str, otp: str | None = None) -> dict:
         self.run(
             "auth", "login", "--email", email, "--password-stdin", "--insecure-file-store",
+            *(["--otp", otp] if otp else []),
             stdin=password, parse=False,
         )
         return self.run("auth", "status")
@@ -169,6 +175,18 @@ class Cyberauth:
             return body, secret_file.read_text().strip()
 
 
+def login_with_mfa(cli: Cyberauth, email: str, password: str) -> dict:
+    """Signs in; an account with an authenticator is asked for its code (PYLOROS_ADMIN_OTP, or a
+    prompt on a terminal), so nobody has to turn MFA off to run the setup."""
+    otp = os.environ.get("PYLOROS_ADMIN_OTP")
+    try:
+        return cli.login(email, password, otp)
+    except CliError as err:
+        if otp or OTP_REQUIRED not in err.detail or not sys.stdin.isatty():
+            raise
+    return cli.login(email, password, getpass.getpass("Authenticator or recovery code: ").strip())
+
+
 def admin_session(cli: Cyberauth, email: str, password: str | None) -> dict:
     """Signs in as the operator and stops unless the account is a Pyloros administrator."""
     if not password:
@@ -177,7 +195,7 @@ def admin_session(cli: Cyberauth, email: str, password: str | None) -> dict:
             f"or run deploy/pyloros/seed-dev.sh on the dev stack first"
         )
     try:
-        status = cli.login(email, password)
+        status = login_with_mfa(cli, email, password)
     except CliError as err:
         raise SetupError(
             f"cannot sign in to Pyloros as {email}: {err.detail} (after a stack reset, delete the "
