@@ -1,6 +1,6 @@
 # Tasks
 
-**Nothing starts before the owner's answers** ([questions](design.md#questions-for-the-owner)); questions 6 and 7 may wait for release 3. Release 1 is groups 1 to 5, release 2 groups 6 and 7, release 3 groups 8 to 10. Each release needs the owner's go.
+**The owner accepted every recommended answer on 22 December 2026** ([Owner decisions](design.md#owner-decisions)). Release 1 is groups 1 to 5, release 2 groups 6 and 7, release 3 groups 8 to 10. Each release needs the owner's go.
 
 **Wave A:** groups 1 and 2 in parallel (1 owns the gateway and reading files, 2 the schema, domain and ports). **Wave B:** group 3. **Wave C:** group 4, whose OpenAPI (4.1) is committed first; then web (4.4) and TUI with CLI (4.5) in parallel. **Wave D:** group 5. **Wave E:** group 6, then 7. **Wave F:** group 8, then 9, then 10. Every function stays within cognitive complexity 15 (backend) or 12 (frontend). CI never calls a real gateway.
 

@@ -41,7 +41,7 @@ It has no fallback model: a stopped backend answers 500. The chat model sometime
 
 ## Decisions
 
-Each decision states the recommended answer. **[Owner]** marks those only the product owner can make; they are listed again under [Questions for the owner](#questions-for-the-owner).
+Each decision states the recommended answer. **[Owner]** marks those only the product owner could make. **The owner accepted every recommended answer on 22 December 2026** ([Owner decisions](#owner-decisions)).
 
 ### AI1. Three releases, smallest first [Owner]
 
@@ -310,9 +310,9 @@ Risk-register items touched: "GDPR erasure vs. Arweave/IPFS permanence" (shreddi
 
 Release 1 (`1600` to `1609`) creates empty tables. An upgrade changes nothing until an operator and an admin act. An older worker never claims `ai.process`, but its GC fails on content that has insights (no cascade; it retries later), and its shred would leave their key alive. So turn the feature on only when every node is upgraded; the release note says so. To roll back: `rustdrive admin ai purge`, then the older release. Release 3 (`1610` to `1619`) adds the vector tables; the image change is separate and optional. The migration guard for online moves applies as usual.
 
-## Questions for the owner
+## Owner decisions
 
-Nothing here is decided yet.
+Accepted as recommended on 22 December 2026, questions 6 and 7 (release 3) included. The go or no-go before each release stays the owner's, on measured results.
 
 1. **What comes first (AI1)?** Recommended: a Describe button for texts and pictures, then PDF and Office, then search by meaning. The first is the smallest useful step and sends nothing by itself.
 2. **Who turns it on (AI2)?** Recommended: both the operator and each organization's admin; off by default. Then nobody's files leave without their own organization knowing where to.

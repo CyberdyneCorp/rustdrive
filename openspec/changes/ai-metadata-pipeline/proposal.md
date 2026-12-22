@@ -2,7 +2,7 @@
 
 Backlog item "AI metadata pipeline" ([ROADMAP.md](../../../ROADMAP.md#backlog-not-scheduled)). A product change after phase 9, like `thumbnails-previews` and `retention-legal-hold-worm`: no new phase row. It builds on phase 1's encryption and job queue, phase 3's labels and search, the sandbox and derived-copy rules of thumbnails, and the deletion-path register of legal holds.
 
-**Status: proposed, nothing built.** The owner's [decisions](design.md#questions-for-the-owner) come first.
+**Status: accepted.** The owner accepted every recommended answer on 22 December 2026 ([Owner decisions](design.md#owner-decisions)).
 
 ## Why
 
