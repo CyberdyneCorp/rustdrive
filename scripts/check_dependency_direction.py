@@ -34,6 +34,8 @@ Rules, read from `cargo metadata`:
   rustdrive-application and rustdrive-domain. rustdrive-sites (the sites role) uses only
   rustdrive-application and rustdrive-domain and never rustdrive-http: published sites share
   no routes, middleware or cookies with the app.
+- AI metadata pipeline (design AI4): rustdrive-ai-gateway, the one crate that sends file content
+  to a model, uses only rustdrive-application (the `ModelGateway` port) and rustdrive-domain.
 
 Usage: scripts/check_dependency_direction.py [--manifest-path Cargo.toml]
 """
@@ -77,6 +79,7 @@ ALLOWED_CORE = {
     "rustdrive-ipfs-kubo": {"rustdrive-application", "rustdrive-domain"},
     "rustdrive-arweave": {"rustdrive-application", "rustdrive-domain"},
     "rustdrive-sites": {"rustdrive-application", "rustdrive-domain"},
+    "rustdrive-ai-gateway": {"rustdrive-application", "rustdrive-domain"},
 }
 
 

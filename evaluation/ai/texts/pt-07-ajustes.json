@@ -1,0 +1,8 @@
+{
+  "estacao": "meteorologica-03",
+  "local": "telhado do laboratório",
+  "intervalo_minutos": 10,
+  "sensores": ["temperatura", "umidade", "vento", "chuva"],
+  "limites": {"vento_kmh": 70, "temperatura_max_c": 42},
+  "aviso_para": "plantao@example.com"
+}

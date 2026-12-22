@@ -1,0 +1,7 @@
+[
+  {"codigo": "TIN-101", "nome": "Tinta branca 18 l", "quantidade": 14, "minimo": 10},
+  {"codigo": "TIN-102", "nome": "Tinta azul 3,6 l", "quantidade": 3, "minimo": 8},
+  {"codigo": "ROL-020", "nome": "Rolo de lã 23 cm", "quantidade": 57, "minimo": 30},
+  {"codigo": "FIT-007", "nome": "Fita crepe 48 mm", "quantidade": 0, "minimo": 40},
+  {"codigo": "LIX-120", "nome": "Lixa grão 120", "quantidade": 230, "minimo": 100}
+]
