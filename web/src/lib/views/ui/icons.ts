@@ -85,6 +85,7 @@ export const ICONS = {
 	info: ['M21 12a9 9 0 1 1-18 0a9 9 0 1 1 18 0z', 'M12 11v5', dot(12, 8)],
 	comment: ['M4 5h16v11H9l-5 4z'],
 	globe: ['M21 12a9 9 0 1 1-18 0a9 9 0 1 1 18 0z', 'M3 12h18', 'M12 3c2.5 2.6 3.75 5.6 3.75 9S14.5 18.4 12 21'],
+	insights: ['M11 4l1.8 5.2L18 11l-5.2 1.8L11 18l-1.8-5.2L4 11l5.2-1.8z', 'M18.5 15.5v5', 'M16 18h5'],
 	lock: ['M6 11h12v9H6z', 'M8.5 11V8a3.5 3.5 0 0 1 7 0v3']
 } satisfies Record<string, string[]>;
 
