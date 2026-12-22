@@ -1536,6 +1536,20 @@ mod tests {
         });
     }
 
+    /// The dot of `ai.process` separates settings in a variable's name, so such a kind is set as a
+    /// table in the value (docs/ops/coolify.md), next to kinds that have a variable of their own.
+    #[test]
+    fn a_job_kind_with_a_dot_is_set_in_the_environment() {
+        jailed(|jail| {
+            jail.set_env("RUSTDRIVE_JOBS__KINDS", r#"{"ai.process"={max_running=2}}"#);
+            jail.set_env("RUSTDRIVE_JOBS__KINDS__THUMBNAIL__MAX_RUNNING", "1");
+            let c = Config::load(None).unwrap();
+            assert_eq!(c.jobs.kinds["ai.process"].max_running, Some(2));
+            assert_eq!(c.jobs.kinds["thumbnail"].max_running, Some(1));
+            Ok(())
+        });
+    }
+
     #[test]
     fn environment_overrides_file() {
         jailed(|jail| {
