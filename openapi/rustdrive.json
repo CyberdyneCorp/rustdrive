@@ -10424,7 +10424,11 @@
           "shard_unavailable",
           "quota_exceeded",
           "retained",
-          "no_thumbnail"
+          "no_thumbnail",
+          "ai_off",
+          "no_insights",
+          "ai_not_allowed",
+          "ai_limit"
         ]
       },
       "File": {

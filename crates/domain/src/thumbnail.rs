@@ -207,16 +207,21 @@ const GENERIC_TYPES: [&str; 3] = [
 ];
 
 /// The declared type's essence: lower case, without parameters or spaces.
-fn essence(mime_type: &str) -> String {
+pub(crate) fn essence(mime_type: &str) -> String {
     let base = mime_type.split(';').next().unwrap_or_default();
     base.trim().to_ascii_lowercase()
 }
 
-/// Whether the name ends in an image extension, in any case.
-fn has_image_extension(name: &str) -> bool {
+/// Whether an essence says nothing about the content.
+pub(crate) fn is_generic(essence: &str) -> bool {
+    essence.is_empty() || GENERIC_TYPES.contains(&essence)
+}
+
+/// Whether the name ends in one of `extensions`, in any case.
+pub(crate) fn extension_in(name: &str, extensions: &[&str]) -> bool {
     name.rsplit_once('.').is_some_and(|(stem, extension)| {
         !stem.is_empty()
-            && IMAGE_EXTENSIONS
+            && extensions
                 .iter()
                 .any(|known| extension.eq_ignore_ascii_case(known))
     })
@@ -234,8 +239,7 @@ pub fn qualifies(mime_type: Option<&str>, name: &str, size: u64, max_source_byte
     if IMAGE_TYPES.contains(&declared.as_str()) {
         return true;
     }
-    let generic = declared.is_empty() || GENERIC_TYPES.contains(&declared.as_str());
-    generic && has_image_extension(name)
+    is_generic(&declared) && extension_in(name, &IMAGE_EXTENSIONS)
 }
 
 /// [`qualifies`] for a node: only files, by their current version's type, name and size.

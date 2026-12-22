@@ -1,0 +1,42 @@
+{
+  "db_name": "PostgreSQL",
+  "query": "SELECT i.tenant_id, i.source_blob_id\n             FROM ai_insights i\n             WHERE ($1::uuid IS NULL OR (i.tenant_id, i.source_blob_id) > ($1, $2::uuid))\n               AND i.tenant_id IN (SELECT tenant_id FROM tenant_residency WHERE state = 'active')\n               AND NOT EXISTS (\n                   SELECT 1 FROM versions v\n                   JOIN nodes n ON n.tenant_id = v.tenant_id AND n.id = v.node_id\n                   WHERE v.tenant_id = i.tenant_id AND v.blob_id = i.source_blob_id\n                     AND NOT n.quarantined\n                     AND NOT EXISTS (\n                         SELECT 1 FROM nodes a\n                         WHERE a.tenant_id = n.tenant_id AND a.confidential AND a.path @> n.path))\n             ORDER BY i.tenant_id, i.source_blob_id\n             LIMIT $3",
+  "describe": {
+    "columns": [
+      {
+        "ordinal": 0,
+        "name": "tenant_id",
+        "type_info": "Uuid",
+        "origin": {
+          "Table": {
+            "table": "ai_insights",
+            "name": "tenant_id"
+          }
+        }
+      },
+      {
+        "ordinal": 1,
+        "name": "source_blob_id",
+        "type_info": "Uuid",
+        "origin": {
+          "Table": {
+            "table": "ai_insights",
+            "name": "source_blob_id"
+          }
+        }
+      }
+    ],
+    "parameters": {
+      "Left": [
+        "Uuid",
+        "Uuid",
+        "Int8"
+      ]
+    },
+    "nullable": [
+      false,
+      false
+    ]
+  },
+  "hash": "e3029d9ae96df987c3185e8f76501b82d15fbb1e45f1b3ad904d0eed317d1b87"
+}

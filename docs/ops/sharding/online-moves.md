@@ -153,7 +153,7 @@ WITH (publish = 'insert, update, delete');
 ```
 
 Published: the tables the manifest copies verbatim (`copy`, `copy_events`, `copy_audit`,
-`copy_identity`: 65 tables) and `move_markers`. Not published: `relationship_outbox` and
+`copy_identity`: 68 tables) and `move_markers`. Not published: `relationship_outbox` and
 `audit_pending` (drained under the fence), `blob_orphan_sightings` (shard-local) and every
 table without a tenant (`none`). `truncate` is never published: row filters do not apply to it,
 so a replicated `TRUNCATE` would empty the table for every tenant of the destination.
@@ -266,7 +266,7 @@ works too.
 | `max_replication_slots`, `max_wal_senders` | source | at least 1 + the destination's `max_sync_workers_per_subscription` free |
 | `max_slot_wal_keep_size` | source | greater than 0 (`-1`, unbounded, and `0`, which keeps no WAL, are refused) |
 | `rustdrive_replication role` | source | exists with `LOGIN REPLICATION`, not a superuser |
-| `rustdrive_replication grants` | source | `SELECT` on all 66 published tables (`SELECT rustdrive_grant_replication();`) |
+| `rustdrive_replication grants` | source | `SELECT` on all 69 published tables (`SELECT rustdrive_grant_replication();`) |
 | `replication_url` | source | `database.shards.<id>.replication_url` configured |
 | `sslmode` | source | exactly one `sslmode`, `verify-full` (or `move.online.allow_insecure_transport`) |
 | `max_logical_replication_workers` | destination | at least 1 + `max_sync_workers_per_subscription` free |

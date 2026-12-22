@@ -163,6 +163,11 @@ pub const MANIFEST: &[Entry] = &[
     // Thumbnails (TH15): a row per source blob, naming the picture's blob; objects stay in the
     // shared bucket.
     copy("thumbnails"),
+    // AI insights (AI20): the consent, a row per source blob naming the document's blob, and the
+    // daily counts, so nothing is sent again after a move.
+    copy("tenant_ai"),
+    copy("ai_insights"),
+    copy("ai_usage"),
     Entry {
         with: &["nodes", "versions"],
         ..entry("drives", Rule::Copy, Purge::WithRoots)

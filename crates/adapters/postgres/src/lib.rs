@@ -79,6 +79,7 @@ mod sites;
 mod stars;
 mod tenants;
 // Thumbnails.
+mod ai;
 mod thumbnails;
 mod uploads;
 mod usage;

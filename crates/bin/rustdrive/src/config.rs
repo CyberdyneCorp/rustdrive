@@ -93,6 +93,11 @@ mod thumbnails;
 
 pub use thumbnails::ThumbnailsConfig;
 
+// AI insights (change `ai-metadata-pipeline`).
+mod ai;
+
+pub use ai::AiConfig;
+
 pub use shards::{
     CatalogConfig, MoveConfig, ShardConfig, ShardConnection, TenancyConfig, WorkerConfig,
 };
@@ -111,6 +116,7 @@ const SECRET_KEYS: &[&str] = &[
     "database.replica_url",
     "observability.sentry_dsn",
     "database.catalog.url",
+    "ai.api_key",
 ];
 
 #[derive(Debug, Default, Deserialize, Serialize)]
@@ -156,6 +162,7 @@ pub struct Config {
     pub usage: UsageConfig,
     pub retention: RetentionConfig,
     pub thumbnails: ThumbnailsConfig,
+    pub ai: AiConfig,
 }
 
 #[derive(Debug, Deserialize, Serialize)]
@@ -859,7 +866,9 @@ impl Config {
         fill_secret("hooks.token", &mut hooks.token, file)?;
         let ipfs = &mut self.ipfs;
         let file = ipfs.cluster_token_file.as_deref();
-        fill_secret("ipfs.cluster_token", &mut ipfs.cluster_token, file)
+        fill_secret("ipfs.cluster_token", &mut ipfs.cluster_token, file)?;
+        let ai = &mut self.ai;
+        fill_secret("ai.api_key", &mut ai.api_key, ai.api_key_file.as_deref())
     }
 
     /// The use-case settings derived from this configuration.
@@ -886,6 +895,7 @@ impl Config {
             quotas: self.quotas.settings(),
             retention: self.retention.settings(),
             thumbnails: self.thumbnails.settings(),
+            ai: self.ai.settings(),
         }
     }
 
@@ -1010,6 +1020,7 @@ impl Config {
         }
         missing.extend(self.missing_hook_settings(roles));
         missing.extend(self.missing_publishing_settings(roles));
+        missing.extend(self.ai.missing(needs_db, roles.contains(Role::Worker)));
         if !missing.is_empty() {
             return Err(ConfigError::Missing(missing));
         }
@@ -1027,6 +1038,7 @@ impl Config {
         self.ensure_quota_settings()?;
         self.ensure_retention_settings()?;
         self.ensure_thumbnail_settings()?;
+        self.ensure_ai_settings()?;
         self.ensure_resource_settings(roles)
     }
 
@@ -1767,6 +1779,7 @@ mod tests {
         assert_eq!(ours.idempotency_ttl, app.idempotency_ttl);
         assert_eq!(ours.audit_verify, app.audit_verify);
         assert_eq!(ours.thumbnails, app.thumbnails);
+        assert_eq!(ours.ai, app.ai);
     }
 
     #[test]
@@ -2174,6 +2187,36 @@ mod tests {
         c.publishing.confirmation_ttl_seconds = 30;
         let err = c.validate_for(&api).unwrap_err().to_string();
         assert!(err.contains("publishing.confirmation_ttl_seconds"), "{err}");
+    }
+
+    /// AI pipeline AI2: a node does not start with AI insights half configured.
+    #[test]
+    fn ai_needs_a_notice_and_the_worker_a_key() {
+        let worker: RoleSet = "worker".parse().unwrap();
+        let api: RoleSet = "api".parse().unwrap();
+        let mut c = with_storage(Config::default());
+        c.identity.issuer = Some("https://id.example.com".into());
+        c.validate_for(&worker).unwrap();
+        c.ai.enabled = true;
+        c.ai.base_url = Some("https://llm.example.com/v1".into());
+        c.ai.provider_id = Some("example".into());
+        c.ai.models.chat = Some("chat".into());
+        c.ai.models.vision = Some("vision".into());
+        c.ai.models.ocr = Some("ocr".into());
+        let err = c.validate_for(&worker).unwrap_err().to_string();
+        assert!(err.contains("ai.provider_notice"), "{err}");
+        assert!(err.contains("ai.api_key"), "{err}");
+        let err = c.validate_for(&api).unwrap_err().to_string();
+        assert!(err.contains("ai.provider_notice"), "{err}");
+        assert!(!err.contains("ai.api_key"), "{err}");
+        c.ai.provider_notice = Some("Nothing is stored.".into());
+        c.validate_for(&api).unwrap();
+        assert!(c.validate_for(&worker).is_err(), "without a key");
+        c.ai.api_key = Some("k".to_owned().into());
+        c.validate_for(&worker).unwrap();
+        c.ai.base_url = Some("http://llm.example.com/v1".into());
+        let err = c.validate_for(&api).unwrap_err().to_string();
+        assert!(err.contains("ai.base_url"), "{err}");
     }
 
     #[test]

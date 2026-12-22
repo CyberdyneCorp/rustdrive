@@ -23,6 +23,7 @@ use async_trait::async_trait;
 use rustdrive_domain::TenantId;
 
 use crate::error::AppError;
+use crate::ports::{AiConsentRepo, AiUsageRepo, InsightRepo};
 use crate::ports::{
     AnchoringSettingsRepo, ArweaveArchiveRepo, AuditAnchorRepo, ConfirmationTokenRepo, CreditsRepo,
     IpfsPinRepo, RemotePinningSettingsRepo, SiteRepo, SiteSnapshotRepo,
@@ -163,6 +164,14 @@ pub trait Tx: Send {
     // Thumbnails.
     /// What is known about each content's thumbnail.
     fn thumbnails(&mut self) -> &mut dyn ThumbnailRepo;
+
+    // AI insights.
+    /// What is known about each content's insights.
+    fn insights(&mut self) -> &mut dyn InsightRepo;
+    /// The tenants' consent to sending files to the model gateway.
+    fn ai_consent(&mut self) -> &mut dyn AiConsentRepo;
+    /// Files and tokens sent per tenant and day.
+    fn ai_usage(&mut self) -> &mut dyn AiUsageRepo;
 
     /// The adapter's own transaction, for adapter code a use case hands this transaction to
     /// (the Postgres `BlobHolds` of phase 7, S11, queries the phase-6 tables in the GC's claim

@@ -11,15 +11,16 @@ and the two key files. Each is passed as `<setting>_file`. */}}
   "database.url" "database.audit_url" "database.replica_url" "database.catalog.url"
   "blob.secret_access_key" "api.signing_key" "identity.introspection_client_secret"
   "kms.vault_token" "kms.local_key" "authz.pyloros.client_secret" "hooks.token"
-  "ipfs.cluster_token" "arweave.wallet" "observability.sentry_dsn") -}}
+  "ipfs.cluster_token" "arweave.wallet" "observability.sentry_dsn" "ai.api_key") -}}
 {{- end -}}
 
 {{/* The secret settings each role mounts (least privilege). Every role but hooks reaches the
 database, the blob store and the KMS; the request roles also sign page tokens, verify bearer
 tokens and query the authorization graph; the sites role (phase-6 C16) serves public content
 and needs no identity, authorization or signing secret; the worker alone writes the audit chain
-(database.audit_url), pins to IPFS Cluster, signs with the Arweave wallet (phase-6 C11) and runs
-the online tenant mover with each shard's replication_url and move_admin_url (phase-9 L12). The
+(database.audit_url), pins to IPFS Cluster, signs with the Arweave wallet (phase-6 C11), calls the
+AI model gateway (ai.api_key) and runs the online tenant mover with each shard's replication_url
+and move_admin_url (phase-9 L12). The
 hooks pods get hooks.token only, which the roles that call hooks get too (rustdrive.roleSecrets).
 A shard's connection secrets count as their single-database names (rustdrive.secretKind). */}}
 {{- define "rustdrive.roleSecretSettings" -}}
@@ -29,7 +30,7 @@ A shard's connection secrets count as their single-database names (rustdrive.sec
   "api.signing_key" "identity.introspection_client_secret" "authz.pyloros.client_secret") -}}
 {{- $worker := concat $base (list
   "authz.pyloros.client_secret" "database.audit_url" "ipfs.cluster_token" "arweave.wallet"
-  "database.replication_url" "database.move_admin_url") -}}
+  "database.replication_url" "database.move_admin_url" "ai.api_key") -}}
 {{- toJson (dict
   "api" $request "s3" $request "dav" $request "mcp" $request
   "sites" $base "worker" $worker "hooks" (list "hooks.token")) -}}

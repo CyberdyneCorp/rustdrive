@@ -1,0 +1,17 @@
+{
+  "db_name": "PostgreSQL",
+  "query": "INSERT INTO ai_usage (tenant_id, day, input_tokens, output_tokens)\n             VALUES ($1, $2, $3, $4)\n             ON CONFLICT (tenant_id, day) DO UPDATE\n             SET input_tokens = ai_usage.input_tokens + EXCLUDED.input_tokens,\n                 output_tokens = ai_usage.output_tokens + EXCLUDED.output_tokens",
+  "describe": {
+    "columns": [],
+    "parameters": {
+      "Left": [
+        "Uuid",
+        "Date",
+        "Int8",
+        "Int8"
+      ]
+    },
+    "nullable": []
+  },
+  "hash": "5fac800f572494add9785b58a085cb0f3adc376cfaf465c7eb1926792b6613d9"
+}

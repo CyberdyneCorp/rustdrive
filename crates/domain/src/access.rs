@@ -95,10 +95,13 @@ pub enum Permission {
     /// the admin role unless the organization gave it to another. It gives no access to the held
     /// content.
     AdminLegalHold,
+    /// Consent to AI processing for the organization, or withdraw it (AI pipeline AI2). Admins
+    /// hold it.
+    AdminAi,
 }
 
 impl Permission {
-    pub const ALL: [Permission; 14] = [
+    pub const ALL: [Permission; 15] = [
         Permission::CreateSharedDrive,
         Permission::AdminAudit,
         Permission::AdminKeys,
@@ -113,6 +116,7 @@ impl Permission {
         Permission::AdminQuotas,
         Permission::AdminRetention,
         Permission::AdminLegalHold,
+        Permission::AdminAi,
     ];
 
     pub fn as_str(self) -> &'static str {
@@ -131,6 +135,7 @@ impl Permission {
             Permission::AdminQuotas => "drive.admin.quotas",
             Permission::AdminRetention => "drive.admin.retention",
             Permission::AdminLegalHold => "drive.admin.legal_hold",
+            Permission::AdminAi => "drive.admin.ai",
         }
     }
 }
@@ -254,6 +259,7 @@ mod tests {
             ("drive.admin.quotas", Permission::AdminQuotas),
             ("drive.admin.retention", Permission::AdminRetention),
             ("drive.admin.legal_hold", Permission::AdminLegalHold),
+            ("drive.admin.ai", Permission::AdminAi),
         ] {
             assert_eq!(name.parse::<Permission>(), Ok(permission));
         }

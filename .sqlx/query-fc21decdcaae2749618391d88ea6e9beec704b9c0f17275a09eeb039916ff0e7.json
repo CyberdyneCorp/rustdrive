@@ -1,0 +1,30 @@
+{
+  "db_name": "PostgreSQL",
+  "query": "SELECT source_blob_id FROM ai_insights\n             WHERE tenant_id = $1 AND ($2::uuid IS NULL OR source_blob_id > $2)\n             ORDER BY source_blob_id\n             LIMIT $3",
+  "describe": {
+    "columns": [
+      {
+        "ordinal": 0,
+        "name": "source_blob_id",
+        "type_info": "Uuid",
+        "origin": {
+          "Table": {
+            "table": "ai_insights",
+            "name": "source_blob_id"
+          }
+        }
+      }
+    ],
+    "parameters": {
+      "Left": [
+        "Uuid",
+        "Uuid",
+        "Int8"
+      ]
+    },
+    "nullable": [
+      false
+    ]
+  },
+  "hash": "fc21decdcaae2749618391d88ea6e9beec704b9c0f17275a09eeb039916ff0e7"
+}

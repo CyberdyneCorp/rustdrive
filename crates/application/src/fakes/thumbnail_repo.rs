@@ -37,17 +37,18 @@ impl ThumbnailTable {
     }
 }
 
-fn is_the_tenants(blobs: &BlobTable, tenant: TenantId, id: BlobId) -> bool {
+/// Whether blob `id` exists and is `tenant`'s.
+pub(super) fn owned_by(blobs: &BlobTable, tenant: TenantId, id: BlobId) -> bool {
     blobs.blobs.get(&id).is_some_and(|b| b.tenant == tenant)
 }
 
 /// What `PostgreSQL` refuses with a foreign key, a unique index or a CHECK.
 fn check(state: &FakeState, key: Key, thumbnail: &Thumbnail) -> Result<(), AppError> {
     let blobs = &state.blobs;
-    let source_ok = is_the_tenants(blobs, thumbnail.tenant, thumbnail.source);
+    let source_ok = owned_by(blobs, thumbnail.tenant, thumbnail.source);
     let picture_ok = thumbnail.blob().is_none_or(|picture| {
         picture != thumbnail.source
-            && is_the_tenants(blobs, thumbnail.tenant, picture)
+            && owned_by(blobs, thumbnail.tenant, picture)
             && !state.thumbnails.shows_elsewhere(key, picture)
     });
     if source_ok && picture_ok && thumbnail.decoder_version >= 1 {
@@ -57,6 +58,27 @@ fn check(state: &FakeState, key: Key, thumbnail: &Thumbnail) -> Result<(), AppEr
             "thumbnails: a key or check refused the row",
         ))
     }
+}
+
+/// Whether something derived from `source`, a thumbnail or insights, may be stored under KEK
+/// `kek`: the source is active and referenced, and neither KEK is destroyed.
+pub(super) fn may_store_derived(
+    state: &FakeState,
+    tenant: TenantId,
+    source: BlobId,
+    kek: KekVersion,
+) -> bool {
+    let readable = |version: KekVersion| {
+        let kek = state.tenants.keks.get(&(tenant, version));
+        kek.is_some_and(|k| k.state != KekState::Destroyed)
+    };
+    let source_ok = state.blobs.blobs.get(&source).is_some_and(|b| {
+        b.tenant == tenant
+            && b.state == BlobState::Active
+            && b.refcount > 0
+            && readable(b.kek_version)
+    });
+    source_ok && readable(kek)
 }
 
 #[async_trait]
@@ -82,18 +104,7 @@ impl ThumbnailRepo for FakeTx {
         source: BlobId,
         kek: KekVersion,
     ) -> Result<bool, AppError> {
-        let state = self.state();
-        let readable = |version: KekVersion| {
-            let kek = state.tenants.keks.get(&(tenant, version));
-            kek.is_some_and(|k| k.state != KekState::Destroyed)
-        };
-        let source_ok = state.blobs.blobs.get(&source).is_some_and(|b| {
-            b.tenant == tenant
-                && b.state == BlobState::Active
-                && b.refcount > 0
-                && readable(b.kek_version)
-        });
-        Ok(source_ok && readable(kek))
+        Ok(may_store_derived(self.state(), tenant, source, kek))
     }
 
     async fn record(&mut self, thumbnail: &Thumbnail) -> Result<bool, AppError> {

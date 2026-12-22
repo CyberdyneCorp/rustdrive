@@ -124,3 +124,29 @@ abort them with `rustdrive migrate --abort-online-moves`
   replicates it; the pictures' objects stay where they are, since shards share the bucket.
 - Tests: `crates/adapters/postgres/tests/migrations_thumbnails.rs` (a populated shard, the keys
   and checks as the API role) and `thumbnails.rs`.
+
+## AI insights (shard migration 1600)
+
+| | What changes |
+| --- | --- |
+| 1600 | Creates three empty tables: `tenant_ai` (an organization's consent), `ai_insights` (one row per content: which blob holds its insights, or why there are none) and `ai_usage` (files and tokens per organization and day). No key cascades. None of them holds a file's text or name. |
+
+- An upgrade sends nothing anywhere. `ai.enabled` is `false` by default, and once it is `true`
+  each organization still has to consent ([settings](../operations.md)).
+- 1600 waits at most 10 s for its locks on `tenants` and `blobs`, which it holds, blocking writes
+  to them, until it commits, milliseconds later. A run that times out changes nothing: run
+  `rustdrive migrate` again.
+- On an installation with more than one node, turn `ai.enabled` on once every node runs the new
+  release: an older node's blob shred would leave the key of the content's insights alive, and an
+  older worker's blob GC fails, and retries on its next pass, on content that has a row in
+  `ai_insights`.
+- The new permission `drive.admin.ai` is implied by the role `admin`: administrators have it
+  without running `deploy/pyloros/setup.sh`. Run setup once to add the permission to Pyloros'
+  catalog, which is needed only to grant it to a role other than `admin`.
+- Going back to the previous release keeps the tables, which it does not read. While they are
+  empty nothing else is needed.
+- The three tables hold tenant rows: a tenant move copies them (rule `Copy`) and an online move
+  replicates them, so a moved organization keeps its consent and nothing is sent twice. The
+  insights' objects stay where they are, since shards share the bucket.
+- Tests: `crates/adapters/postgres/tests/migrations_ai.rs` (a populated shard, the keys and
+  checks as the API role) and `ai.rs`.

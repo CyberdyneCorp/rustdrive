@@ -100,6 +100,8 @@ mod retention_repo;
 pub mod thumbnail_renderer;
 mod thumbnail_repo;
 // The AI metadata pipeline.
+mod ai_repos;
+mod insight_repo;
 pub mod model_gateway;
 
 use std::collections::{BTreeMap, BTreeSet};
@@ -172,12 +174,14 @@ pub use hook_run_repo::HookRunTable;
 pub use webhook_delivery_repo::WebhookDeliveryTable;
 pub use webhook_repo::WebhookTable;
 // Phase 6.
+pub use ai_repos::{AiConsentTable, AiUsageTable};
 pub use anchoring_settings_repo::AnchoringSettingsTable;
 pub use arweave::{FAKE_WALLET, FakeArweave, StoredItem};
 pub use arweave_archive_repo::ArweaveArchiveTable;
 pub use audit_anchor_repo::AuditAnchorTable;
 pub use confirmation_token_repo::ConfirmationTokenTable;
 pub use credits_repo::CreditTable;
+pub use insight_repo::InsightTable;
 pub use ipfs::FakeIpfs;
 pub use ipfs_pin_repo::IpfsPinTable;
 pub use remote_pinning::{FakeRemotePinning, RemoteCall};
@@ -261,6 +265,10 @@ pub struct FakeState {
     pub retention: RetentionTable,
     // Thumbnails.
     pub thumbnails: ThumbnailTable,
+    // AI insights.
+    pub insights: InsightTable,
+    pub ai_consent: AiConsentTable,
+    pub ai_usage: AiUsageTable,
     // Phase 8.
     /// Tenants the fake shard does not hold as `active` (every other tenant is `active`).
     pub residency: BTreeMap<TenantId, FakeResidency>,
@@ -554,6 +562,18 @@ impl Tx for FakeTx {
     }
 
     fn thumbnails(&mut self) -> &mut dyn crate::ports::ThumbnailRepo {
+        self
+    }
+
+    fn insights(&mut self) -> &mut dyn crate::ports::InsightRepo {
+        self
+    }
+
+    fn ai_consent(&mut self) -> &mut dyn crate::ports::AiConsentRepo {
+        self
+    }
+
+    fn ai_usage(&mut self) -> &mut dyn crate::ports::AiUsageRepo {
         self
     }
 

@@ -60,7 +60,7 @@ Unknown keys are rejected. Configuration errors name the setting, never its valu
 
 ### Secrets
 
-`database.url`, `database.audit_url`, `blob.secret_access_key`, `api.signing_key`, `identity.introspection_client_secret`, `kms.vault_token`, `authz.pyloros.client_secret`, `hooks.token`, `ipfs.cluster_token`, `database.replica_url`, `observability.sentry_dsn`, `database.catalog.url` and each shard's `database.shards.<id>.url`, `database.shards.<id>.audit_url`, `database.shards.<id>.replica_url`, `database.shards.<id>.replication_url` and `database.shards.<id>.move_admin_url` hold secrets. They are accepted only:
+`database.url`, `database.audit_url`, `blob.secret_access_key`, `api.signing_key`, `identity.introspection_client_secret`, `kms.vault_token`, `authz.pyloros.client_secret`, `hooks.token`, `ipfs.cluster_token`, `database.replica_url`, `observability.sentry_dsn`, `database.catalog.url`, `ai.api_key` and each shard's `database.shards.<id>.url`, `database.shards.<id>.audit_url`, `database.shards.<id>.replica_url`, `database.shards.<id>.replication_url` and `database.shards.<id>.move_admin_url` hold secrets. They are accepted only:
 
 - from the environment (`RUSTDRIVE_DATABASE__URL`, `RUSTDRIVE_BLOB__SECRET_ACCESS_KEY`, ...), or
 - from a file named by the matching `*_file` setting, e.g. `database.url_file` (a trailing newline is removed).
@@ -291,10 +291,24 @@ A secret written into the TOML file stops the process with an error. Secrets are
 | `thumbnails.max_pixels` | `50000000` | | The most pixels a picture may declare in its header; a larger one is refused before anything is decoded. From `1000000` to `500000000` |
 | `thumbnails.memory_bytes` | `268435456` (256 MiB) | | The decoding sandbox's memory, the file included; a decode that needs more is refused as `memory`. From `33554432` to `4294967296` |
 | `thumbnails.timeout_ms` | `10000` | | How long one decode may run before it is stopped and recorded as `timeout` (tried again after an hour). From `100` to `120000` |
+| `ai.enabled` | `false` | | AI insights: summaries, extracted text and label suggestions made by a model gateway the operator names below. On, the settings marked "with `ai.enabled`" are needed at startup, and an administrator of each organization still has to consent before any of its files is sent. On a multi-node installation turn it on once every node runs the new release ([upgrades](ops/upgrades.md#ai-insights-shard-migration-1600)) |
+| `ai.base_url` | | with `ai.enabled`: every role that uses the database | The OpenAI-compatible gateway with its version path, such as `https://llm.example.com/v1`. No query and no credentials in it |
+| `ai.allow_http` | `false` | | Accepts an `http://` gateway. Files then travel unencrypted: only for a private network. Startup logs a warning |
+| `ai.api_key` | | worker with `ai.enabled` | The gateway's key (secret) |
+| `ai.api_key_file` | | | File holding `ai.api_key` |
+| `ai.provider_id` | | with `ai.enabled`: every role that uses the database | A short name of who runs the gateway: 1 to 64 characters of `a-z`, `0-9`, `_`, `.` and `-`, starting with a letter or digit |
+| `ai.provider_notice` | | with `ai.enabled`: every role that uses the database | Who runs the gateway, where, and what it keeps, at most 4,000 characters: the text an administrator reads before consenting |
+| `ai.models.chat` | | worker with `ai.enabled` | The gateway's name of the model that writes summaries and suggests labels |
+| `ai.models.vision` | | worker with `ai.enabled` | The gateway's name of the model that describes pictures |
+| `ai.models.ocr` | | worker with `ai.enabled` | The gateway's name of the model that reads the text in pictures |
+| `ai.max_text_bytes` | `200000` | | The most bytes of a text that are sent; the rest is cut and the insights say so. From `1000` to `1000000` |
+| `ai.daily_files_per_tenant` | `500` | | Files an organization may have described per UTC day; beyond it the answer is `429 ai_limit`. From `1` to `1000000` |
 
 The workers read the `retention.*` settings, and the API role `retention.shorten_delay_hours`; set them alike on every node. A worker reads `retention.paused` at startup, so changing it takes a restart of the workers. What stops while it is set, and what does not, is in [retention.md](retention.md#when-automatic-deletion-stops).
 
 The `thumbnails.*` settings are read by every role: the API decides `hasThumbnail` and whether to queue a job, the worker decodes; set them alike on every node. At most two decodes run at once per shard, which `jobs.kinds.thumbnail.max_running` changes; each holds up to `thumbnails.memory_bytes` for at most `thumbnails.timeout_ms`.
+
+Set the `ai.*` settings alike on every node; only the worker needs the key and the models, because only it calls the gateway. An organization consents to one `ai.provider_id` and one `ai.provider_notice`, byte for byte. Changing either, even a comma, makes every consent lapse: nothing more is sent, and stored insights are hidden, until an administrator consents again. This release has the settings, the tables and the permission `drive.admin.ai`; describing files comes with a later one, so turning `ai.enabled` on has no effect yet.
 
 ## Health and readiness
 

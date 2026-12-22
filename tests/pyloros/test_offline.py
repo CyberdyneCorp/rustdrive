@@ -144,6 +144,7 @@ class RoleCatalog(unittest.TestCase):
         self.assertEqual(
             sorted(setup.PRODUCT_PERMISSIONS),
             [
+                "drive.admin.ai",
                 "drive.admin.audit",
                 "drive.admin.groups",
                 "drive.admin.jobs",

@@ -113,6 +113,16 @@ pub enum ErrorCode {
     /// 404: the file exists and the caller may read it, but it has no thumbnail. Show its type
     /// icon instead.
     NoThumbnail,
+    /// 404: AI insights are not turned on, by the operator or by your organization.
+    AiOff,
+    /// 404: the file exists and the caller may read it, but it has no insights.
+    NoInsights,
+    /// 409: the file is never sent to a model: it is below a confidential folder, or its type
+    /// is not supported.
+    AiNotAllowed,
+    /// 429: your organization reached its daily limit of described files. `Retry-After` says
+    /// when it starts again.
+    AiLimit,
 }
 
 /// One place a document breaks its schema.

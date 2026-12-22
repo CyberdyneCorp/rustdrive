@@ -272,6 +272,10 @@ impl BlobRepo for FakeTx {
                 "blobs: a thumbnail still names the blob",
             ));
         }
+        // Nor do those of `ai_insights` (1600).
+        if self.state().insights.references(tenant, id) {
+            return Err(AppError::internal("blobs: insights still name the blob"));
+        }
         let table = &mut self.state().blobs;
         let collecting = table
             .blobs

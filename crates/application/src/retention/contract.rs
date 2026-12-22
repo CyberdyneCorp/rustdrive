@@ -422,7 +422,7 @@ impl World {
     }
 }
 
-fn blob_id(n: u128) -> BlobId {
+pub(crate) fn blob_id(n: u128) -> BlobId {
     BlobId::from_uuid(id(0xB0 + n))
 }
 
@@ -439,7 +439,7 @@ fn folder<'a>(parent: &'a Node, n: u128, name: &'a str) -> Place<'a> {
     }
 }
 
-async fn insert_tenant(tx: &mut dyn Tx, tenant: TenantId, short: &str) {
+pub(crate) async fn insert_tenant(tx: &mut dyn Tx, tenant: TenantId, short: &str) {
     let row = Tenant {
         id: tenant,
         org: OrgId::new(format!("org-{short}")),
@@ -488,7 +488,7 @@ async fn insert_file(
 }
 
 /// Blob `n`, once.
-async fn insert_blob(tx: &mut dyn Tx, tenant: TenantId, n: u128) {
+pub(crate) async fn insert_blob(tx: &mut dyn Tx, tenant: TenantId, n: u128) {
     if tx
         .blobs()
         .get(tenant, blob_id(n))

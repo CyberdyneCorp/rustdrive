@@ -110,6 +110,8 @@ pub struct Settings {
     pub retention: crate::retention::RetentionSettings,
     /// Whether thumbnails are on, and the limits of a decode.
     pub thumbnails: crate::thumbnails::ThumbnailSettings,
+    /// Whether AI insights are on, for which provider, and their limits.
+    pub ai: crate::insights::AiSettings,
 }
 
 impl Settings {
@@ -141,6 +143,7 @@ impl Default for Settings {
             quotas: crate::quota::QuotaSettings::default(),
             retention: crate::retention::RetentionSettings::default(),
             thumbnails: crate::thumbnails::ThumbnailSettings::default(),
+            ai: crate::insights::AiSettings::default(),
         }
     }
 }
