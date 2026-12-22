@@ -127,6 +127,14 @@ pub trait JobQueue: Send {
     /// with the same `dedup_key`, returns that job's ID instead.
     async fn enqueue(&mut self, job: &NewJob) -> Result<JobId, AppError>;
 
+    /// Whether the tenant has a queued or running job of `kind` enqueued with `dedup_key`.
+    async fn is_pending(
+        &mut self,
+        tenant: TenantId,
+        kind: &str,
+        dedup_key: &str,
+    ) -> Result<bool, AppError>;
+
     /// Claims the oldest due job of the given kinds whose kind is under its running cap (an
     /// expired lease counts as not running). `None` when nothing is due.
     ///

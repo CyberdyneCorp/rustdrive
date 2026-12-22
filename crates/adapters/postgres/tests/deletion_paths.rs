@@ -22,14 +22,21 @@ use rustdrive_application::content::gc::{
     BlobGc, BlobReconcile, GcDeps, GcMode, GcSettings, NoHolds,
 };
 use rustdrive_application::credentials::{CredentialScope, Principal};
-use rustdrive_application::fakes::{EICAR, FakeIpfs, FakeSingletonLock, FakeVirusScan};
+use rustdrive_application::fakes::{
+    EICAR, FakeIpfs, FakeModelGateway, FakeSingletonLock, FakeVirusScan,
+};
 use rustdrive_application::jobs::{
     Backoff, Finished, JobHandler, JobRegistry, JobRunner, SingletonTask, WorkerSettings,
 };
 use rustdrive_application::ports::blob_store::ByteStream;
+use rustdrive_application::ports::model_gateway::GatewayError;
 use rustdrive_application::ports::tenant_mover::TenantMover;
 use rustdrive_application::ports::{Clock, NewPolicyRevision, SingletonLock};
 use rustdrive_application::publishing::Publishing;
+use rustdrive_application::usecases::ai::testing::SlowGateway;
+use rustdrive_application::usecases::ai::{
+    PurgeCause, delete_insights, purge_insights, withdraw_consent,
+};
 use rustdrive_application::usecases::annotations::{
     AnnotationRef, CreateAnnotation, create_annotation, delete_annotation,
 };
@@ -54,7 +61,7 @@ use rustdrive_application::usecases::tree::{
     trash_node,
 };
 use rustdrive_application::usecases::upload::{
-    CreateUpload, UploadExpiry, create_upload, target_from, terminate_upload,
+    CreateUpload, UploadExpiry, create_upload, set_confidential, target_from, terminate_upload,
 };
 use rustdrive_application::usecases::versions::{VersionPrune, VersionRef, delete_version};
 use rustdrive_application::usecases::virus_scan::{QuarantineSweep, VirusScanJob};
@@ -165,7 +172,7 @@ async fn run_on_files(id: &str, s: &Stack, held: &Held) -> Option<Outcome> {
 async fn run_on_keys_and_objects(id: &str, s: &Stack, held: &Held) -> Option<Outcome> {
     Some(match id {
         "P15" => shredded_blob(s, held).await,
-        "P16" => shredded_tenant(s).await,
+        "P16" => shredded_tenant(s, held).await,
         "P17" => rotation(s, held).await,
         "P18" => collected_blob(s, held).await,
         "P19" => orphaned_object(s).await,
@@ -189,6 +196,9 @@ async fn run_on_rows(id: &str, s: &Stack, held: &Held) -> Option<Outcome> {
         "P30" => tenant_rows(s, held).await,
         "P32" => purged_thumbnails(s, held).await,
         "P33" => uncommitted_thumbnail(s).await,
+        "P34" => purged_insights(s, held).await,
+        "P35" => uncommitted_insights(s).await,
+        "P36" => ineligible_insights(s, held).await,
         _ => return None,
     })
 }
@@ -199,7 +209,7 @@ async fn every_deletion_path_treats_held_content_as_the_table_says() {
         return;
     }
     let rows = table();
-    assert!(rows.len() >= 32, "{}", rows.len());
+    assert!(rows.len() >= 35, "{}", rows.len());
     for row in rows {
         let s = stack().await.unwrap();
         let held = s.held_folder().await;
@@ -540,21 +550,26 @@ async fn shredded_blob(s: &Stack, held: &Held) -> Outcome {
         twin.id, held.file
     );
     assert_eq!(s.number(&blobs).await, 1, "one blob for both files");
+    let document = s.make_insights(twin.id).await;
     let version = twin.current_version.unwrap();
     let manager = KeyManager::from_services(&s.services);
     let actor = SubjectId::new("keys");
     let shred = manager.shred(s.tenant(), &actor, ShredTarget::Blob { version });
     let outcome = refused(s, "keys.shred_blob", shred).await;
     assert!(s.readable(picture).await, "the thumbnail stays readable");
+    assert!(s.readable(document).await, "and so do the insights");
     outcome
 }
 
-async fn shredded_tenant(s: &Stack) -> Outcome {
+async fn shredded_tenant(s: &Stack, held: &Held) -> Outcome {
+    let document = s.make_insights(held.file).await;
     let confirm = s.tenant();
     let manager = KeyManager::from_services(&s.services);
     let actor = SubjectId::new("keys");
     let shred = manager.shred(confirm, &actor, ShredTarget::Tenant { confirm });
-    refused(s, "keys.shred_tenant", shred).await
+    let outcome = refused(s, "keys.shred_tenant", shred).await;
+    assert!(s.readable(document).await, "the insights stay readable");
+    outcome
 }
 
 /// A rotation re-wraps the held keys. It destroys a blob only when the blob's own key was shredded,
@@ -597,25 +612,38 @@ fn gc(s: &Stack) -> GcDeps {
     }
 }
 
-async fn assert_collected_with_its_thumbnail(s: &Stack, source: BlobId, picture: BlobId) {
+/// `derived`: the source's thumbnail and the document of its insights.
+async fn assert_collected_with_its_derived(s: &Stack, source: BlobId, derived: [BlobId; 2]) {
     let rows = format!("SELECT count(*) FROM blobs WHERE id = '{source}'");
     assert_eq!(s.number(&rows).await, 0, "the content is collected");
     assert_eq!(s.picture_of(source).await, None, "with its thumbnail");
-    assert!(!s.readable(picture).await, "whose picture is unreadable");
+    let records = format!("SELECT count(*) FROM ai_insights WHERE source_blob_id = '{source}'");
+    assert_eq!(s.number(&records).await, 0, "and its insights");
+    for blob in derived {
+        assert!(!s.readable(blob).await, "which are unreadable");
+    }
 }
 
-/// GC collects a free file's content with its thumbnail; the held versions stay referenced, so
-/// their thumbnail stays too (thumbnails TH8).
+/// Makes a thumbnail of `file`'s first version and insights of its current one: the picture and
+/// the document.
+async fn derive(s: &Stack, file: NodeId) -> [BlobId; 2] {
+    let picture = s.make_thumbnail(s.blobs_of(file).await[0]).await;
+    [picture, s.make_insights(file).await]
+}
+
+/// GC collects a free file's content with its thumbnail and insights; the held versions stay
+/// referenced, so theirs stay too (thumbnails TH8, ai-metadata-pipeline AI10).
 async fn collected_blob(s: &Stack, held: &Held) -> Outcome {
-    let kept = s.make_thumbnail(s.blobs_of(held.file).await[0]).await;
+    let [picture, document] = derive(s, held.file).await;
     let free = free_file(s, "free.txt").await;
     let source = s.blobs_of(free.id).await[0];
-    let picture = s.make_thumbnail(source).await;
+    let derived = derive(s, free.id).await;
     delete_node(&s.services, &s.alice, free.id).await.unwrap();
     BlobGc::new(gc(s)).run_once().await.unwrap();
-    assert_collected_with_its_thumbnail(s, source, picture).await;
-    assert_eq!(s.thumbnails().await, 1);
-    assert!(s.readable(kept).await, "the held content's thumbnail stays");
+    assert_collected_with_its_derived(s, source, derived).await;
+    assert_eq!((s.thumbnails().await, s.insights().await), (1, 1));
+    let readable = (s.readable(picture).await, s.readable(document).await);
+    assert_eq!(readable, (true, true), "what the held content has stays");
     Outcome::Allow
 }
 
@@ -951,6 +979,82 @@ async fn uncommitted_thumbnail(s: &Stack) -> Outcome {
         objects,
         "the picture's object is gone"
     );
+    Outcome::Allow
+}
+
+/// Insights are derived copies: a writer, an operator and a withdrawn consent end those of held
+/// content too, audited, and the held file stays.
+async fn purged_insights(s: &Stack, held: &Held) -> Outcome {
+    let (services, tenant) = (&s.services, s.tenant());
+    let document = s.make_insights(held.file).await;
+    delete_insights(services, &s.alice, held.file)
+        .await
+        .unwrap();
+    assert_no_insights(s, document, "request").await;
+
+    let document = s.make_insights(held.file).await;
+    let (uow, operator) = (services.uow.as_ref(), SubjectId::new("operator:cli"));
+    let batch = rustdrive_application::usecases::ai::PURGE_BATCH;
+    let purge = purge_insights(uow, tenant, &operator, PurgeCause::Operator, batch);
+    assert_eq!(purge.await.unwrap().documents, 1);
+    assert_no_insights(s, document, "operator").await;
+
+    let document = s.make_insights(held.file).await;
+    withdraw_consent(services, &s.ai_admin()).await.unwrap();
+    s.sweep_insights().await;
+    assert_no_insights(s, document, "withdrawn").await;
+    Outcome::Allow
+}
+
+/// No record is left, `document` is unreadable, and the purge for `cause` is on record.
+async fn assert_no_insights(s: &Stack, document: BlobId, cause: &str) {
+    assert_eq!(s.insights().await, 0, "{cause}");
+    assert!(!s.readable(document).await, "{cause}");
+    assert!(s.insights_purged(cause).await > 0, "{cause}: audited");
+}
+
+/// The source is shredded while the gateway answers: the job stores nothing, and the object of
+/// the document goes from the store at once.
+async fn uncommitted_insights(s: &Stack) -> Outcome {
+    let free = free_file(s, "free.txt").await;
+    let objects = s.store.keys();
+    s.ask_insights(free.id).await;
+    let services = s.services.clone();
+    let (tenant, version) = (s.tenant(), free.current_version.unwrap());
+    let shred = async move {
+        let manager = KeyManager::from_services(&services);
+        let target = ShredTarget::Blob { version };
+        let keys = SubjectId::new("keys");
+        manager.shred(tenant, &keys, target).await.unwrap();
+    };
+    let finished = s
+        .run_ai(Arc::new(SlowGateway::new(0, Box::pin(shred))))
+        .await;
+    assert_eq!(finished, [Finished::Succeeded]);
+    assert_eq!(s.insights().await, 0, "nothing recorded");
+    assert_eq!(s.store.keys(), objects, "the document's object is gone");
+    Outcome::Allow
+}
+
+/// Below a confidential folder nobody may see insights any more, so they go; the held file does
+/// not. A file that waits for the gateway and may not be sent any more is forgotten.
+async fn ineligible_insights(s: &Stack, held: &Held) -> Outcome {
+    let document = s.make_insights(held.file).await;
+    let set = set_confidential(&s.services, &s.alice, held.folder, true);
+    set.await.unwrap();
+    s.sweep_insights().await;
+    assert_no_insights(s, document, "no_eligible_file").await;
+
+    let free = free_file(s, "free.txt").await;
+    s.ask_insights(free.id).await;
+    let down = Arc::new(FakeModelGateway::default());
+    down.script(Err(GatewayError::Unreachable));
+    s.run_ai(down).await;
+    assert_eq!(s.insights().await, 1, "waits");
+    trash_node(&s.services, &s.alice, free.id).await.unwrap();
+    s.clock.advance(Duration::from_hours(1));
+    s.sweep_insights().await;
+    assert_eq!(s.insights().await, 0, "forgotten");
     Outcome::Allow
 }
 

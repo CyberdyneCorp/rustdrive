@@ -100,6 +100,8 @@ fn register(
     super::quotas::register(registry, config, db)?;
     // Thumbnails (change thumbnails-previews, group 3).
     super::thumbnails::register(registry, config, db)?;
+    // AI insights (change ai-metadata-pipeline, group 3).
+    super::ai::register(registry, config, db)?;
     Ok(())
 }
 

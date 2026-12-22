@@ -95,6 +95,8 @@ class DeletionPaths(unittest.TestCase):
             ("delete_subtree_rows(tx, t, id)", ".delete_subtree_rows"),
             ("drop_thumbnails(tx, t, &sources)", ".drop_thumbnails"),
             ("content::drop_thumbnails(tx.as_mut(), t, &[id])", ".drop_thumbnails"),
+            ("drop_insights(tx, t, &sources)", ".drop_insights"),
+            ("content::drop_derived(tx.as_mut(), t, &[id])", ".drop_derived"),
         ]:
             with self.subTest(call):
                 self.add(f"{APP}/usecases/usage/mod.rs", f"async fn tidy() {{\n    {call}.await;\n}}\n")
@@ -166,6 +168,23 @@ class DeletionPaths(unittest.TestCase):
         path = f"{APP}/usecases/thumbnails/purge.rs"
         self.change(path, lambda code: code.replace("drop_thumbnails(tx.as_mut()", "forget(tx.as_mut()", 1))
         self.assertIn(f"stale: {path}::purge_batch .drop_thumbnails (P32) is not in the code", self.one())
+
+    def test_a_deletion_that_forgets_the_derived_copies_fails(self) -> None:
+        """Every path that ends content ends its thumbnails and insights with one call."""
+        for path, function, row in [
+            (f"{APP}/usecases/keys/shred.rs", "shred_blob", "P15"),
+            (f"{APP}/content/gc/sweep.rs", "collect_one", "P18"),
+        ]:
+            with self.subTest(row):
+                self.change(path, lambda code: code.replace("drop_derived(", "forget("))
+                self.assertIn(f"stale: {path}::{function} .drop_derived ({row}) is not in the code", self.one())
+                self.tearDown()
+                self.undo.clear()
+
+    def test_the_insight_rows_name_their_drops(self) -> None:
+        path = f"{APP}/usecases/ai/purge.rs"
+        self.change(path, lambda code: code.replace("drop_insights(tx", "forget(tx", 1))
+        self.assertIn(f"stale: {path}::drop_batch .drop_insights (P34) is not in the code", self.one())
 
     def test_the_table_has_thirty_rows(self) -> None:
         self.assertEqual((FIRST_ROWS[0], FIRST_ROWS[-1], len(FIRST_ROWS)), ("P1", "P30", 30))

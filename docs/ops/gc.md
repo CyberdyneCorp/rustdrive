@@ -64,13 +64,15 @@ restart them. CI and the reference cluster run in `enforce`.
    finishes it. The same transaction drops the content's
    [thumbnail](../thumbnails.md#encryption-and-lifetime): its record goes, its picture's key is
    destroyed and its one reference released, so the picture is itself a candidate, collected
-   after another grace period. The foreign keys from `thumbnails` do not cascade, so a row with
-   a thumbnail cannot be deleted any other way.
+   after another grace period. The content's [AI insights](../ai.md#storage-and-lifetime) go in
+   the same way, with the document that holds them. The foreign keys from `thumbnails` and
+   `ai_insights` do not cascade, so a row with either cannot be deleted any other way.
 
 A blob is never collected while a version references it: the claim rechecks the count in the
 same transaction, and the trigger refuses a new reference to a blob already claimed. A
 thumbnail's picture counts one reference, held by its record, so it lives as long as its
-content (the grace period included) or until an operator purges thumbnails.
+content (the grace period included) or until an operator purges thumbnails. The document of AI
+insights counts one reference in the same way.
 
 ### Holds
 

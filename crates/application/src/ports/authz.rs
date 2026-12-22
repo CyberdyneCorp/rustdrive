@@ -6,7 +6,6 @@
 //! [`crate::usecases::access`]; only membership changes also re-read the caller's role under
 //! the drive's row lock (`usecases::drives`).
 
-use std::collections::BTreeSet;
 use std::fmt;
 
 use async_trait::async_trait;
@@ -73,13 +72,8 @@ pub trait AuthzPort: Send + Sync + fmt::Debug {
         let mut out = Vec::with_capacity(users.len());
         for user in users {
             let as_user = RequestContext {
-                install_permissions: std::collections::BTreeSet::new(),
-                tenant: ctx.tenant,
-                subject: user.clone(),
-                roles: BTreeSet::new(),
-                permissions: BTreeSet::new(),
-                scopes: BTreeSet::new(),
                 request_id: ctx.request_id.clone(),
+                ..RequestContext::bare(ctx.tenant, user.clone())
             };
             out.push(self.node_access(&as_user, node).await?.is_some());
         }
@@ -102,6 +96,8 @@ pub trait AuthzPort: Send + Sync + fmt::Debug {
 
 #[cfg(test)]
 mod tests {
+    use std::collections::BTreeSet;
+
     use rustdrive_domain::{Role, Scope, TenantId};
     use uuid::Uuid;
 

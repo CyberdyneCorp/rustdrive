@@ -1,14 +1,16 @@
-//! AI insights (change `ai-metadata-pipeline`): the settings and the contract suite of the
-//! repositories.
+//! AI insights (change `ai-metadata-pipeline`): the settings, the metrics and the contract suite
+//! of the repositories.
 //!
 //! [`AiSettings`] is what the use cases need of `ai.*`; the gateway's address, key and models
 //! stay with its adapter. `contract` (feature `fakes`) is the suite every adapter of
 //! [`InsightRepo`](crate::ports::InsightRepo), [`AiConsentRepo`](crate::ports::AiConsentRepo) and
 //! [`AiUsageRepo`](crate::ports::AiUsageRepo) passes. The rules are in
-//! [`rustdrive_domain::insight`] and [`rustdrive_domain::ai_consent`].
+//! [`rustdrive_domain::insight`] and [`rustdrive_domain::ai_consent`]; consent, the requests, the
+//! `ai.process` job and `ai.sweep` are in [`crate::usecases::ai`].
 
 #[cfg(any(test, feature = "fakes"))]
 pub mod contract;
+pub mod metrics;
 
 use rustdrive_domain::AiProvider;
 
@@ -27,6 +29,9 @@ pub struct AiSettings {
     pub max_text_bytes: u64,
     /// Files an organization may ask for per UTC day.
     pub daily_files_per_tenant: u32,
+    /// This build can turn a picture into what the gateway is sent (it embeds the decoder of
+    /// thumbnails). The binary sets it at startup; without it only text is described.
+    pub pictures: bool,
 }
 
 impl Default for AiSettings {
@@ -38,6 +43,7 @@ impl Default for AiSettings {
             encrypted_transport: true,
             max_text_bytes: 200_000,
             daily_files_per_tenant: 500,
+            pictures: false,
         }
     }
 }

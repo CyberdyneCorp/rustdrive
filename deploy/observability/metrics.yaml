@@ -42,6 +42,7 @@ owners:
   quotas: change quotas-usage-metering, plan sync, reconcile and refusals (application/src/quota/metrics.rs)
   retention: change retention-legal-hold-worm, pause, clock guard, pruning, holds and refusals (application/src/retention/metrics.rs)
   thumbnails: change thumbnails-previews, decodes and requests (application/src/thumbnails/metrics.rs)
+  ai-insights: change ai-metadata-pipeline, the model gateway and what waits for it (application/src/insights/metrics.rs)
 
 metrics:
   # HTTP requests (the layer in interfaces/http/src/metrics_layer.rs), recorded on every role that
@@ -438,6 +439,60 @@ metrics:
     roles: [api]
     owner: thumbnails
     help: Thumbnail requests for readable files, by answer
+
+  # AI insights (application/src/insights/metrics.rs, design AI16 of ai-metadata-pipeline). Every
+  # request of the `ai.process` job to the model gateway is counted by how it ended; `probe` is the
+  # built-in sample sent while the gateway is held back, never a file. No label names a tenant, a
+  # file or a model.
+  - name: rustdrive_ai_requests_total
+    type: counter
+    unit: none
+    labels: [operation, outcome]
+    label_values:
+      operation: [describe_text, describe_picture, transcribe, probe]
+      outcome: [ok, unreachable, timed_out, unavailable, key_refused, refused, bad_answer, not_configured]
+    roles: [worker]
+    owner: ai-insights
+    help: Requests to the model gateway, by operation and outcome
+  - name: rustdrive_ai_request_duration_seconds
+    type: histogram
+    unit: seconds
+    labels: [operation]
+    label_values:
+      operation: [describe_text, describe_picture, transcribe, probe]
+    buckets: [0.25, 0.5, 1, 2.5, 5, 10, 20, 40, 80, 120]
+    roles: [worker]
+    owner: ai-insights
+    condition: the model gateway was asked by this node
+    help: Duration of one request to the model gateway
+  - name: rustdrive_ai_tokens_total
+    type: counter
+    unit: none
+    labels: [operation, direction]
+    label_values:
+      operation: [describe_text, describe_picture, transcribe]
+      direction: [input, output]
+    roles: [worker]
+    owner: ai-insights
+    help: Tokens the model gateway counted, by operation and direction
+  # Set by the holder of `ai.sweep` every minute; 0 on every other node.
+  - name: rustdrive_ai_waiting
+    type: gauge
+    unit: none
+    labels: []
+    roles: [worker]
+    owner: ai-insights
+    help: Files waiting for the model gateway
+  # Follows the last answer: 0 after five outages in a row or one refused key, 1 again once a
+  # sample is answered. Nothing is asked while no file is waited for, so it can stay 0 for long.
+  - name: rustdrive_ai_gateway_up
+    type: gauge
+    unit: none
+    labels: []
+    roles: [worker]
+    owner: ai-insights
+    condition: ai.enabled is set
+    help: 1 while files are sent to the model gateway, 0 while this node holds them back
 
   # Database pools (postgres/src/db.rs).
   - name: rustdrive_db_pool_connections

@@ -50,6 +50,11 @@ impl FakeModelGateway {
         lock(&self.scripted).push_back(answer);
     }
 
+    /// Drops the scripted answers not given yet: the gateway works again.
+    pub fn forget_script(&self) {
+        lock(&self.scripted).clear();
+    }
+
     /// Every request so far, in order.
     pub fn requests(&self) -> Vec<GatewayRequest> {
         lock(&self.requests).clone()

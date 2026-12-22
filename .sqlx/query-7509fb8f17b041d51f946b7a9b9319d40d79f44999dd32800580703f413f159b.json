@@ -1,0 +1,21 @@
+{
+  "db_name": "PostgreSQL",
+  "query": "SELECT count(*) AS \"waiting!\" FROM ai_insights\n               WHERE state = 'waiting'\n                 AND tenant_id IN (SELECT tenant_id FROM tenant_residency\n                                   WHERE state = 'active')",
+  "describe": {
+    "columns": [
+      {
+        "ordinal": 0,
+        "name": "waiting!",
+        "type_info": "Int8",
+        "origin": "Expression"
+      }
+    ],
+    "parameters": {
+      "Left": []
+    },
+    "nullable": [
+      null
+    ]
+  },
+  "hash": "7509fb8f17b041d51f946b7a9b9319d40d79f44999dd32800580703f413f159b"
+}

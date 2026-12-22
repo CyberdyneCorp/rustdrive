@@ -102,6 +102,21 @@ impl LabelRepo for FakeTx {
         Ok(paginate(labels, page))
     }
 
+    async fn most_used(&mut self, tenant: TenantId, limit: u16) -> Result<Vec<Label>, AppError> {
+        let table = &self.state().labels;
+        let uses = |label: &Label| {
+            let attached = table.on_nodes.iter();
+            attached
+                .filter(|(t, _, id)| (*t, *id) == (tenant, label.id))
+                .count()
+        };
+        let labels = table.labels.values().filter(|l| l.tenant == tenant);
+        let mut labels: Vec<Label> = labels.cloned().collect();
+        labels.sort_by_key(|l| (std::cmp::Reverse(uses(l)), l.id));
+        labels.truncate(usize::from(limit));
+        Ok(labels)
+    }
+
     async fn update(&mut self, label: &Label) -> Result<bool, AppError> {
         let table = &mut self.state().labels;
         let key = (label.tenant, label.id);

@@ -48,6 +48,8 @@ pub mod sites;
 pub mod usage;
 // Retention and legal hold.
 pub mod legal_holds;
+// AI insights.
+pub mod ai;
 
 use std::sync::Arc;
 use std::time::Duration;

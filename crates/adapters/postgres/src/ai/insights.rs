@@ -5,8 +5,8 @@ use async_trait::async_trait;
 use rustdrive_application::AppError;
 use rustdrive_application::ports::InsightRepo;
 use rustdrive_domain::{
-    BlobId, Insight, InsightOutcome, InsightReason, InsightRequest, InsightState, KekVersion,
-    NodeId, SubjectId, TenantId, Timestamp, TokenUsage, VersionId,
+    AiProvider, BlobId, Insight, InsightOutcome, InsightReason, InsightRequest, InsightState,
+    KekVersion, NodeId, SubjectId, TenantId, Timestamp, TokenUsage, VersionId,
 };
 use uuid::Uuid;
 
@@ -241,7 +241,12 @@ impl InsightRepo for PgTx {
         Ok(ids.into_iter().map(BlobId::from_uuid).collect())
     }
 
-    async fn waiting_due(&mut self, now: Timestamp, limit: u16) -> Result<Vec<Insight>, AppError> {
+    async fn waiting_due(
+        &mut self,
+        provider: &AiProvider,
+        now: Timestamp,
+        limit: u16,
+    ) -> Result<Vec<Insight>, AppError> {
         let rows = sqlx::query_as!(
             Row,
             "SELECT tenant_id, source_blob_id, state, reason, blob_id, pipeline_version,
@@ -250,15 +255,33 @@ impl InsightRepo for PgTx {
              FROM ai_insights
              WHERE state = 'waiting' AND retry_at <= $1
                AND tenant_id IN (SELECT tenant_id FROM tenant_residency WHERE state = 'active')
+               AND tenant_id IN (SELECT tenant_id FROM tenant_ai
+                                 WHERE provider_id = $3 AND notice_sha256 = $4
+                                   AND withdrawn_at IS NULL)
              ORDER BY retry_at, tenant_id, source_blob_id
              LIMIT $2",
             now,
             i64::from(limit),
+            provider.id.as_str(),
+            provider.notice.as_bytes().as_slice(),
         )
         .fetch_all(self.conn())
         .await
         .map_err(db_err)?;
         rows.into_iter().map(to_insight).collect()
+    }
+
+    async fn count_waiting(&mut self) -> Result<u64, AppError> {
+        let waiting = sqlx::query_scalar!(
+            r#"SELECT count(*) AS "waiting!" FROM ai_insights
+               WHERE state = 'waiting'
+                 AND tenant_id IN (SELECT tenant_id FROM tenant_residency
+                                   WHERE state = 'active')"#,
+        )
+        .fetch_one(self.conn())
+        .await
+        .map_err(db_err)?;
+        Ok(from_db(waiting))
     }
 
     /// `path @>` finds the confidential folders above a file, itself included (only a folder can

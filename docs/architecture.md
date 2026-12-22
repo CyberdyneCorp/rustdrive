@@ -49,7 +49,7 @@ Each external system sits behind a port so it can be swapped or mocked.
 | D5 | Pyloros is the v1 auth backend (OIDC, RBAC, ReBAC, IAM). A CyberdyneAuth adapter is deferred | Pyloros' ReBAC API (check, check/bulk, lookup-resources, lookup-subjects) matches Drive sharing |
 | D6 | Postgres-backed job queue and outbox (`SKIP LOCKED`); NATS JetStream optional later | No extra infra in v1; leases, retries and reliable event recording |
 | D7 | IPFS through a Kubo sidecar or IPFS Cluster behind `IpfsPort` | Rust IPFS libraries lag Kubo on Bitswap, DHT and pinning |
-| D8 | Encryption on by default: every blob is encrypted before it reaches RustFS, IPFS or Arweave; plaintext leaves only on an explicit publish | Storage operators and public networks never see plaintext; enables crypto-shredding |
+| D8 | Encryption on by default: every blob is encrypted before it reaches RustFS, IPFS or Arweave; plaintext leaves only on an explicit publish or, where the operator and the organization both agreed, when a person has a file described by a model gateway ([AI insights](ai.md)) | Storage operators and public networks never see plaintext; enables crypto-shredding |
 | D9 | Every state change writes one event in the same transaction; change feed, webhooks, SSE, cache invalidation, hooks and the audit log all consume it | One consistent record of what happened, across nodes |
 | D10 | The TUI is built on Termite and ships in every build (`rustdrive tui`; the `tui` feature is gone since tui-console K20), and the CLI renders its human output with Termite (headless frames encoded as SGR text; plain text without a terminal, with `--json`, `--color never` or `NO_COLOR`). Was: "the plain CLI uses clap only"; reversed by the owner in visual-refresh (V4, V5) | Rich widgets and one look across the TUI and the CLI. Termite stays out of the server crates and `rustdrive-client`, and the plain output stays the scripts' contract, so the young dependency cannot break a server or a script |
 | D11 | The web frontend is a SvelteKit 2 / Svelte 5 single-page app using MVVM | Same stack as the Pyloros console; view models hold the logic and are tested without a browser |
@@ -197,7 +197,7 @@ ai_insights(tenant_id, source_blob_id, state: ready|refused|failed|waiting, reas
             pipeline_version, provider_id, models[], truncated, input_tokens, output_tokens,
             retry_at, node_id, version_id, requested_by, created_at)
       -- one per content; the document is a blob of its own (random key, no locator); foreign
-      -- keys without cascade; the request is kept only while waiting; no content in the row
+      -- keys without cascade, ended only by drop_insights; the request is kept only while waiting; no content in the row
 ai_usage(tenant_id, day, files, input_tokens, output_tokens)
 metadata(node_id, namespace, doc JSONB, schema_id, updated_by, updated_at)   -- GIN index
 metadata_schemas(id, tenant_id, namespace, json_schema, version)
@@ -314,7 +314,7 @@ Scripted with the `cyberauth` CLI so every environment is reproducible:
 
 ## Encryption on by default
 
-Every blob is encrypted by Rustdrive before it reaches RustFS, and the same ciphertext is what goes to IPFS or Arweave. Plaintext leaves only through an authorized download or an explicit publish that needs `site.publish` or a storage permission plus a confirmation.
+Every blob is encrypted by Rustdrive before it reaches RustFS, and the same ciphertext is what goes to IPFS or Arweave. Plaintext leaves only through an authorized download or an explicit publish that needs `site.publish` or a storage permission plus a confirmation, or to the model gateway when a person asks for a file's [AI insights](ai.md) and the organization consented.
 
 ### Key hierarchy
 
@@ -654,6 +654,7 @@ Every mitigation is a commitment tied to a phase.
 | WASM hook escape or resource abuse | Separate hook-worker process, fuel + epoch deadline + memory limiter, no WASI FS, egress allowlist, admin-only install, audited | 5 |
 | Hostile picture exploits a decoder in the worker, which holds the keys | Pure-Rust decoders in a WebAssembly module with no imports, a fresh wasmtime instance per file with exact memory and time limits, the answer checked before it is stored; wasmtime on its long-term-support line with the advisory check failing CI; refusals recorded so a bad file is not decoded again; two decodes per shard; the off switch and the `ThumbnailRenderer` port to move decoding out of the process ([thumbnails](thumbnails.md)) | `thumbnails-previews` |
 | A thumbnail outlives the content it shows, or shows it to someone who may not read it | Same access check as a download (404 audited, 410 after a shred); one function ends thumbnails in the transaction that shreds or collects the content, foreign keys without cascade, a locked re-check at the job's commit, race tests, every deletion path registered; none through a capped share link | `thumbnails-previews` |
+| A file reaches a model gateway against somebody's will, or insights outlive it | Off by default; the organization's consent to one provider and notice, write access per file, never below a confidential folder; all checked again and audited in the transaction before each request; no name or identifier in a prompt; `drop_derived` ends insights with the content, race tests in every order, a marker test over logs, jobs, events and tables ([AI insights](ai.md)) | `ai-metadata-pipeline` |
 | Webhook SSRF and data leakage | HTTPS only, private-IP blocking after DNS resolution, per-tenant allowlist, authz re-check at delivery, IDs not content | 5 |
 | WebDAV Basic auth | TLS only, scoped and revocable app passwords with last-used tracking, rate limits, never the account password | 4 |
 | Anonymous file-request abuse | Rate limits, size and count caps, virus scan + pre-commit hooks before the owner sees files, expiry | 2 |

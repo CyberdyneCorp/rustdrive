@@ -41,25 +41,36 @@ fn limits(config: &Config) -> ThumbnailLimits {
     }
 }
 
-/// The renderer under the configured limits; `None` while thumbnails are off or the build
-/// embeds no decoder.
+/// The renderer of thumbnails; `None` while thumbnails are off or the build embeds no decoder.
 pub fn renderer(config: &Config) -> Option<Arc<WasmThumbnailRenderer>> {
-    if !config.thumbnails.enabled {
-        return None;
-    }
+    let enabled = config.thumbnails.enabled;
+    enabled.then(|| decoder(config)).flatten()
+}
+
+/// The renderer of the pictures the model gateway receives (ai-metadata-pipeline AI6): the same
+/// decoder and limits, whether or not thumbnails are on.
+pub fn picture_renderer(config: &Config) -> Option<Arc<WasmThumbnailRenderer>> {
+    let enabled = config.ai.enabled;
+    enabled.then(|| decoder(config)).flatten()
+}
+
+/// The decoder under the configured limits; `None` when the build embeds none.
+fn decoder(config: &Config) -> Option<Arc<WasmThumbnailRenderer>> {
     match compiled()?.with_limits(limits(config)) {
         Ok(renderer) => Some(Arc::new(renderer)),
         Err(err) => {
-            tracing::error!(error = %err, "thumbnails are off: the decoder does not take the limits");
+            tracing::error!(error = %err, "no picture is decoded: the decoder does not take the limits");
             None
         }
     }
 }
 
-/// `settings` with the decoder's version, which turns thumbnails on (TH12).
+/// `settings` with the decoder's version, which turns thumbnails on (TH12), and with whether
+/// pictures can be described.
 pub fn with_decoder(mut settings: Settings, config: &Config) -> Settings {
     use rustdrive_application::ports::ThumbnailRenderer as _;
     settings.thumbnails.decoder = renderer(config).map(|r| r.decoder_version());
+    settings.ai.pictures = picture_renderer(config).is_some();
     settings
 }
 
@@ -141,6 +152,18 @@ mod tests {
         let off = with_decoder(config.app_settings(), &config);
         assert_eq!(off.thumbnails.decoder, None, "off: no decoder is loaded");
         assert!(renderer(&config).is_none());
+    }
+
+    /// Describing pictures needs the module and its own switch, not the thumbnails'.
+    #[test]
+    fn pictures_are_described_without_thumbnails() {
+        let mut config = Config::default();
+        config.thumbnails.enabled = false;
+        let pictures = |config: &Config| with_decoder(config.app_settings(), config).ai.pictures;
+        assert!(!pictures(&config), "off: no decoder is loaded");
+        config.ai.enabled = true;
+        let embedded = rustdrive_thumbnails_wasmtime::embedded_module().is_some();
+        assert_eq!(pictures(&config), embedded);
     }
 
     #[test]

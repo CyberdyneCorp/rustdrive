@@ -308,7 +308,9 @@ The workers read the `retention.*` settings, and the API role `retention.shorten
 
 The `thumbnails.*` settings are read by every role: the API decides `hasThumbnail` and whether to queue a job, the worker decodes; set them alike on every node. At most two decodes run at once per shard, which `jobs.kinds.thumbnail.max_running` changes; each holds up to `thumbnails.memory_bytes` for at most `thumbnails.timeout_ms`.
 
-Set the `ai.*` settings alike on every node; only the worker needs the key and the models, because only it calls the gateway. An organization consents to one `ai.provider_id` and one `ai.provider_notice`, byte for byte. Changing either, even a comma, makes every consent lapse: nothing more is sent, and stored insights are hidden, until an administrator consents again. This release has the settings, the tables and the permission `drive.admin.ai`; describing files comes with a later one, so turning `ai.enabled` on has no effect yet.
+Set the `ai.*` settings alike on every node; only the worker needs the key and the models, because only it calls the gateway. An organization consents to one `ai.provider_id` and one `ai.provider_notice`, byte for byte. Changing either, even a comma, makes every consent lapse: nothing more is sent, and stored insights are hidden, until an administrator consents again. What is sent and kept is in [ai.md](ai.md). This release has the processing but no interface to it yet, so nobody can consent or ask, and turning `ai.enabled` on sends nothing.
+
+One `ai.process` job runs at a time per shard, which `jobs.kinds."ai.process".max_running` changes. It mostly waits for the gateway while it holds one of the worker's slots, so raise `jobs.concurrency` with it.
 
 ## Health and readiness
 

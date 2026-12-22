@@ -1,4 +1,5 @@
-//! Content small enough to hold whole in memory: a thumbnail, at most 256 KiB (thumbnails TH7).
+//! Content small enough to hold whole in memory: a thumbnail, at most 256 KiB (thumbnails TH7),
+//! or the document of AI insights, at most 1 MiB (AI pipeline AI8).
 //! It is encrypted in memory and stored with one `put`, without the staging step that content
 //! whose hash is unknown until its end needs, and read back whole.
 
@@ -9,15 +10,44 @@ use rustdrive_domain::{Blob, BlobId, BlobState, Timestamp};
 use super::{Dek, Header, WriteKeys, crypto_err, read_range};
 use crate::error::AppError;
 use crate::ports::BlobStore;
+use crate::ports::blob_store::ByteStream;
+
+/// Encrypts `plaintext` with a random key and stores it at a random object key of the tenant.
+/// Returns its blob `id`, not committed yet: the caller records it or deletes the object.
+pub async fn put_small(
+    store: &dyn BlobStore,
+    keys: &WriteKeys,
+    id: BlobId,
+    plaintext: &[u8],
+    at: Timestamp,
+) -> Result<Blob, AppError> {
+    let dek = WriteKeys::random_dek()?;
+    let header = keys.header()?;
+    let sealed = Bytes::from(seal(&dek, header.clone(), plaintext)?);
+    let object_key = keys.random_object_key()?;
+    let len = sealed.len() as u64;
+    let body: ByteStream = Box::pin(futures::stream::iter([Ok(sealed)]));
+    store.put(&object_key, body, len).await?;
+    let wrapped = keys.wrap_dek(&dek)?;
+    let size = plaintext.len() as u64;
+    Ok(small_blob(
+        keys,
+        (id, object_key),
+        &header,
+        wrapped,
+        size,
+        at,
+    ))
+}
 
 /// `plaintext` as a stored object: the header, then every segment.
-pub fn seal(dek: &Dek, header: Header, plaintext: &[u8]) -> Result<Vec<u8>, AppError> {
+fn seal(dek: &Dek, header: Header, plaintext: &[u8]) -> Result<Vec<u8>, AppError> {
     rustdrive_crypto::encrypt(dek, header, plaintext).map_err(crypto_err)
 }
 
 /// A new blob of `size` plaintext bytes sealed with `dek` under `header`, at `object_key`: a
 /// random key and no locator, so it never dedups (confidential), and no reference yet.
-pub fn small_blob(
+fn small_blob(
     keys: &WriteKeys,
     (id, object_key): (BlobId, String),
     header: &Header,

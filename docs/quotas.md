@@ -21,8 +21,9 @@ Not counted: metadata documents, labels, annotations, comments, hook outputs, IP
 Arweave archives (charged to tenant credits), published sites (they serve stored versions),
 events and audit rows, S3 multipart parts until the upload completes, and
 [thumbnails](thumbnails.md#encryption-and-lifetime): nobody uploaded them, and a view must not
-use up the viewer's quota, so making one changes no usage, also at the limit. They are stored
-blobs, so the physical figures include them. A crypto-shredded version keeps counting until it
+use up the viewer's quota, so making one changes no usage, also at the limit. The same holds for
+[AI insights](ai.md#limits), which have a limit of their own, files per organization and day. Both
+are stored blobs, so the physical figures include them. A crypto-shredded version keeps counting until it
 is deleted.
 
 ## Who it counts against: the uploader

@@ -188,6 +188,30 @@ groups:
           summary: "Automatic deletion has been paused on shard {{ $labels.shard }} for an hour"
           description: "retention.paused is true on a worker: nothing is purged, pruned or collected. Set it to false once the restored holds are checked."
 
+      # The model gateway (change ai-metadata-pipeline, AI15). Files wait for it, so the alert needs
+      # both gauges: a node that held files back and was not asked again since keeps its 0. A
+      # refused key holds files back too, and has its own alert below.
+      - alert: RustdriveAiGatewayDown
+        expr: min(rustdrive_ai_gateway_up) == 0 and max(rustdrive_ai_waiting) > 0
+        for: 15m
+        labels:
+          severity: warning
+        annotations:
+          summary: "Files have waited for the model gateway for 15 minutes"
+          description: "A worker holds files back because the gateway is down, busy or refuses the key; they are sent by themselves once it answers. See docs/ai.md, when the gateway is down."
+
+      # The gateway answered 401 or 403: no file is sent until an operator fixes ai.api_key. While
+      # files wait, a sample is sent about every 5 minutes, so the alert lasts as long as the fault.
+      - alert: RustdriveAiKeyRefused
+        expr: >-
+          sum(increase(rustdrive_ai_requests_total{outcome="key_refused"}[15m])) > 0
+          or (sum(rustdrive_ai_requests_total{outcome="key_refused"}) > 0 unless sum(last_over_time(rustdrive_ai_requests_total{outcome="key_refused"}[1h] offset 15m)))
+        labels:
+          severity: warning
+        annotations:
+          summary: "The model gateway refuses the key"
+          description: "Check ai.api_key and the key's rights at the gateway, then restart the workers. See docs/ai.md, when the gateway is down."
+
       # A node's dependency check fails (S10); /readyz answers 503 naming it. On a node that
       # exports rustdrive_shard_ready (or rustdrive_catalog_ready), its `shard:<id>` (or `catalog`)
       # check alerts below instead, once per shard across nodes; a node without them (one

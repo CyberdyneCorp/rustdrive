@@ -1,6 +1,6 @@
 {
   "db_name": "PostgreSQL",
-  "query": "SELECT tenant_id, source_blob_id, state, reason, blob_id, pipeline_version,\n                    provider_id, models, truncated, input_tokens, output_tokens, retry_at,\n                    node_id, version_id, requested_by, created_at\n             FROM ai_insights\n             WHERE state = 'waiting' AND retry_at <= $1\n               AND tenant_id IN (SELECT tenant_id FROM tenant_residency WHERE state = 'active')\n             ORDER BY retry_at, tenant_id, source_blob_id\n             LIMIT $2",
+  "query": "SELECT tenant_id, source_blob_id, state, reason, blob_id, pipeline_version,\n                    provider_id, models, truncated, input_tokens, output_tokens, retry_at,\n                    node_id, version_id, requested_by, created_at\n             FROM ai_insights\n             WHERE state = 'waiting' AND retry_at <= $1\n               AND tenant_id IN (SELECT tenant_id FROM tenant_residency WHERE state = 'active')\n               AND tenant_id IN (SELECT tenant_id FROM tenant_ai\n                                 WHERE provider_id = $3 AND notice_sha256 = $4\n                                   AND withdrawn_at IS NULL)\n             ORDER BY retry_at, tenant_id, source_blob_id\n             LIMIT $2",
   "describe": {
     "columns": [
       {
@@ -183,7 +183,9 @@
     "parameters": {
       "Left": [
         "Timestamptz",
-        "Int8"
+        "Int8",
+        "Text",
+        "Bytea"
       ]
     },
     "nullable": [
@@ -205,5 +207,5 @@
       false
     ]
   },
-  "hash": "ef74ec0e213bb46f16c8d91104bfd94e102285fa17d375037af750a711cbeab5"
+  "hash": "6b1be53880058da550f67fadf10fac4a4fc4cbe731e150b506f73489793dcfe2"
 }

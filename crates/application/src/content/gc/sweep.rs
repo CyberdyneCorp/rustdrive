@@ -14,7 +14,7 @@ use rustdrive_domain::{BlobState, Timestamp};
 use super::mark::claim_page;
 use super::report::{PassEnd, clear_gc_gauges, record_collected, record_revived};
 use super::{GcDeps, GcMode, GcReport};
-use crate::content::drop_thumbnails;
+use crate::content::drop_derived;
 use crate::error::AppError;
 use crate::jobs::SingletonTask;
 use crate::ports::blob_repo::GcBlob;
@@ -204,7 +204,7 @@ async fn collect_one(deps: &GcDeps, blob: &GcBlob, report: &mut GcReport) -> Res
     if !shared {
         deps.store.delete(&blob.object_key).await?;
     }
-    drop_thumbnails(tx.as_mut(), blob.tenant, &[blob.id]).await?;
+    drop_derived(tx.as_mut(), blob.tenant, &[blob.id]).await?;
     tx.blobs().finish_collection(blob.tenant, blob.id).await?;
     tx.commit().await?;
     report.collected += 1;

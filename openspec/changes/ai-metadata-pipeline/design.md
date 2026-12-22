@@ -77,6 +77,7 @@ If a later release is refused, its task groups and requirements move to their ow
 | Trashed files, old versions | No |
 
 - **Why write access:** sending a file out and spending the organization's allowance is more than reading it. People who can only read see the insights once they exist.
+- **Checked when they ask and again before each request:** a file may wait for days (AI15), or for months while the feature is off. The job asks the `AuthzPort` as the person who asked, by tenant and user alone, without a decision cache, and just before the transaction with the other last checks, since the answer may come over the network and that transaction holds locks. Lost access: nothing is sent and the waiting record is dropped. No answer: the file waits. No role in a token gives write access to a file, so nobody is refused for a missing role. Leaving the organization removes neither a drive's owner nor its members, so this check alone does not notice it.
 - **Why no file name:** insights belong to the content, which several files with different readers can share. A name in the prompt could surface in a summary that readers of another file see.
 - **A file that becomes confidential later** (flag set, or moved): its insights are hidden at once, because every read checks the ancestors, and the hourly `ai.sweep` drops those whose content no longer has an eligible file. What was already sent cannot be recalled; the consent screen says so.
 
@@ -224,6 +225,8 @@ For insights, `pipeline_version` covers prompts, parsers and limits. A new versi
 | The file's fault (damaged, no text, over a limit) | Recorded as `refused`, not tried again until a new `pipeline_version` |
 | Bad or empty answer | One retry with a larger output budget, then `failed` for an hour |
 | Gateway down, slow, 429 or 5xx | Recorded as `waiting` with a time (from `Retry-After` when given), and the job **ends**, so an outage neither fills the dead-letter list nor holds slots. After 5 in a row the process stops calling and lets one probe through per minute. `ai.sweep` queues what waits |
+| The person who asked lost write access (AI3) | Nothing is sent, the waiting record is dropped, and the job succeeds |
+| The authorization backend cannot answer | Nothing is sent; recorded as `waiting` like an outage, with the reason `gateway_down` that the table has for it, and logged by its real name |
 | 401 or 403 from the gateway | Stops everything and alerts: the key is wrong |
 | Worker killed | The lease expires. The third attempt sends nothing and records the failure |
 

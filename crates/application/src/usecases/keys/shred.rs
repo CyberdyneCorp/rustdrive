@@ -11,7 +11,7 @@ use rustdrive_domain::{
 use serde_json::Value;
 
 use super::{KeyManager, ShredTarget, active_kek, running_rotation, tenant_row};
-use crate::content::drop_thumbnails;
+use crate::content::drop_derived;
 use crate::error::AppError;
 use crate::ports::DeletionScope;
 use crate::retention::{Refusal, RefusedOperation, lock_deletions, recorded};
@@ -45,7 +45,8 @@ impl KeyManager {
         }
     }
 
-    /// Destroys the DEK of the blob behind `version`, and its thumbnails' (thumbnails TH8).
+    /// Destroys the DEK of the blob behind `version`, and those of everything made from it:
+    /// thumbnails (thumbnails TH8) and AI insights (AI pipeline AI10).
     /// Shredding a destroyed blob again changes nothing and records nothing.
     async fn shred_blob(
         &self,
@@ -69,7 +70,7 @@ impl KeyManager {
         lock.ensure_deletable(tx.as_mut(), scope, Deletion::Requested)
             .await?;
         tx.blobs().destroy(tenant, blob.id).await?;
-        drop_thumbnails(tx.as_mut(), tenant, &[blob.id]).await?;
+        drop_derived(tx.as_mut(), tenant, &[blob.id]).await?;
         let event = NewEvent::new(tenant, EventKind::KeyDekShredded, Some(actor.clone()))
             .node_id(version.node)
             .field("version", version.id.to_string())
@@ -80,7 +81,8 @@ impl KeyManager {
 
     /// Destroys every KEK version of `tenant` and activates a fresh one, so all existing
     /// content is unreadable and new uploads still work. A running rotation fails. Thumbnails
-    /// need nothing more: their keys are wrapped by the same KEKs (thumbnails TH8).
+    /// and AI insights need nothing more: their keys are wrapped by the same KEKs (thumbnails
+    /// TH8, AI pipeline AI10).
     async fn shred_tenant(&self, tenant: TenantId, actor: &SubjectId) -> Result<(), AppError> {
         let mut tx = self.uow.begin().await?;
         let row = tenant_row(tx.tenants(), tenant).await?;

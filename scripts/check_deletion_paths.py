@@ -14,8 +14,9 @@ A site is written `<file>::<function> <what>`, with ` xN` when the function does
 - `.<method>`       a call that deletes rows or keys: the repositories' delete_nodes,
                     delete_subtree, destroy, set_kek_state, the functions every delete of a
                     subtree goes through (delete_subtree_rows, remove_part, remove_quarantined,
-                    commit_part, delete_trash_root), and drop_thumbnails, which ends the
-                    thumbnails of content (thumbnails TH8)
+                    commit_part, delete_trash_root), and drop_derived, drop_thumbnails and
+                    drop_insights, which end what was derived from content (thumbnails TH8,
+                    ai-metadata-pipeline AI10)
 - `<receiver>.delete`  a repository's or a blob store's delete, by what it is called on
 - `cascade:<table>` a foreign key by which one of the six tables loses rows ON DELETE CASCADE
                     (in a migration: `<file> cascade:<table>`)
@@ -61,7 +62,7 @@ ERASES = {
 }
 CALL = re.compile(
     r"(?:\.\s*(delete_nodes|delete_subtree|destroy|set_kek_state|commit_part|delete_trash_root)"
-    r"|(?<!fn )\b(delete_subtree_rows|remove_part|remove_quarantined|drop_thumbnails))\s*\("
+    r"|(?<!fn )\b(delete_subtree_rows|remove_part|remove_quarantined|drop_thumbnails|drop_insights|drop_derived))\s*\("
 )
 DELETE_CALL = re.compile(r"(\w+(?:\(\))?)\s*\.\s*delete\s*\(")
 MOVE_CALL = re.compile(r"\.\s*(move_subtree|restore_subtree)\s*\(")

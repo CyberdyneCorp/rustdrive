@@ -4,7 +4,8 @@
 //! Tenant X gets every kind of row a singleton or job claim acts on: trash past retention, a
 //! version past its policy, a quarantined file, expired uploads, DAV locks, S3 multipart uploads, parts and orphans, old
 //! events, webhook deliveries and hook runs, expired idempotency keys and confirmation tokens,
-//! orphaned IPFS pins and Arweave archives, a published IPFS site, anchoring on, a
+//! orphaned IPFS pins and Arweave archives, a published IPFS site, anchoring on, insights of a
+//! withdrawn consent, a
 //! zero-refcount blob past the grace period, a blob being collected, an orphan object, pending
 //! and delivered outbox entries, unchained audited events and queued, running and dead jobs of
 //! every kind. Then X is set `importing`, `departed` and `fenced` in turn; each time every
@@ -62,6 +63,7 @@ use rustdrive_application::publishing::Publishing;
 use rustdrive_application::quota::{
     OperatorPlans, PlanSync, ReconcileSettings, SyncSettings, UsageReconcile,
 };
+use rustdrive_application::usecases::ai::AiSweep;
 use rustdrive_application::usecases::anchoring::{AnchorPorts, AnchorScan, AnchorSettings};
 use rustdrive_application::usecases::arweave::reconcile::ArchiveReconcile;
 use rustdrive_application::usecases::arweave::upload::ArchiveJobPorts;
@@ -208,6 +210,7 @@ async fn shard_bound_work_leaves_a_tenant_the_shard_does_not_hold_alone() {
         "audit_anchors",
         "tenant_quotas",
         "tenant_usage",
+        "ai_insights",
     ] {
         assert!(changed.contains(table), "active: {table} did not change");
     }
@@ -220,7 +223,7 @@ async fn shard_bound_work_leaves_a_tenant_the_shard_does_not_hold_alone() {
 /// The singletons that list in one transaction and write each item in another, with what the
 /// item's write changes once X is `active` again, and how many listing transactions come before
 /// the first write (`audit.verify` lists through its progress port, not a transaction).
-const LIST_THEN_WRITE: [(&str, &str, usize); 11] = [
+const LIST_THEN_WRITE: [(&str, &str, usize); 12] = [
     // What a delete in parts left purging, then what has expired.
     ("trash.purge", "nodes", 2),
     // The tenants with a version rule, then X's files.
@@ -234,6 +237,7 @@ const LIST_THEN_WRITE: [(&str, &str, usize); 11] = [
     ("audit.verify", "audit_verify_progress", 0),
     ("quotas.plan_sync", "tenant_quotas", 1),
     ("usage.reconcile", "tenant_usage", 1),
+    ("ai.sweep", "ai_insights", 1),
 ];
 
 #[tokio::test]
@@ -775,6 +779,15 @@ const SEED_ROWS: &[&str] = &[
             'alice', 'bafybeigdyrzt5sfp7udm7hu76uh7y26nf3efuylqabf3oclgtqy55fbzdi'
      FROM nodes WHERE tenant_id = $1 AND name = 'site'",
     "INSERT INTO audit_anchoring (tenant_id, enabled, interval_minutes) VALUES ($1, true, 15)",
+    // What is known about `kept.txt`, whose organization withdrew its consent.
+    "INSERT INTO tenant_ai (tenant_id, provider_id, notice_sha256, consented_by, consented_at,
+                            withdrawn_by, withdrawn_at)
+     VALUES ($1, 'gateway', sha256('n'::bytea), 'alice', now(), 'alice', now())",
+    "INSERT INTO ai_insights (tenant_id, source_blob_id, state, reason, pipeline_version,
+                              provider_id, retry_at)
+     SELECT $1, v.blob_id, 'failed', 'error', 1, 'gateway', now()
+     FROM nodes n JOIN versions v ON v.tenant_id = n.tenant_id AND v.id = n.current_version_id
+     WHERE n.tenant_id = $1 AND n.name = 'kept.txt'",
     // A delivered outbox entry past the prune's retention; the seed's own entries are pending
     // and old enough for the relay.
     "INSERT INTO relationship_outbox (tenant_id, payload, objects, state, delivered_at,
@@ -963,6 +976,12 @@ fn singletons(w: &World) -> Vec<Arc<dyn SingletonTask>> {
             uow.clone(),
             clock.clone(),
             settings.hooks.run_retention,
+        )),
+        Arc::new(AiSweep::new(
+            uow.clone(),
+            clock.clone(),
+            s.ids.clone(),
+            settings.ai.clone(),
         )),
         Arc::new(ConfirmationPurge::new(uow, clock)),
         Arc::new(BlobGc::new(gc.clone())),
