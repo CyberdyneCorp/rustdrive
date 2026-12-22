@@ -13,6 +13,7 @@
 
 use rustdrive_client::Client;
 use rustdrive_client::follow::{CursorFile, FollowError, Follower};
+use rustdrive_client::plain_text::escape_json;
 use rustdrive_client::types::changes::{Change, ListChangesQuery};
 use serde::Serialize;
 use uuid::Uuid;
@@ -219,8 +220,9 @@ impl Follow {
 fn print_batch(batch: &[Change], output: Output, io: &mut Io<'_>) -> Result<(), Failure> {
     for change in batch {
         let text = if output.json {
-            serde_json::to_string(change)
-                .map_err(|e| Failure::new(Exit::Failure, format!("cannot encode JSON: {e}")))?
+            let json = serde_json::to_string(change)
+                .map_err(|e| Failure::new(Exit::Failure, format!("cannot encode JSON: {e}")))?;
+            escape_json(&json)
         } else {
             human(change, output)
         };
@@ -329,6 +331,26 @@ mod tests {
             "driveId": null, "actor": "alice", "at": "2026-12-05T10:00:00Z", "fields": fields
         }))
         .unwrap()
+    }
+
+    #[test]
+    fn a_followed_change_escapes_hidden_characters_in_its_json() {
+        let change = change(&serde_json::json!({"name": "\u{202e}fdp.exe\u{9b}2J"}));
+        let (mut out, mut err, mut input) = (Vec::new(), Vec::new(), std::io::empty());
+        let mut io = Io {
+            out: &mut out,
+            err: &mut err,
+            input: &mut input,
+            interactive: false,
+        };
+        let output = Output {
+            json: true,
+            ..Output::default()
+        };
+        print_batch(std::slice::from_ref(&change), output, &mut io).unwrap();
+        let printed = String::from_utf8(out).unwrap();
+        assert!(printed.contains(r"\u202efdp.exe\u009b2J"), "{printed:?}");
+        assert_eq!(serde_json::from_str::<Change>(&printed).unwrap(), change);
     }
 
     #[test]
