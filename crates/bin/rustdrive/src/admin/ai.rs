@@ -165,9 +165,10 @@ fn render_settings(ai: &AiConfig) -> String {
     if !ai.enabled {
         return "ai insights: off (ai.enabled)\n".into();
     }
-    let transport = match ai.settings().encrypted_transport {
-        true => "encrypted",
-        false => "NOT encrypted (http://)",
+    let transport = if ai.settings().encrypted_transport {
+        "encrypted"
+    } else {
+        "NOT encrypted (http://)"
     };
     let missing = match ai.missing(true, true) {
         missing if missing.is_empty() => "none".to_owned(),

@@ -1,8 +1,8 @@
 //! `Idempotency-Key` on JSON create requests (decision A14).
 //!
 //! A `POST` with a JSON body and an `Idempotency-Key` header is eligible; uploads
-//! (`uploadType=…`), tus requests and every other method pass through as if the header were
-//! absent. For an eligible request the middleware authenticates the caller (keys are scoped to
+//! (`uploadType=…`), tus requests, AI insights and every other method pass through as if the
+//! header were absent. For an eligible request the middleware authenticates the caller (keys are scoped to
 //! tenant and caller; a read-only token is refused with 403 `insufficient_scope` before any
 //! lookup), hashes method, path, query and body, and claims the key:
 //!

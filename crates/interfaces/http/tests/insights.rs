@@ -425,7 +425,7 @@ async fn limits_answer_429_with_retry_after() {
         last = api.ask(&file).await;
     }
     last.assert_problem(429, "rate_limited");
-    assert!(!last.header("retry-after").is_empty());
+    assert!(last.headers.contains_key("retry-after"));
 }
 
 #[tokio::test]
@@ -510,8 +510,8 @@ async fn files_say_whether_the_caller_may_ask() {
     assert_eq!(Api::flags(&listed["files"]), expected);
     let found = api.get("/v1/files?q=name%20~%20%22t%22", ALICE).await;
     let found = Api::flags(&found.json()["files"]);
-    assert_eq!(found["letter.txt"], true, "{found:?}");
-    assert_eq!(found["hidden.txt"], false, "{found:?}");
+    assert!(found["letter.txt"], "{found:?}");
+    assert!(!found["hidden.txt"], "{found:?}");
 
     let one = |node: &Node| format!("/v1/files/{}", node.id);
     for (node, flag) in [(&letter, true), (&archive, false), (&hidden, false)] {
@@ -688,6 +688,7 @@ async fn while_the_operator_has_it_off_a_consent_can_only_be_withdrawn() {
 
     let mut api = api().await;
     api.world.services.settings.ai.enabled = false;
+    api.get(ADMIN_AI, ADMIN).await.assert_problem(404, "ai_off");
     api.put_ai(consent(&hash))
         .await
         .assert_problem(404, "ai_off");

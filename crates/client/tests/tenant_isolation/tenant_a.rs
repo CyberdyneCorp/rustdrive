@@ -124,7 +124,6 @@ impl TenantA {
         let (link, request, group) = sharing_objects(alice, admin, file, folder).await;
         let label = metadata_objects(alice, admin, file).await;
         let hold = retention_objects(admin, file, folder).await;
-        insights_asked_for(alice, admin, file).await;
         let rotation = admin.rotate_keys().await.unwrap().id;
         // Last: the audit chain takes in every event above.
         let job = stack.seed_admin_data().await;
@@ -312,9 +311,11 @@ async fn sharing_objects(
     (link, request, group)
 }
 
-/// A's phase-3 objects: the `legal.contract` schema and [`LABEL`] on `file`; returns the label.
+/// What A knows about `file`: the `legal.contract` schema, insights asked for, and [`LABEL`];
+/// returns the label.
 async fn metadata_objects(alice: &Client, admin: &Client, file: Uuid) -> Uuid {
     register_schema(admin).await;
+    insights_asked_for(alice, admin, file).await;
     labeled(alice, file).await
 }
 

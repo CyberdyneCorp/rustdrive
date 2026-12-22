@@ -75,7 +75,7 @@ A `POST` with a JSON body may carry `Idempotency-Key` (1 to 255 visible ASCII ch
 - A retry while the first request is still running answers **409** `conflict` with `Retry-After: 1`; the effect happens once.
 - The same key with a different request answers **422** `idempotency_mismatch`.
 - Error responses, non-JSON responses and responses over 64 KiB are not stored and free the key, so a failed request can be retried with its key.
-- Simple uploads (`uploadType=media`) and tus requests (`/v1/uploads`) ignore the header (decision A14).
+- Simple uploads (`uploadType=media`) and tus requests (`/v1/uploads`) ignore the header (decision A14). So does `/v1/files/{fileId}/insights`, whose answers must not be stored ([insights.md](insights.md)).
 
 The handler runs to completion and its response is stored even if the client disconnects. If the process dies mid-request, the reservation lapses after 5 minutes (`CLAIM_LEASE`) and the key can be used again. Expired keys and lapsed reservations are deleted by `IdempotencyStore::purge_expired`.
 
