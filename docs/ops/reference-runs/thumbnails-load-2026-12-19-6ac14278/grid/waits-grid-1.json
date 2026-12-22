@@ -1,0 +1,3 @@
+[{"kind":"thumbnail","jobs":500,"p50":29.469,"p95":55.207,"max":58.002}, 
+ {"kind":"virus_scan","jobs":274,"p50":0.545,"p95":0.983,"max":1.018}, 
+ {"kind":"webhook.deliver","jobs":1114,"p50":0.720,"p95":1.001,"max":1.032}]

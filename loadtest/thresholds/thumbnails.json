@@ -1,0 +1,15 @@
+{
+  "name": "thumbnails",
+  "description": "200 concurrent uploads of files named .jpg (so each qualifies for a thumbnail) into one organization (thumbnails task 6.2), run with thumbnails on and off by loadtest/local/thumbnail-load.sh. The p95 of the two is compared; here only errors fail a run.",
+  "thresholds": {
+    "max_5xx": 0,
+    "max_failed_checks": 0
+  },
+  "load": {
+    "quota_uploads": { "vus": 200, "duration": "60s" }
+  },
+  "seed": {
+    "upload_kib": 16,
+    "upload_ext": "jpg"
+  }
+}

@@ -8,7 +8,7 @@ Release 1 is groups 1 to 6, release 2 group 7. **Wave A:** groups 1 and 2 in par
 - [x] 1.2 Guest crate outside the workspace with its own lock file: JPEG, PNG, WebP and GIF by signature, header check, orientation, sRGB, white background, 512 px JPEG; verify the built module has zero imports, and golden tests for each format, all eight orientations, a Display P3 and a CMYK JPEG, transparency, a picture smaller than 512 px, and an output without EXIF or GPS
 - [x] 1.3 Adapter `thumbnails-wasmtime` implementing `ThumbnailRenderer`: fresh instance per file, memory and time limits, streamed input, checked output; verify one test per limit, a module that loops forever stopped within a second of its deadline, a module that returns junk refused, and 500 mutated and truncated samples that each end in a picture or a reason
 - [x] 1.4 Measure the table of the design in the Coolify image limited to 2 CPUs; verify the results in `docs/ops/reference-runs/`, and that a 12 MP JPEG takes under 1 s, or revisit TH6 with the owner
-- [ ] 1.5 Build: `build.rs` embeds the module, the Dockerfile and CI build it, an image without it fails to build; `scripts/check_advisories.py` covers the guest's lock file; verify both image architectures make a thumbnail, and a plain `cargo build` starts with thumbnails off and a log line
+- [x] 1.5 Build: `build.rs` embeds the module, the Dockerfile and CI build it, an image without it fails to build; `scripts/check_advisories.py` covers the guest's lock file; verify both image architectures make a thumbnail, and a plain `cargo build` starts with thumbnails off and a log line
 - [x] 1.6 Docs: `docs/thumbnails.md` (formats, limits, the sandbox and what it does not protect against), `docs/ci.md`
 
 ## 2. Schema, domain and ports
@@ -49,10 +49,10 @@ Release 1 is groups 1 to 6, release 2 group 7. **Wave A:** groups 1 and 2 in par
 
 ## 6. Release 1 gate
 
-- [ ] 6.1 Fenced and online moves of a tenant with ready, refused and pending thumbnails; verify checksums, pictures served and a shred dropping them on the destination, and the departed purge finishing
-- [ ] 6.2 Load: an upload benchmark with and without the feature, and a folder of 500 photos opened during a virus scan and webhook deliveries; verify uploads within 2 % and no other job kind waiting longer than before, recorded in `docs/ops/reference-runs/`
-- [ ] 6.3 Small installation: the Coolify compose file unchanged, started from the new image; verify a photo's thumbnail, the off switch and the purge, and document memory in `docs/ops/coolify.md`
-- [ ] 6.4 `docs/architecture.md` (decision log, data model, risk register) and ROADMAP (backlog item, capability map); formatting, lints, complexity, all tests and gates, and `openspec validate --all --strict` pass
+- [x] 6.1 Fenced and online moves of a tenant with ready, refused and pending thumbnails; verify checksums, pictures served and a shred dropping them on the destination, and the departed purge finishing
+- [ ] 6.2 Load: an upload benchmark with and without the feature, and a folder of 500 photos opened during a virus scan and webhook deliveries; verify uploads within 2 % and no other job kind waiting longer than before, recorded in `docs/ops/reference-runs/`. Run once on 19 December 2026 ([results](../../../docs/ops/reference-runs/thumbnails-load-2026-12-19-6ac14278/results.md)): no cost seen, but rounds spread 2.1 to 4.6 s on a shared laptop, too wide to show 2 %, and `virus_scan` waited longer in one of three rounds. Open until repeated on a quiet 2-CPU amd64 host
+- [x] 6.3 Small installation: the Coolify compose file unchanged, started from the new image; verify a photo's thumbnail, the off switch and the purge, and document memory in `docs/ops/coolify.md`
+- [x] 6.4 `docs/architecture.md` (decision log, data model, risk register) and ROADMAP (backlog item, capability map); formatting, lints, complexity, all tests and gates, and `openspec validate --all --strict` pass
 
 ## 7. Release 2: PDF first page
 
