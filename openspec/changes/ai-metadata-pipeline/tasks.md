@@ -24,16 +24,16 @@
 
 ## 3. Consent, processing and deletion (wave B)
 
-- [ ] 3.1 Consent and withdrawal; verify the denied cases, a lapse after a changed provider or notice, and that withdrawal hides at once and then deletes
-- [ ] 3.2 Request, read and delete use cases; verify the authorization matrix (no access, viewer, editor, confidential, quarantined, trashed, shredded), one job per content, and that a prompt contains no name, path or identifier
-- [ ] 3.3 The `ai.process` job: read, record the transfer, send, check, encrypt, commit under the locks of AI10; verify with fakes every row of AI15's table, the audit entry before the send, and nothing sent by the last attempt
-- [ ] 3.4 `drop_derived` and `drop_insights`, called by the blob shred and GC; verify no row and no readable key remain, rotation re-wraps, usage is unchanged, and thumbnails still go
-- [ ] 3.5 Races (Postgres): blob shred, tenant shred, delete with GC, withdrawal and a folder made confidential, each while the gateway answers; verify nothing readable remains in any order
-- [ ] 3.6 `scripts/deletion_paths.toml` (P15, P16, P18 extended; P34 to P36) and `drop_derived` added to `check_deletion_paths.py`; verify its unit tests fail on an unregistered call and `deletion_paths.rs` has a case per new row, held content included
-- [ ] 3.7 `ai.sweep`, limits, `ai_usage`; verify an hour's outage recovers without dead letters, and that a second tenant is served while the first is at its limit
-- [ ] 3.8 The marker test of AI16 over logs, jobs, events, errors and every table; verify it fails when a log line with the answer is added
-- [ ] 3.9 Metrics contract, recording, dashboard row, alerts (gateway down, key refused); verify the contract and scrape tests
-- [ ] 3.10 Docs: `docs/ai.md`, `docs/privacy.md` (what leaves, what shredding does not reach), `docs/keys.md`, `docs/retention.md`, `docs/quotas.md`, `docs/ops/gc.md`
+- [x] 3.1 Consent and withdrawal; verify the denied cases, a lapse after a changed provider or notice, and that withdrawal hides at once and then deletes
+- [x] 3.2 Request, read and delete use cases; verify the authorization matrix (no access, viewer, editor, confidential, quarantined, trashed, shredded), one job per content, and that a prompt contains no name, path or identifier
+- [x] 3.3 The `ai.process` job: read, record the transfer, send, check, encrypt, commit under the locks of AI10; verify with fakes every row of AI15's table, the audit entry before the send, and nothing sent by the last attempt
+- [x] 3.4 `drop_derived` and `drop_insights`, called by the blob shred and GC; verify no row and no readable key remain, rotation re-wraps, usage is unchanged, and thumbnails still go
+- [x] 3.5 Races (Postgres): blob shred, tenant shred, delete with GC, withdrawal and a folder made confidential, each while the gateway answers; verify nothing readable remains in any order
+- [x] 3.6 `scripts/deletion_paths.toml` (P15, P16, P18 extended; P34 to P36) and `drop_derived` added to `check_deletion_paths.py`; verify its unit tests fail on an unregistered call and `deletion_paths.rs` has a case per new row, held content included
+- [x] 3.7 `ai.sweep`, limits, `ai_usage`; verify an hour's outage recovers without dead letters, and that a second tenant is served while the first is at its limit
+- [x] 3.8 The marker test of AI16 over logs, jobs, events, errors and every table; verify it fails when a log line with the answer is added
+- [x] 3.9 Metrics contract, recording, dashboard row, alerts (gateway down, key refused); verify the contract and scrape tests
+- [x] 3.10 Docs: `docs/ai.md`, `docs/privacy.md` (what leaves, what shredding does not reach), `docs/keys.md`, `docs/retention.md`, `docs/quotas.md`, `docs/ops/gc.md`
 
 ## 4. Interfaces (wave C)
 

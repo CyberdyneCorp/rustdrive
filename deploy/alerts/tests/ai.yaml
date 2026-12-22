@@ -1,0 +1,74 @@
+# promtool test rules: the model gateway's alerts (change ai-metadata-pipeline, AI15).
+rule_files:
+  - ../rules.yaml
+
+evaluation_interval: 1m
+
+tests:
+  - name: files that wait for a gateway that is down fire after 15 minutes, until it answers
+    interval: 1m
+    input_series:
+      - series: 'rustdrive_ai_gateway_up{instance="worker-0"}'
+        values: '1x5 0x30 1x20'
+      # The other worker was not asked since.
+      - series: 'rustdrive_ai_gateway_up{instance="worker-1"}'
+        values: '1x60'
+      - series: 'rustdrive_ai_waiting{instance="worker-0"}'
+        values: '0x5 7x30 0x20'
+      - series: 'rustdrive_ai_waiting{instance="worker-1"}'
+        values: '0x60'
+    alert_rule_test:
+      - eval_time: 20m
+        alertname: RustdriveAiGatewayDown
+        exp_alerts: []
+      - eval_time: 22m
+        alertname: RustdriveAiGatewayDown
+        exp_alerts:
+          - exp_labels:
+              severity: warning
+            exp_annotations:
+              summary: "Files have waited for the model gateway for 15 minutes"
+              description: "A worker holds files back because the gateway is down, busy or refuses the key; they are sent by themselves once it answers. See docs/ai.md, when the gateway is down."
+      - eval_time: 40m
+        alertname: RustdriveAiGatewayDown
+        exp_alerts: []
+
+  - name: a gateway nobody waits for does not fire
+    interval: 1m
+    input_series:
+      - series: 'rustdrive_ai_gateway_up{instance="worker-0"}'
+        values: '0x60'
+      - series: 'rustdrive_ai_waiting{instance="worker-0"}'
+        values: '0x60'
+    alert_rule_test:
+      - eval_time: 50m
+        alertname: RustdriveAiGatewayDown
+        exp_alerts: []
+
+  - name: a refused key fires at once and as long as samples are refused
+    interval: 1m
+    input_series:
+      - series: 'rustdrive_ai_requests_total{operation="describe_text", outcome="key_refused", instance="worker-0"}'
+        values: '0x5 1x60'
+      - series: 'rustdrive_ai_requests_total{operation="probe", outcome="key_refused", instance="worker-0"}'
+        values: '0x10 1x4 2x4 3x50'
+      - series: 'rustdrive_ai_requests_total{operation="probe", outcome="unreachable", instance="worker-0"}'
+        values: '0+1x60'
+    alert_rule_test:
+      - eval_time: 5m
+        alertname: RustdriveAiKeyRefused
+        exp_alerts: []
+      - eval_time: 7m
+        alertname: RustdriveAiKeyRefused
+        exp_alerts: &refused
+          - exp_labels:
+              severity: warning
+            exp_annotations:
+              summary: "The model gateway refuses the key"
+              description: "Check ai.api_key and the key's rights at the gateway, then restart the workers. See docs/ai.md, when the gateway is down."
+      - eval_time: 30m
+        alertname: RustdriveAiKeyRefused
+        exp_alerts: *refused
+      - eval_time: 45m
+        alertname: RustdriveAiKeyRefused
+        exp_alerts: []

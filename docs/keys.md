@@ -47,8 +47,8 @@ Irreversible. Nothing is restored from a backup of the database alone: the plain
 
 | Target | Request | CLI | Effect |
 | --- | --- | --- | --- |
-| One blob | `{"target": "blob", "versionId": "<id>"}` | `shred --tenant <org> --version-id <id>` | The blob behind the version loses its wrapped DEK and its dedup locator and is marked `destroyed`. Every version sharing that blob is unreadable. Its [thumbnail](thumbnails.md#encryption-and-lifetime) is dropped in the same transaction: the record goes and the picture's key is destroyed. Shredding it again is a no-op (no second event). An unknown version is 404. |
-| The tenant | `{"target": "tenant", "confirmTenantId": "<caller's tenant id>"}` | `shred --tenant <org> --all --confirm <org>` | Every KEK version is destroyed (its wrapped bytes erased) and a fresh KEK becomes active. All existing content is unreadable, thumbnails included (their keys are wrapped by the same KEKs); new uploads keep working. A running rotation is marked failed. A missing or wrong confirmation is 400. |
+| One blob | `{"target": "blob", "versionId": "<id>"}` | `shred --tenant <org> --version-id <id>` | The blob behind the version loses its wrapped DEK and its dedup locator and is marked `destroyed`. Every version sharing that blob is unreadable. Its [thumbnail](thumbnails.md#encryption-and-lifetime) and [AI insights](ai.md#storage-and-lifetime) are dropped in the same transaction: the records go and the keys of the picture and the document are destroyed. Shredding it again is a no-op (no second event). An unknown version is 404. |
+| The tenant | `{"target": "tenant", "confirmTenantId": "<caller's tenant id>"}` | `shred --tenant <org> --all --confirm <org>` | Every KEK version is destroyed (its wrapped bytes erased) and a fresh KEK becomes active. All existing content is unreadable, thumbnails and AI insights included (their keys are wrapped by the same KEKs); new uploads keep working. A running rotation is marked failed. A missing or wrong confirmation is 400. |
 
 ### Legal holds
 
@@ -67,7 +67,9 @@ Shredding never deletes stored objects. Without its key the ciphertext is unread
 
 A rotation that meets a blob whose own KEK was destroyed marks that blob destroyed instead of re-wrapping it.
 
-A thumbnail being made while its content is shredded is not kept: the `thumbnail` job's commit locks the content's blob row and the KEKs that wrap its key and the picture's, and stores the picture only while none of them is shredded; otherwise it deletes the picture's object. Rotation re-wraps thumbnails' keys like any other blob's.
+A thumbnail being made while its content is shredded is not kept: the `thumbnail` job's commit locks the content's blob row and the KEKs that wrap its key and the picture's, and stores the picture only while none of them is shredded; otherwise it deletes the picture's object. The `ai.process` job does the same for AI insights, and holds the organization's consent as well. Rotation re-wraps the keys of thumbnails and insights like any other blob's.
+
+A shred does not reach what a model gateway received earlier ([privacy.md](privacy.md#erasure-right-to-be-forgotten)).
 
 ## Tests
 

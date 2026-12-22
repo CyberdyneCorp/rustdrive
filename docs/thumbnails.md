@@ -48,7 +48,7 @@ The memory limit is exact: the sandbox's linear memory cannot grow past it, and 
 
 ## The larger picture
 
-The same renderer makes a picture of at most 2,048 px a side for the AI metadata pipeline (`openspec/changes/ai-metadata-pipeline`, AI6): what a model is sent instead of the file, so no EXIF, GPS position or other metadata leaves with it. The decoder, its limits and the checks are those of a thumbnail; only the size limit of the answer differs, 4 MiB instead of 256 KiB. An answer above that ends as `crashed`: only pictures close to random noise get there, a page scanned at 300 dpi takes about 0.6 MB. The picture is never stored. Nothing asks for it yet. A 12-megapixel JPEG took 0.28 s and 51 MiB in the server image on a busy laptop; [the measurements](ops/reference-runs/README.md#pictures-for-a-model) give the rest.
+The same renderer makes a picture of at most 2,048 px a side for the AI metadata pipeline (`openspec/changes/ai-metadata-pipeline`, AI6): what a model is sent instead of the file, so no EXIF, GPS position or other metadata leaves with it. The decoder, its limits and the checks are those of a thumbnail; only the size limit of the answer differs, 4 MiB instead of 256 KiB. An answer above that ends as `crashed`: only pictures close to random noise get there, a page scanned at 300 dpi takes about 0.6 MB. The picture is never stored. The `ai.process` job asks for it ([ai.md](ai.md#what-is-sent)), also while `thumbnails.enabled` is `false`. A 12-megapixel JPEG took 0.28 s and 51 MiB in the server image on a busy laptop; [the measurements](ops/reference-runs/README.md#pictures-for-a-model) give the rest.
 
 ## The sandbox
 
@@ -96,7 +96,7 @@ The job reads the content, decodes it with no transaction open, encrypts the pic
 
 A picture is an ordinary blob of the tenant: a random key wrapped by the tenant's KEK, a random object name and no dedup locator, so nothing outside the database shows that two files are identical, and confidential folders' thumbnails are never shared. Key rotation re-wraps it like any blob. It is not counted in anyone's quota; the operators' physical bytes include it ([quotas.md](quotas.md#what-counts)).
 
-One function ends thumbnails, `drop_thumbnails` in `crates/application/src/content/accounting.rs`: it deletes the record, destroys the picture's key and releases its one reference, in the transaction of the change that ends the content:
+One function ends thumbnails, `drop_thumbnails` in `crates/application/src/content/accounting.rs` (paths that end the content call it through `drop_derived`, which ends [AI insights](ai.md) too): it deletes the record, destroys the picture's key and releases its one reference, in the transaction of the change that ends the content:
 
 | When | What happens |
 | --- | --- |

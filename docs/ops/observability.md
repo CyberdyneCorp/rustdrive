@@ -207,6 +207,11 @@ dashboards and alerts may name only metrics listed there (`scripts/check_metrics
 | `rustdrive_thumbnails_made_total` | counter | `outcome` | worker |
 | `rustdrive_thumbnail_duration_seconds` | histogram | | worker (after a decode) |
 | `rustdrive_thumbnail_requests_total` | counter | `result` | api |
+| `rustdrive_ai_requests_total` | counter | `operation`, `outcome` | worker |
+| `rustdrive_ai_request_duration_seconds` | histogram | `operation` | worker (after a request to the model gateway) |
+| `rustdrive_ai_tokens_total` | counter | `operation`, `direction` | worker |
+| `rustdrive_ai_waiting` | gauge | | worker (the holder of `ai.sweep`; 0 elsewhere) |
+| `rustdrive_ai_gateway_up` | gauge | | worker with `ai.enabled` |
 | `rustdrive_db_pool_connections` | gauge | `pool`, `state`, `shard` | api, s3, dav, mcp, worker |
 | `rustdrive_ready` | gauge | `dependency` | every role |
 | `rustdrive_audit_verify_failures_total` | counter | `reason` | worker |
@@ -247,7 +252,7 @@ Grafana dashboards (JSON, Prometheus data source) are in
 | File | Title | Shows |
 | --- | --- | --- |
 | `api.json` | Rustdrive / API | Requests by role and status, 5xx ratio, top routes, requests by node, folder listing p50/p99 against the 150 ms target, p99 by route, SSE streams, database pools, readiness |
-| `workers.json` | Rustdrive / Workers | Singleton holders per task, webhook deliveries and auto-disables, hook runs, durations, fuel and unavailability, audit verify failures, thumbnail decodes by outcome and duration, thumbnail requests by answer |
+| `workers.json` | Rustdrive / Workers | Singleton holders per task, webhook deliveries and auto-disables, hook runs, durations, fuel and unavailability, audit verify failures, thumbnail decodes by outcome and duration, thumbnail requests by answer, model gateway requests by outcome and duration, files waiting for it, tokens |
 | `storage.json` | Rustdrive / Storage throughput | Download and upload throughput by interface and by node, 24 h volume |
 | `authz.json` | Rustdrive / Authorization | Backend check duration and rate, decision-cache hit ratio, replica reads |
 | `jobs.json` | Rustdrive / Job queue | Ready, oldest ready and running jobs by kind, finished jobs by outcome, dead letters |
@@ -281,6 +286,8 @@ Prometheus rules are in [`deploy/alerts/rules.yaml`](../../deploy/alerts/rules.y
 | `RustdriveUsageDriftRecurring` | the reconcile corrected 3 or more counters of one scope in a day | warning | the `usage.corrected` events; a write path missing its accounting (`../quotas.md`) |
 | `RustdriveRetentionClockSkew` | a shard's database clock and a worker's differ by more than 300 s (`retention.max_clock_skew_seconds`; keep them equal) for 1 min; nothing is deleted automatically | critical | the clocks of the shard's database and of the worker ([how to resume](../retention.md#when-automatic-deletion-stops)) |
 | `RustdriveRetentionPaused` | `retention.paused` has been set on a worker for 1 h | warning | set it to `false` once the restore is checked |
+| `RustdriveAiGatewayDown` | files have waited for the model gateway, and a worker holds them back, for 15 min | warning | the gateway; the Workers dashboard's requests by outcome ([when the gateway is down](../ai.md#when-the-gateway-is-down)) |
+| `RustdriveAiKeyRefused` | the model gateway answered 401 or 403 in the last 15 min | warning | `ai.api_key` and the key's rights at the gateway; restart the workers |
 | `RustdriveNotReady` | a node reports a dependency not ready for 2 min; its `catalog` and `shard:<id>` checks alert as the two rules below instead when the node exports `rustdrive_catalog_ready` and `rustdrive_shard_ready` | critical | the node's `/readyz` names the failing dependency |
 | `RustdriveShardNotReady` | any node reports a shard not ready for 2 min (one alert per shard) | critical | the shards dashboard; the shard's database, `rustdrive migrate`, its identity (`rustdrive admin shard list`) |
 | `RustdriveCatalogNotReady` | any node reports the catalog not ready for 2 min | critical | the catalog database; routing serves cached placements only |
