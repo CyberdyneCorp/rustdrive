@@ -113,7 +113,7 @@ const OTHER_TENANT: TenantId = TenantId::from_uuid(Uuid::from_u128(0xB));
 struct Fixture {
     db: TestDb,
     pg: PgSearchIndex,
-    /// The same, with every listed name over the cap: it walks the order's index.
+    /// The same, with a first step that finds nothing: it always takes the second.
     walking: PgSearchIndex,
     fake: FakeSearchIndex,
     ids: BTreeMap<String, NodeId>,
@@ -289,7 +289,7 @@ impl Fixture {
         let alice_drive = nodes[0].drive;
         Some(Self {
             pg: PgSearchIndex::new(&db.db),
-            walking: PgSearchIndex::new(&db.db).with_name_list_cap(0),
+            walking: PgSearchIndex::new(&db.db).with_first_step_of(0),
             fake: FakeSearchIndex::new(Arc::new(Mutex::new(fake))),
             db,
             ids,
@@ -349,7 +349,11 @@ impl Fixture {
             .candidates(scope, filter, order, after, limit)
             .await
             .unwrap();
-        assert_eq!(names(&walked), names(&pg), "walked vs listed: `{filter}`");
+        assert_eq!(
+            names(&walked),
+            names(&pg),
+            "second step vs first: `{filter}`"
+        );
         pg
     }
 

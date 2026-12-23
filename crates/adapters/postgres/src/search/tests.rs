@@ -2,12 +2,12 @@
 //! `RUSTDRIVE_TEST_DATABASE_URL` and skip without it (or fail, when `RUSTDRIVE_REQUIRE_DATABASE`
 //! is set); the behavior against the fake is in `tests/search.rs`.
 
-use rustdrive_application::ports::{SearchOrder, SearchScope};
+use rustdrive_application::ports::{SearchOrder, SearchOrderKey, SearchScope};
 use rustdrive_domain::{DriveId, FilterAst, NodeId, SubjectId, TenantId};
 use sqlx::{Connection, PgConnection, Postgres, QueryBuilder};
 use uuid::Uuid;
 
-use super::{NAME_LIST_CAP, Page};
+use super::{CAPS, Page};
 use crate::{Database, DbSettings};
 
 fn scope(drives: Vec<DriveId>, roots: Vec<NodeId>) -> SearchScope {
@@ -19,21 +19,31 @@ fn scope(drives: Vec<DriveId>, roots: Vec<NodeId>) -> SearchScope {
     }
 }
 
-fn push(qb: &mut QueryBuilder<Postgres>, scope: &SearchScope, filter: &FilterAst) {
+fn push(
+    qb: &mut QueryBuilder<Postgres>,
+    scope: &SearchScope,
+    filter: &FilterAst,
+    order: SearchOrder,
+) {
     let page = Page {
         scope,
         filter,
-        order: SearchOrder::default(),
+        order,
         after: None,
         limit: 200,
     };
-    page.push(qb, NAME_LIST_CAP).unwrap();
+    page.push(qb, CAPS).unwrap();
 }
 
 fn sql(scope: &SearchScope, query: &str) -> String {
     let mut qb = QueryBuilder::<Postgres>::new("");
     let filter = FilterAst::parse(query).unwrap();
-    push(&mut qb, scope, &filter);
+    // Any order but the last change's: one plain statement.
+    let order = SearchOrder {
+        key: SearchOrderKey::Created,
+        descending: true,
+    };
+    push(&mut qb, scope, &filter, order);
     qb.sql().as_str().to_owned()
 }
 
@@ -49,7 +59,7 @@ fn every_statement_carries_the_ports_guarantees() {
         "n.trashed_at IS NULL",
         "n.drive_id = ANY($2)",
         "n.path <@ ARRAY(SELECT r.path FROM nodes r WHERE r.tenant_id = $3 AND r.id = ANY($4))",
-        "ORDER BY n.updated_at DESC, n.id DESC",
+        "ORDER BY n.created_at DESC, n.id DESC",
     ] {
         assert!(both.contains(clause), "{clause} not in {both}");
     }
@@ -215,9 +225,15 @@ async fn plan(db: &Database, scope: &SearchScope, query: &str) -> String {
     let mut qb =
         QueryBuilder::<Postgres>::new("EXPLAIN (ANALYZE, COSTS OFF, TIMING OFF, SUMMARY OFF) ");
     let filter = FilterAst::parse(query).unwrap();
-    push(&mut qb, scope, &filter);
+    push(&mut qb, scope, &filter, SearchOrder::default());
     let lines: Vec<String> = qb.build_query_scalar().fetch_all(db.pool()).await.unwrap();
     lines.join("\n")
+}
+
+/// Whether the second step of a search, which reads `nodes` without a bound, never ran.
+fn skips_a_scan_of_nodes(plan: &str) -> bool {
+    plan.lines()
+        .any(|line| line.contains(" on nodes") && line.contains("never executed"))
 }
 
 /// On a tenant with many nodes, an equality on a metadata value is answered by the GIN index
@@ -236,8 +252,17 @@ async fn selective_terms_use_the_gin_and_trigram_indexes() {
     )
     .await;
     assert!(metadata.contains("metadata_doc"), "{metadata}");
+    assert!(!skips_a_scan_of_nodes(&metadata), "{metadata}");
+    // A frequent match is found among the newest nodes: the search of all nodes never starts.
+    let frequent = plan(
+        &test.db,
+        &scope,
+        r#"metadata.legal.contract.status = "draft""#,
+    )
+    .await;
+    assert!(skips_a_scan_of_nodes(&frequent), "{frequent}");
     let by_name = plan(&test.db, &scope, r#"name ~ "needle""#).await;
     assert!(by_name.contains("nodes_name_trgm"), "{by_name}");
     // A rare name is found from the list alone: the walk through the tenant never starts.
-    assert!(by_name.contains("never executed"), "{by_name}");
+    assert!(skips_a_scan_of_nodes(&by_name), "{by_name}");
 }

@@ -14,7 +14,7 @@
 //! ```
 //!
 //! A filter that needs `name ~ "..."` with a part the trigram index can look up first lists the
-//! tenant's nodes with such a name, up to [`NAME_LIST_CAP`] (`$cap`):
+//! tenant's nodes with such a name, up to [`CAPS`] (`$cap`):
 //!
 //! ```text
 //! WITH named AS MATERIALIZED (SELECT n.id FROM nodes n WHERE <tenant, no root, ...>
@@ -29,6 +29,19 @@
 //! matches are spread evenly over time, and walked 870,000 of 1,000,000 nodes for a name that
 //! only old files have. Such a statement is not kept prepared, so that a small tenant's list is
 //! planned for that tenant and not for an average one.
+//!
+//! Any other search in the order of the last change looks at the first nodes of that order, and
+//! at all nodes only when those do not fill the page:
+//!
+//! ```text
+//! WITH first AS MATERIALIZED (<the statement above> FROM the first $first nodes in order)
+//! (SELECT <node columns> FROM first WHERE (SELECT count(*) FROM first) >= $limit)
+//! UNION ALL
+//! (<the statement above> AND (SELECT count(*) FROM first) < $limit)
+//! ```
+//!
+//! PostgreSQL has no statistics on metadata values or on what is below a folder. It took a match
+//! that every twentieth node is for a rare one, and read the whole tenant.
 //!
 //! The port's guarantees map one to one onto the `WHERE` clause: tenant, scope, no drive root
 //! (`parent_id IS NOT NULL`), no quarantined node (this port reads `nodes` itself, decision
@@ -59,19 +72,31 @@ use crate::reads::ReadSource;
 #[derive(Debug, Clone)]
 pub struct PgSearchIndex {
     source: ReadSource,
-    name_list_cap: i64,
+    caps: Caps,
 }
 
-/// The most nodes a search by name lists before it walks the order's index instead. Listing and
-/// sorting this many takes tens of milliseconds; a name that more nodes have fills a page soon.
-const NAME_LIST_CAP: i64 = 20_000;
+/// How many nodes the first, bounded step of a search reads.
+#[derive(Debug, Clone, Copy)]
+struct Caps {
+    /// Nodes listed by name.
+    named: i64,
+    /// Nodes looked at in the order of their last change.
+    first: i64,
+}
+
+/// Reading this many nodes takes tens of milliseconds. A name that more nodes have, or a match
+/// more frequent than a page in this many, fills a page soon.
+const CAPS: Caps = Caps {
+    named: 20_000,
+    first: 20_000,
+};
 
 impl PgSearchIndex {
     /// Reads `db`'s pool directly.
     pub fn new(db: &Database) -> Self {
         Self {
             source: ReadSource::Pool(db.pool().clone()),
-            name_list_cap: NAME_LIST_CAP,
+            caps: CAPS,
         }
     }
 
@@ -80,14 +105,17 @@ impl PgSearchIndex {
     pub fn over(uow: Arc<dyn UnitOfWork>) -> Self {
         Self {
             source: ReadSource::Uow(uow),
-            name_list_cap: NAME_LIST_CAP,
+            caps: CAPS,
         }
     }
 
-    /// Lists at most `cap` nodes by name, for tests of the walk on a small tenant.
+    /// Bounds the first step of a search to `nodes`, for tests of the second on a small tenant.
     #[must_use]
-    pub fn with_name_list_cap(mut self, cap: i64) -> Self {
-        self.name_list_cap = cap;
+    pub fn with_first_step_of(mut self, nodes: i64) -> Self {
+        self.caps = Caps {
+            named: nodes,
+            first: nodes,
+        };
         self
     }
 }
@@ -113,7 +141,7 @@ impl SearchIndex for PgSearchIndex {
             limit: i64::try_from(limit).unwrap_or(i64::MAX),
         };
         let mut qb = QueryBuilder::new("");
-        let by_name = page.push(&mut qb, self.name_list_cap)?;
+        let by_name = page.push(&mut qb, self.caps)?;
         let mut conn = self.source.open().await?;
         let rows: Vec<NodeRow> = qb
             .build_query_as()
@@ -137,11 +165,16 @@ struct Page<'a> {
 
 impl Page<'_> {
     /// Appends the whole statement; whether it lists nodes by name first.
-    fn push(&self, qb: &mut QueryBuilder<Postgres>, cap: i64) -> Result<bool, AppError> {
+    fn push(&self, qb: &mut QueryBuilder<Postgres>, caps: Caps) -> Result<bool, AppError> {
         let Some(part) = filter::listable_name(self.filter.root()) else {
-            self.push_select(qb, |_| {})?;
+            if self.order.key == SearchOrderKey::Modified {
+                self.push_first_in_order(qb, caps.first)?;
+            } else {
+                self.push_select(qb, |_| {})?;
+            }
             return Ok(false);
         };
+        let cap = caps.named;
         qb.push("WITH named AS MATERIALIZED (SELECT n.id FROM nodes n");
         self.push_searchable(qb);
         qb.push(" AND n.name ILIKE ")
@@ -163,6 +196,33 @@ impl Page<'_> {
         Ok(true)
     }
 
+    /// The page from the `first` nodes of the order when they fill it, else from all nodes.
+    fn push_first_in_order(
+        &self,
+        qb: &mut QueryBuilder<Postgres>,
+        first: i64,
+    ) -> Result<(), AppError> {
+        qb.push(format!(
+            "WITH first AS MATERIALIZED (SELECT {COLUMNS} FROM (SELECT * FROM nodes n"
+        ));
+        self.push_searchable(qb);
+        self.push_tail(qb, first)?;
+        qb.push(") n");
+        self.push_matching(qb, |_| {})?;
+        qb.push(format!(
+            ") (SELECT {COLUMNS} FROM first n WHERE (SELECT count(*) FROM first) >= "
+        ))
+        .push_bind(self.limit);
+        Keyset(self.order).push_order_by(qb);
+        qb.push(") UNION ALL (");
+        self.push_select(qb, |qb| {
+            qb.push(" AND (SELECT count(*) FROM first) < ")
+                .push_bind(self.limit);
+        })?;
+        qb.push(")");
+        Ok(())
+    }
+
     /// The nodes of the page that also meet the condition `only` appends.
     fn push_select(
         &self,
@@ -170,17 +230,31 @@ impl Page<'_> {
         only: impl FnOnce(&mut QueryBuilder<Postgres>),
     ) -> Result<(), AppError> {
         qb.push(format!("SELECT {COLUMNS} FROM nodes n"));
+        self.push_matching(qb, only)
+    }
+
+    /// Everything after the `FROM` of [`Self::push_select`].
+    fn push_matching(
+        &self,
+        qb: &mut QueryBuilder<Postgres>,
+        only: impl FnOnce(&mut QueryBuilder<Postgres>),
+    ) -> Result<(), AppError> {
         self.push_searchable(qb);
         push_scope(qb, self.scope);
         only(qb);
         qb.push(" AND ");
         filter::push_expr(qb, self.filter.root(), &self.scope.caller)?;
+        self.push_tail(qb, self.limit)
+    }
+
+    /// Continues after the cursor, in order, up to `limit` nodes.
+    fn push_tail(&self, qb: &mut QueryBuilder<Postgres>, limit: i64) -> Result<(), AppError> {
         let keyset = Keyset(self.order);
         if let Some(cursor) = self.after {
             keyset.push_after(qb, cursor)?;
         }
         keyset.push_order_by(qb);
-        qb.push(" LIMIT ").push_bind(self.limit);
+        qb.push(" LIMIT ").push_bind(limit);
         Ok(())
     }
 
