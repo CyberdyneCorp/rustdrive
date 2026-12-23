@@ -170,8 +170,8 @@
 		if (onLink && (!event.shiftKey || event.detail === 0)) return;
 		event.preventDefault();
 		const held = { range: event.shiftKey, add: hasCommandKey(event) };
-		// The first click brings the selection bar, which moves the items: the second click of a
-		// double-click would select the one above.
+		// On a narrow screen the first click makes the selection bar taller, which moves the items:
+		// the second click of a double-click would select the one above.
 		if (event.detail > 1 && !held.range && !held.add) return;
 		selection.click(file.id, held, ids);
 		// An item just taken out of the selection must not be what the next key acts on.

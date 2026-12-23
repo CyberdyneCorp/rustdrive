@@ -15,6 +15,10 @@ In a folder, a click on an item outside its name and controls SHALL select only 
 - **WHEN** a user selects an item, sorts the list, and Shift-clicks an item above it
 - **THEN** the items between them in the new order SHALL be selected
 
+#### Scenario: The list stays in place
+- **WHEN** a user selects the first item on a wide screen
+- **THEN** no item SHALL move, and the selection's actions SHALL show above the list
+
 #### Scenario: Open a name
 - **WHEN** a user clicks a file's name without Shift
 - **THEN** the file SHALL open
@@ -41,6 +45,10 @@ The drive browser SHALL offer: arrows, Home and End to move between items, with 
 #### Scenario: Rename from the keyboard
 - **WHEN** a user presses F2 on a focused item, types a name and presses Enter
 - **THEN** the item SHALL be renamed and its name SHALL have the focus
+
+#### Scenario: Give up a rename
+- **WHEN** a user presses Escape in the rename form
+- **THEN** the form SHALL close, the name and the selection SHALL stay as they were, and the item's name SHALL have the focus
 
 #### Scenario: Extend with the arrows
 - **WHEN** a user presses Shift+Down twice on a selected item

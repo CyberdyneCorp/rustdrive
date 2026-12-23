@@ -89,6 +89,15 @@ for (const layout of ['List', 'Grid']) {
 		await expect(page).toHaveURL(/\/folders\/reports$/);
 	});
 
+	test(`${layout}: selecting the first item leaves the items where they are`, async ({ page }) => {
+		await openDrive(page, layout);
+		await expect(contents(page).getByText('8 items', { exact: true })).toBeVisible();
+		const before = await item(page, 'c.txt').boundingBox();
+		await free(page, 'c.txt').click();
+		await expect(contents(page).getByText('1 selected')).toBeVisible();
+		expect(await item(page, 'c.txt').boundingBox()).toEqual(before);
+	});
+
 	test(`${layout}: arrows move, with Shift they select, Ctrl/Cmd+A and Escape`, async ({ page }) => {
 		await openDrive(page, layout);
 		const forward = layout === 'List' ? 'ArrowDown' : 'ArrowRight';

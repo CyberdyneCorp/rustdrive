@@ -31,3 +31,8 @@ export function movedMessage({ items, target }: MoveReport): string {
 	const what = items.length === 1 ? items[0]!.file.name : `${items.length} items`;
 	return `Moved ${what} to ${target ? target.name : 'the trash'}.`;
 }
+
+/** "1 item", "12 items", or "50+ items" while more can be loaded. */
+export function listedCount(count: number, more: boolean): string {
+	return count === 1 && !more ? '1 item' : `${count}${more ? '+' : ''} items`;
+}

@@ -45,7 +45,7 @@
 	import { shellSlots } from '../ui/shellSlots.svelte';
 	import Spinner from '../ui/Spinner.svelte';
 	import Toast from '../ui/Toast.svelte';
-	import { movedMessage } from './driveFormat';
+	import { listedCount, movedMessage } from './driveFormat';
 
 	interface Props {
 		browser: DriveBrowserVM;
@@ -335,12 +335,17 @@
 				</div>
 			</div>
 
-			{#if browser.selection.size > 0 && !search?.active}
-				<div class="selection-bar">
-					<span class="count">{browser.selection.size} selected</span>
-					<Button size="sm" variant="ghost" icon="move" disabled={ops.busy} onclick={selectionActions.onMove}>Move</Button>
-					<Button size="sm" variant="ghost" icon="copy" disabled={ops.busy} onclick={selectionActions.onCopy}>Copy</Button>
-					<Button size="sm" variant="danger" icon="trash" disabled={ops.busy} onclick={selectionActions.onTrash}>Trash</Button>
+			{#if browser.items.length > 0 && !search?.active}
+				<!-- Always there, at one height: selecting the first item must not move the items. -->
+				<div class="selection-bar" class:active={browser.selection.size > 0}>
+					{#if browser.selection.size > 0}
+						<span class="count">{browser.selection.size} selected</span>
+						<Button size="sm" variant="ghost" icon="move" disabled={ops.busy} onclick={selectionActions.onMove}>Move</Button>
+						<Button size="sm" variant="ghost" icon="copy" disabled={ops.busy} onclick={selectionActions.onCopy}>Copy</Button>
+						<Button size="sm" variant="danger" icon="trash" disabled={ops.busy} onclick={selectionActions.onTrash}>Trash</Button>
+					{:else}
+						<span class="count">{listedCount(browser.items.length, !!browser.nextPageToken)}</span>
+					{/if}
 				</div>
 			{/if}
 
@@ -518,14 +523,21 @@
 		flex-wrap: wrap;
 		align-items: center;
 		gap: var(--space-2);
+		min-height: 3rem;
 		margin-bottom: var(--space-3);
 		padding: var(--space-2) var(--space-3);
-		background: var(--color-accent-soft);
-		border: 1px solid color-mix(in srgb, var(--color-accent) 30%, transparent);
+		border: 1px solid transparent;
 		border-radius: var(--radius-md);
+	}
+	.selection-bar.active {
+		background: var(--color-accent-soft);
+		border-color: color-mix(in srgb, var(--color-accent) 30%, transparent);
 	}
 	.count {
 		margin-right: auto;
+		color: var(--color-text-muted);
+	}
+	.active .count {
 		font-weight: 600;
 		color: var(--color-accent);
 	}

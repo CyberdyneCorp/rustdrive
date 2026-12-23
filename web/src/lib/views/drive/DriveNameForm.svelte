@@ -23,6 +23,13 @@
 		input.setSelectionRange(0, preselect);
 	}
 
+	function onkeydown(event: KeyboardEvent) {
+		if (event.key !== 'Escape' || event.isComposing) return;
+		event.preventDefault();
+		event.stopPropagation();
+		onCancel();
+	}
+
 	async function submit(event: SubmitEvent) {
 		event.preventDefault();
 		busy = true;
@@ -34,7 +41,9 @@
 	}
 </script>
 
-<form class="name-form" onsubmit={submit}>
+<!-- Escape is a shortcut for the Cancel button. -->
+<!-- svelte-ignore a11y_no_noninteractive_element_interactions -->
+<form class="name-form" onsubmit={submit} {onkeydown}>
 	<label>
 		<span class="label-text">{label}</span>
 		<!-- svelte-ignore a11y_autofocus -->

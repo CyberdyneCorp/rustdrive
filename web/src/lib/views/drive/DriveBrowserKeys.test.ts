@@ -326,6 +326,16 @@ describe('F2', () => {
 		expect(link('3.txt')).toHaveFocus();
 	});
 
+	it('gives up the rename on Escape, and keeps the selection', async () => {
+		const { selected } = await setup();
+		await user.click(box('3.txt'));
+		focus('3.txt');
+		await user.keyboard('{F2}zebra{Escape}');
+		expect(screen.queryByLabelText('New name')).toBeNull();
+		expect(link('3.txt')).toHaveFocus();
+		expect(selected()).toEqual(['3.txt']);
+	});
+
 	it('does nothing for several items', async () => {
 		await setup();
 		await user.keyboard('{Control>}a{/Control}{F2}');
