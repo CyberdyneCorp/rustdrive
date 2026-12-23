@@ -7,7 +7,7 @@ use rustdrive_domain::{DriveId, FilterAst, NodeId, SubjectId, TenantId};
 use sqlx::{Connection, PgConnection, Postgres, QueryBuilder};
 use uuid::Uuid;
 
-use super::push_statement;
+use super::{NAME_LIST_CAP, Page};
 use crate::{Database, DbSettings};
 
 fn scope(drives: Vec<DriveId>, roots: Vec<NodeId>) -> SearchScope {
@@ -19,10 +19,21 @@ fn scope(drives: Vec<DriveId>, roots: Vec<NodeId>) -> SearchScope {
     }
 }
 
+fn push(qb: &mut QueryBuilder<Postgres>, scope: &SearchScope, filter: &FilterAst) {
+    let page = Page {
+        scope,
+        filter,
+        order: SearchOrder::default(),
+        after: None,
+        limit: 200,
+    };
+    page.push(qb, NAME_LIST_CAP).unwrap();
+}
+
 fn sql(scope: &SearchScope, query: &str) -> String {
     let mut qb = QueryBuilder::<Postgres>::new("");
     let filter = FilterAst::parse(query).unwrap();
-    push_statement(&mut qb, scope, &filter, SearchOrder::default(), None).unwrap();
+    push(&mut qb, scope, &filter);
     qb.sql().as_str().to_owned()
 }
 
@@ -201,10 +212,10 @@ async fn seed(db: &Database, files: i32) {
 }
 
 async fn plan(db: &Database, scope: &SearchScope, query: &str) -> String {
-    let mut qb = QueryBuilder::<Postgres>::new("EXPLAIN ");
+    let mut qb =
+        QueryBuilder::<Postgres>::new("EXPLAIN (ANALYZE, COSTS OFF, TIMING OFF, SUMMARY OFF) ");
     let filter = FilterAst::parse(query).unwrap();
-    push_statement(&mut qb, scope, &filter, SearchOrder::default(), None).unwrap();
-    qb.push(" LIMIT 200");
+    push(&mut qb, scope, &filter);
     let lines: Vec<String> = qb.build_query_scalar().fetch_all(db.pool()).await.unwrap();
     lines.join("\n")
 }
@@ -227,4 +238,6 @@ async fn selective_terms_use_the_gin_and_trigram_indexes() {
     assert!(metadata.contains("metadata_doc"), "{metadata}");
     let by_name = plan(&test.db, &scope, r#"name ~ "needle""#).await;
     assert!(by_name.contains("nodes_name_trgm"), "{by_name}");
+    // A rare name is found from the list alone: the walk through the tenant never starts.
+    assert!(by_name.contains("never executed"), "{by_name}");
 }

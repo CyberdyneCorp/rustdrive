@@ -111,8 +111,10 @@ const OTHER_TENANT: TenantId = TenantId::from_uuid(Uuid::from_u128(0xB));
 /// `sub/Q4 Report.PDF`, `50%_off.txt`, `x`, `été.txt`, a quarantined `q.pdf` and a trashed
 /// `t.pdf`. bob's drive holds `d.pdf`; the other tenant's drive `e.pdf`.
 struct Fixture {
-    _db: TestDb,
+    db: TestDb,
     pg: PgSearchIndex,
+    /// The same, with every listed name over the cap: it walks the order's index.
+    walking: PgSearchIndex,
     fake: FakeSearchIndex,
     ids: BTreeMap<String, NodeId>,
     alice_drive: DriveId,
@@ -287,8 +289,9 @@ impl Fixture {
         let alice_drive = nodes[0].drive;
         Some(Self {
             pg: PgSearchIndex::new(&db.db),
+            walking: PgSearchIndex::new(&db.db).with_name_list_cap(0),
             fake: FakeSearchIndex::new(Arc::new(Mutex::new(fake))),
-            _db: db,
+            db,
             ids,
             alice_drive,
         })
@@ -341,6 +344,12 @@ impl Fixture {
             names(&fake),
             "PostgreSQL vs fake for `{filter}` in {order:?} after {after:?}"
         );
+        let walked = self
+            .walking
+            .candidates(scope, filter, order, after, limit)
+            .await
+            .unwrap();
+        assert_eq!(names(&walked), names(&pg), "walked vs listed: `{filter}`");
         pg
     }
 
@@ -768,7 +777,12 @@ async fn every_order_pages_through_every_match_once() {
         SearchOrderKey::Created,
         SearchOrderKey::Size,
     ];
-    for query in ["NOT trashed", "trashed OR NOT trashed", r#"mime ~ "pdf""#] {
+    for query in [
+        "NOT trashed",
+        "trashed OR NOT trashed",
+        r#"mime ~ "pdf""#,
+        r#"name ~ "pdf""#,
+    ] {
         let filter = f.filter(query);
         for key in keys {
             for descending in [false, true] {
@@ -838,4 +852,38 @@ async fn a_cursor_of_another_order_is_rejected() {
         .await
         .unwrap_err();
     assert_eq!(err.code(), rustdrive_application::ErrorCode::InvalidRequest);
+}
+
+/// A statement PostgreSQL keeps prepared may run a plan made for any tenant and name from its
+/// sixth run on.
+#[tokio::test]
+async fn a_repeated_search_by_name_is_planned_for_its_own_values() {
+    let Some(f) = Fixture::new().await else {
+        return;
+    };
+    let (base, _) = f.db.admin_url.rsplit_once('/').unwrap();
+    // One connection, so the question below reaches the session that ran the searches.
+    let db = Database::connect_lazy(&DbSettings {
+        url: format!("{base}/{}", f.db.name),
+        max_connections: 1,
+    })
+    .unwrap();
+    let index = PgSearchIndex::new(&db);
+    let filter = rustdrive_domain::search::parse(r#"name ~ "c.pdf""#).unwrap();
+    let order = SearchOrder {
+        key: SearchOrderKey::Modified,
+        descending: true,
+    };
+    for _ in 0..7 {
+        let found = index.candidates(&f.alice(), &filter, order, None, 10).await;
+        assert_eq!(found.unwrap().len(), 1);
+    }
+    let kept: i64 = sqlx::query_scalar(
+        "SELECT count(*) FROM pg_prepared_statements WHERE statement LIKE '%ILIKE%'",
+    )
+    .persistent(false)
+    .fetch_one(db.pool())
+    .await
+    .unwrap();
+    assert_eq!(kept, 0, "a search stays prepared");
 }
