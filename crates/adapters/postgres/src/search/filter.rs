@@ -27,6 +27,30 @@ use rustdrive_domain::{LabelName, Namespace, SubjectId};
 use serde_json::{Map, Number, Value};
 use sqlx::{Postgres, QueryBuilder};
 
+/// The part of a `name ~` that every match of `expr` has and the trigram index can look up: with
+/// three letters or digits in a row. The longest one, which the fewest names should have.
+pub(super) fn listable_name(expr: &Expr) -> Option<&str> {
+    let all = match expr {
+        Expr::And(items) => items.as_slice(),
+        other => std::slice::from_ref(other),
+    };
+    all.iter()
+        .filter_map(|item| match item {
+            Expr::Term(Term {
+                field: Field::Name,
+                test: Test::Contains(part),
+                ..
+            }) if has_trigram(part) => Some(part.as_str()),
+            _ => None,
+        })
+        .max_by_key(|part| part.len())
+}
+
+fn has_trigram(part: &str) -> bool {
+    part.split(|c: char| !c.is_alphanumeric())
+        .any(|word| word.chars().count() >= 3)
+}
+
 /// Appends `expr` as a parenthesized boolean. `caller` is whose stars `starred` reads.
 pub(super) fn push_expr(
     qb: &mut QueryBuilder<Postgres>,
@@ -143,7 +167,7 @@ fn push_text(
 }
 
 /// `%part%` with the `LIKE` wildcards and the escape character escaped.
-fn like_pattern(part: &str) -> String {
+pub(super) fn like_pattern(part: &str) -> String {
     let mut pattern = String::with_capacity(part.len() + 2);
     pattern.push('%');
     for c in part.chars() {
@@ -372,6 +396,34 @@ mod tests {
     fn like_patterns_escape_the_wildcards() {
         assert_eq!(like_pattern("q4"), "%q4%");
         assert_eq!(like_pattern(r"50%_a\b"), r"%50\%\_a\\b%");
+    }
+
+    #[test]
+    fn only_a_name_every_match_needs_is_listed() {
+        let listed = |query: &str| {
+            let ast = rustdrive_domain::search::parse(query).unwrap();
+            listable_name(ast.root()).map(str::to_owned)
+        };
+        assert_eq!(
+            listed(r#"name ~ "q4 report""#).as_deref(),
+            Some("q4 report")
+        );
+        assert_eq!(
+            listed(r#"name ~ ".png" AND size > 1"#).as_deref(),
+            Some(".png")
+        );
+        let longest = r#"name ~ "abc" AND name ~ "report""#;
+        assert_eq!(listed(longest).as_deref(), Some("report"));
+        for other in [
+            r#"name ~ "q4""#,
+            r#"name ~ "a-b_c d""#,
+            r#"NOT name ~ "report""#,
+            r#"name ~ "report" OR starred"#,
+            r#"name = "report""#,
+            r#"mime ~ "report""#,
+        ] {
+            assert_eq!(listed(other), None, "{other}");
+        }
     }
 
     #[test]

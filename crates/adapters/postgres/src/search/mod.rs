@@ -13,6 +13,23 @@
 //! ORDER BY <key> <dir>, n.id <dir> LIMIT $limit
 //! ```
 //!
+//! A filter that needs `name ~ "..."` with a part the trigram index can look up first lists the
+//! tenant's nodes with such a name, up to [`NAME_LIST_CAP`] (`$cap`):
+//!
+//! ```text
+//! WITH named AS MATERIALIZED (SELECT n.id FROM nodes n WHERE <tenant, no root, ...>
+//!                             AND n.name ILIKE $part LIMIT $cap + 1)
+//! (<the statement above> AND (SELECT count(*) FROM named) <= $cap AND n.id IN named)
+//! UNION ALL
+//! (<the statement above> AND (SELECT count(*) FROM named) > $cap)
+//! ```
+//!
+//! Only one half runs: the listed nodes are sorted, or, when the name is a common one, the
+//! order's index is walked until the page is full. Left to choose alone, PostgreSQL guesses that
+//! matches are spread evenly over time, and walked 870,000 of 1,000,000 nodes for a name that
+//! only old files have. Such a statement is not kept prepared, so that a small tenant's list is
+//! planned for that tenant and not for an average one.
+//!
 //! The port's guarantees map one to one onto the `WHERE` clause: tenant, scope, no drive root
 //! (`parent_id IS NOT NULL`), no quarantined node (this port reads `nodes` itself, decision
 //! C15), no trashed node unless asked, and the keyset after the cursor. Names sort in byte order
@@ -42,13 +59,19 @@ use crate::reads::ReadSource;
 #[derive(Debug, Clone)]
 pub struct PgSearchIndex {
     source: ReadSource,
+    name_list_cap: i64,
 }
+
+/// The most nodes a search by name lists before it walks the order's index instead. Listing and
+/// sorting this many takes tens of milliseconds; a name that more nodes have fills a page soon.
+const NAME_LIST_CAP: i64 = 20_000;
 
 impl PgSearchIndex {
     /// Reads `db`'s pool directly.
     pub fn new(db: &Database) -> Self {
         Self {
             source: ReadSource::Pool(db.pool().clone()),
+            name_list_cap: NAME_LIST_CAP,
         }
     }
 
@@ -57,7 +80,15 @@ impl PgSearchIndex {
     pub fn over(uow: Arc<dyn UnitOfWork>) -> Self {
         Self {
             source: ReadSource::Uow(uow),
+            name_list_cap: NAME_LIST_CAP,
         }
+    }
+
+    /// Lists at most `cap` nodes by name, for tests of the walk on a small tenant.
+    #[must_use]
+    pub fn with_name_list_cap(mut self, cap: i64) -> Self {
+        self.name_list_cap = cap;
+        self
     }
 }
 
@@ -74,13 +105,19 @@ impl SearchIndex for PgSearchIndex {
         if scope.is_empty() || limit == 0 {
             return Ok(Vec::new());
         }
+        let page = Page {
+            scope,
+            filter,
+            order,
+            after,
+            limit: i64::try_from(limit).unwrap_or(i64::MAX),
+        };
         let mut qb = QueryBuilder::new("");
-        push_statement(&mut qb, scope, filter, order, after)?;
-        qb.push(" LIMIT ")
-            .push_bind(i64::try_from(limit).unwrap_or(i64::MAX));
+        let by_name = page.push(&mut qb, self.name_list_cap)?;
         let mut conn = self.source.open().await?;
         let rows: Vec<NodeRow> = qb
             .build_query_as()
+            .persistent(!by_name)
             .fetch_all(conn.conn()?)
             .await
             .map_err(db_err)?;
@@ -89,30 +126,73 @@ impl SearchIndex for PgSearchIndex {
     }
 }
 
-/// Appends the statement without its `LIMIT`.
-fn push_statement(
-    qb: &mut QueryBuilder<Postgres>,
-    scope: &SearchScope,
-    filter: &FilterAst,
+/// One batch of candidates to find.
+struct Page<'a> {
+    scope: &'a SearchScope,
+    filter: &'a FilterAst,
     order: SearchOrder,
-    after: Option<&SearchCursor>,
-) -> Result<(), AppError> {
-    qb.push(format!("SELECT {COLUMNS} FROM nodes n"));
-    qb.push(" WHERE n.tenant_id = ")
-        .push_bind(scope.tenant.as_uuid())
-        .push(" AND n.parent_id IS NOT NULL AND NOT n.quarantined");
-    if !filter.includes_trashed() {
-        qb.push(" AND n.trashed_at IS NULL");
+    after: Option<&'a SearchCursor>,
+    limit: i64,
+}
+
+impl Page<'_> {
+    /// Appends the whole statement; whether it lists nodes by name first.
+    fn push(&self, qb: &mut QueryBuilder<Postgres>, cap: i64) -> Result<bool, AppError> {
+        let Some(part) = filter::listable_name(self.filter.root()) else {
+            self.push_select(qb, |_| {})?;
+            return Ok(false);
+        };
+        qb.push("WITH named AS MATERIALIZED (SELECT n.id FROM nodes n");
+        self.push_searchable(qb);
+        qb.push(" AND n.name ILIKE ")
+            .push_bind(filter::like_pattern(part))
+            .push(" LIMIT ")
+            .push_bind(cap.saturating_add(1))
+            .push(") (");
+        self.push_select(qb, |qb| {
+            qb.push(" AND (SELECT count(*) FROM named) <= ")
+                .push_bind(cap)
+                .push(" AND n.id = ANY(ARRAY(SELECT id FROM named))");
+        })?;
+        qb.push(") UNION ALL (");
+        self.push_select(qb, |qb| {
+            qb.push(" AND (SELECT count(*) FROM named) > ")
+                .push_bind(cap);
+        })?;
+        qb.push(")");
+        Ok(true)
     }
-    push_scope(qb, scope);
-    qb.push(" AND ");
-    filter::push_expr(qb, filter.root(), &scope.caller)?;
-    let keyset = Keyset(order);
-    if let Some(cursor) = after {
-        keyset.push_after(qb, cursor)?;
+
+    /// The nodes of the page that also meet the condition `only` appends.
+    fn push_select(
+        &self,
+        qb: &mut QueryBuilder<Postgres>,
+        only: impl FnOnce(&mut QueryBuilder<Postgres>),
+    ) -> Result<(), AppError> {
+        qb.push(format!("SELECT {COLUMNS} FROM nodes n"));
+        self.push_searchable(qb);
+        push_scope(qb, self.scope);
+        only(qb);
+        qb.push(" AND ");
+        filter::push_expr(qb, self.filter.root(), &self.scope.caller)?;
+        let keyset = Keyset(self.order);
+        if let Some(cursor) = self.after {
+            keyset.push_after(qb, cursor)?;
+        }
+        keyset.push_order_by(qb);
+        qb.push(" LIMIT ").push_bind(self.limit);
+        Ok(())
     }
-    keyset.push_order_by(qb);
-    Ok(())
+
+    /// The nodes any search of the tenant may see.
+    fn push_searchable(&self, qb: &mut QueryBuilder<Postgres>) {
+        qb.push(" WHERE n.tenant_id = ")
+            .push_bind(self.scope.tenant.as_uuid())
+            .push(" AND n.parent_id IS NOT NULL AND NOT n.quarantined");
+        if !self.filter.includes_trashed() {
+            qb.push(" AND n.trashed_at IS NULL");
+        }
+    }
 }
 
 /// `AND (n.drive_id = ANY(...) OR n.path <@ ARRAY(...))`, leaving out an empty half.
