@@ -6,8 +6,8 @@ export interface DragSource {
 	file: DriveFile;
 }
 
-/** Controls keep their own mouse handling: they are no handles for dragging the item. */
-const NO_HANDLE = 'button, input, label, form, [role="menu"]';
+/** Controls keep their own mouse handling: they neither drag the item nor select it. */
+export const CONTROLS = 'button, input, label, form, [role="menu"]';
 
 /** The picture that follows the pointer. The browser copies it at once, so it is removed again. */
 function setPicture(data: DataTransfer, text: string): void {
@@ -31,7 +31,7 @@ export function dragSource(element: HTMLElement, options: DragSource | null) {
 
 	function press(event: PointerEvent) {
 		// A long press on a touch screen opens the menu instead.
-		fromHandle = event.pointerType !== 'touch' && !(event.target as Element).closest(NO_HANDLE);
+		fromHandle = event.pointerType !== 'touch' && !(event.target as Element).closest(CONTROLS);
 	}
 
 	function start(event: DragEvent) {

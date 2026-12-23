@@ -103,7 +103,7 @@ describe('DriveDragVM', () => {
 		drag.start(a);
 		await drag.dropItems(reports);
 		expect(api.children(reports.id).map((file) => file.name)).toEqual(['a.txt']);
-		expect(ops.moved?.target.name).toBe('Reports');
+		expect(ops.moved?.target?.name).toBe('Reports');
 
 		await drag.dropFiles(reports, Promise.resolve([{ file: new File(['x'], 'x.txt'), folders: [] }]));
 		expect(uploads.started.map((upload) => [upload.file.name, upload.target.parentId])).toEqual([['x.txt', reports.id]]);

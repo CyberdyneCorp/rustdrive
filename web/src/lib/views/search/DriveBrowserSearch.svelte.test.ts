@@ -104,7 +104,7 @@ describe('drive browser search and labels', () => {
 		const results = screen.getByRole('region', { name: 'Search results' });
 		for (const item of search.items) search.selection.toggle(item.id);
 		const row = within(results).getByText('Q4 report.pdf').closest('tr')!;
-		const offered = () => screen.getAllByRole('menuitem').map((item) => item.textContent?.trim());
+		const offered = () => screen.getAllByRole('menuitem').map((item) => item.querySelector('span')?.textContent);
 
 		expect(row).not.toHaveAttribute('draggable');
 		await fireEvent.contextMenu(row);

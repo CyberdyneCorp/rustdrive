@@ -22,7 +22,8 @@ export interface OperationsHost {
  * File operations in the open folder: create folder, rename, star, download, and move, copy or
  * trash given items or the selected ones. A failed item (such as a name conflict) is listed in
  * `failures` and keeps its old state; the others go ahead. After each operation the folder
- * reloads. The last move is kept in `moved` until the next operation, so it can be undone.
+ * reloads. The last move, to a folder or the trash, is kept in `moved` until the next operation,
+ * so it can be undone.
  */
 export class DriveOperationsVM {
 	failures = $state<OperationFailure[]>([]);
@@ -111,18 +112,19 @@ export class DriveOperationsVM {
 			await this.#api.updateFile(file.id, { parentId: target.id });
 			if (from && from !== target.id) moved.push({ file, from });
 		});
-		await this.#refreshTreeAfter(moved, target);
-		if (moved.length > 0) this.#moves.last = { target, items: moved };
+		await this.#report({ target, items: moved });
 		return ok;
 	}
 
-	/** Moves back what the last move moved, each item to the folder it came from. */
+	/** Moves back what the last move moved, each item to the folder it came from; out of the trash too. */
 	async undoMove(): Promise<boolean> {
 		const report = this.moved;
 		if (!report) return false;
 		const items = report.items.map(({ file, from }) => ({ name: file.name, id: file.id, from }));
-		const ok = await this.#run(items, (item) => this.#api.updateFile(item.id, { parentId: item.from }));
-		await this.#refreshTreeAfter(report.items, report.target);
+		const ok = await this.#run(items, (item) =>
+			report.target ? this.#api.updateFile(item.id, { parentId: item.from }) : this.#api.restoreFile(item.id)
+		);
+		await this.#refreshTreeAfter(report);
 		return ok;
 	}
 
@@ -130,8 +132,16 @@ export class DriveOperationsVM {
 		return this.#run(items, (item) => this.#api.copyFile(item.id, { parentId: target.id }));
 	}
 
-	trashItems(items: DriveFile[]): Promise<boolean> {
-		return this.#run(items, (item) => this.#api.trashFile(item.id));
+	/** Moves the items to the trash and reports the ones that went there in `moved`. */
+	async trashItems(items: DriveFile[]): Promise<boolean> {
+		const trashed: MoveReport['items'] = [];
+		const openFolder = this.#host.folder?.id ?? '';
+		const ok = await this.#run(items, async (file) => {
+			await this.#api.trashFile(file.id);
+			trashed.push({ file, from: file.parentId ?? openFolder });
+		});
+		await this.#report({ target: null, items: trashed });
+		return ok;
 	}
 
 	moveSelected(target: FolderTarget): Promise<boolean> {
@@ -165,10 +175,16 @@ export class DriveOperationsVM {
 		await this.#host.refreshTree(treeFolders);
 	}
 
+	/** Keeps a move that moved something, so it can be undone. */
+	async #report(move: MoveReport): Promise<void> {
+		await this.#refreshTreeAfter(move);
+		if (move.items.length > 0) this.#moves.last = move;
+	}
+
 	/** The tree shows folders only, so a move of files leaves it as it is. */
-	async #refreshTreeAfter(moved: MoveReport['items'], target: FolderTarget): Promise<void> {
-		if (!moved.some(({ file }) => isFolder(file))) return;
-		await this.#host.refreshTree([target.id, ...moved.map(({ from }) => from)]);
+	async #refreshTreeAfter({ target, items }: MoveReport): Promise<void> {
+		if (!items.some(({ file }) => isFolder(file))) return;
+		await this.#host.refreshTree([...(target ? [target.id] : []), ...items.map(({ from }) => from)]);
 	}
 
 	/** Resolves to true when every item succeeded. */

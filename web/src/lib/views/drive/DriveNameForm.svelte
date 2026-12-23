@@ -3,16 +3,32 @@
 		label: string;
 		submitLabel: string;
 		initial?: string;
+		/** Starts in the field with this many characters of `initial` selected, so that typing replaces them. */
+		preselect?: number;
 		/** Resolves to true when the name was accepted; the form then closes. */
 		onSubmit: (name: string) => Promise<boolean>;
 		onCancel: () => void;
 	}
 
-	let { label, submitLabel, initial = '', onSubmit, onCancel }: Props = $props();
+	let { label, submitLabel, initial = '', preselect, onSubmit, onCancel }: Props = $props();
 	// Seeded once from the prop; the user edits it from there.
 	// svelte-ignore state_referenced_locally
 	let name = $state(initial);
 	let busy = $state(false);
+
+	/** Autofocus alone does nothing while something else has the focus. */
+	function startSelected(input: HTMLInputElement) {
+		if (preselect === undefined) return;
+		input.focus();
+		input.setSelectionRange(0, preselect);
+	}
+
+	function onkeydown(event: KeyboardEvent) {
+		if (event.key !== 'Escape' || event.isComposing) return;
+		event.preventDefault();
+		event.stopPropagation();
+		onCancel();
+	}
 
 	async function submit(event: SubmitEvent) {
 		event.preventDefault();
@@ -25,11 +41,13 @@
 	}
 </script>
 
-<form class="name-form" onsubmit={submit}>
+<!-- Escape is a shortcut for the Cancel button. -->
+<!-- svelte-ignore a11y_no_noninteractive_element_interactions -->
+<form class="name-form" onsubmit={submit} {onkeydown}>
 	<label>
 		<span class="label-text">{label}</span>
 		<!-- svelte-ignore a11y_autofocus -->
-		<input bind:value={name} required autofocus />
+		<input bind:value={name} required autofocus use:startSelected />
 	</label>
 	<button type="submit" disabled={busy}>{submitLabel}</button>
 	<button type="button" onclick={onCancel}>Cancel</button>

@@ -1,5 +1,6 @@
 import type { DriveFile } from '$lib/models/drive/types';
 import type { MenuItem } from '../ui/MenuList.svelte';
+import { menuKeys } from './shortcuts';
 
 type OnItem = (file: DriveFile) => void;
 
@@ -39,15 +40,16 @@ function entry(file: DriveFile, run: OnItem | undefined, item: Omit<MenuItem, 'o
 
 /** The actions of an item that have no button on its row: its "More actions" menu (W5). */
 export function moreActions(file: DriveFile, actions: ItemActions, list: ListActions): MenuItem[] {
+	const keys = menuKeys();
 	const ofFile = (run: OnItem | undefined) => (file.kind === 'file' ? run : undefined);
 	return [
-		...entry(file, list.onStartRename, { label: 'Rename', icon: 'edit' }),
+		...entry(file, list.onStartRename, { label: 'Rename', icon: 'edit', keys: keys.rename }),
 		...entry(file, actions.onMove, { label: 'Move', icon: 'move' }),
 		...entry(file, actions.onCopy, { label: 'Copy', icon: 'copy' }),
 		...entry(file, actions.onLabels, { label: 'Labels', name: `Labels of ${file.name}`, icon: 'tag' }),
 		...entry(file, ofFile(actions.onVersions), { label: 'Versions', icon: 'history' }),
 		...entry(file, ofFile(actions.onStorage), { label: 'Storage', name: `Storage of ${file.name}`, icon: 'storage' }),
-		...entry(file, actions.onTrash, { label: 'Trash', icon: 'trash', danger: true })
+		...entry(file, actions.onTrash, { label: 'Trash', icon: 'trash', danger: true, keys: keys.trash })
 	];
 }
 
@@ -68,6 +70,6 @@ export function selectionMenu({ onMove, onCopy, onTrash }: SelectionActions): Me
 	return [
 		{ label: 'Move', icon: 'move', onSelect: onMove },
 		{ label: 'Copy', icon: 'copy', onSelect: onCopy },
-		{ label: 'Trash', icon: 'trash', danger: true, onSelect: onTrash }
+		{ label: 'Trash', icon: 'trash', danger: true, keys: menuKeys().trash, onSelect: onTrash }
 	];
 }

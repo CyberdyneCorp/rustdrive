@@ -1,8 +1,9 @@
 import type { DriveFile, FolderTarget } from '$lib/models/drive/types';
 
-/** What the last move did: the items that moved, each with the folder it came from. */
+/** What the last move did, one to the trash included: the items that moved, each with the folder it came from. */
 export interface MoveReport {
-	target: FolderTarget;
+	/** The folder the items went to; null is the trash. */
+	target: FolderTarget | null;
 	items: Array<{ file: DriveFile; from: string }>;
 }
 

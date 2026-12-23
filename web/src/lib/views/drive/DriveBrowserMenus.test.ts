@@ -29,7 +29,8 @@ async function setup(layout: Layout = 'list') {
 
 const contents = () => screen.getByRole('region', { name: 'Folder contents' });
 const item = (name: string) => within(contents()).getByRole('checkbox', { name: `Select ${name}` }).closest<HTMLElement>('tr, li')!;
-const entries = () => screen.getAllByRole('menuitem').map((entry) => entry.textContent?.trim());
+/** The entries' labels, without the keys shown beside them. */
+const entries = () => screen.getAllByRole('menuitem').map((entry) => entry.querySelector('span')?.textContent);
 const choose = (name: string) => userEvent.click(screen.getByRole('menuitem', { name }));
 const names = (api: FakeDriveApi, id: string, trashed = false) => api.children(id, trashed).map((file) => file.name).sort();
 
