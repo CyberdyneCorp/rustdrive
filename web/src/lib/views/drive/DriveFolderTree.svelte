@@ -1,9 +1,11 @@
 <script lang="ts">
 	import { resolve } from '$app/paths';
 	import type { Drive } from '$lib/models/drive/types';
+	import type { DriveDragVM } from '$lib/viewmodels/drive/DriveDragVM';
 	import type { DriveFolderTreeVM, FolderNode } from '$lib/viewmodels/drive/DriveFolderTreeVM.svelte';
 	import DriveFolderTree from './DriveFolderTree.svelte';
 	import Icon from '../ui/Icon.svelte';
+	import { dropTarget } from './dropTarget';
 
 	interface Props {
 		tree: DriveFolderTreeVM;
@@ -13,16 +15,18 @@
 		mode: 'links' | 'picker';
 		/** The root shows the drive's name. */
 		isRoot?: boolean;
+		/** With it, the folders take dragged items and files. */
+		drag?: DriveDragVM | null;
 	}
 
-	let { tree, node, drive, mode, isRoot = false }: Props = $props();
+	let { tree, node, drive, mode, isRoot = false, drag = null }: Props = $props();
 
 	const label = $derived(isRoot ? drive.name : node.folder.name);
 	const selected = $derived(tree.selectedId === node.folder.id);
 </script>
 
 <li>
-	<div class="node" class:selected>
+	<div class="node" class:selected use:dropTarget={drag && { drag, folder: { id: node.folder.id, name: label }, node }}>
 		<button
 			type="button"
 			class="toggle"
@@ -45,7 +49,7 @@
 	{#if node.expanded && node.children && node.children.length > 0}
 		<ul>
 			{#each node.children as child (child.folder.id)}
-				<DriveFolderTree {tree} node={child} {drive} {mode} />
+				<DriveFolderTree {tree} node={child} {drive} {mode} {drag} />
 			{/each}
 		</ul>
 	{/if}

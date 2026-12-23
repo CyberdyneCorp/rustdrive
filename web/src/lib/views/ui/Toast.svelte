@@ -1,4 +1,5 @@
 <script lang="ts">
+	import Button from './Button.svelte';
 	import Icon from './Icon.svelte';
 	import IconButton from './IconButton.svelte';
 	import type { IconName } from './icons';
@@ -7,10 +8,12 @@
 	interface Props {
 		message: string;
 		tone?: 'success' | 'info' | 'danger';
+		/** One thing to do about it, such as Undo. */
+		action?: { label: string; onSelect: () => void };
 		onDismiss?: () => void;
 	}
 
-	let { message, tone = 'info', onDismiss }: Props = $props();
+	let { message, tone = 'info', action, onDismiss }: Props = $props();
 
 	const ICON: Record<NonNullable<Props['tone']>, IconName> = { success: 'check', info: 'info', danger: 'alert' };
 </script>
@@ -18,6 +21,7 @@
 <div class={['toast', tone]} role="status" aria-live="polite">
 	<span class="mark"><Icon name={ICON[tone]} /></span>
 	<span class="message">{message}</span>
+	{#if action}<Button size="sm" variant="ghost" onclick={action.onSelect}>{action.label}</Button>{/if}
 	{#if onDismiss}<IconButton label="Dismiss" icon="close" size="sm" onclick={onDismiss} />{/if}
 </div>
 
@@ -51,6 +55,8 @@
 	}
 	.message {
 		flex: 1;
+		min-width: 0;
+		overflow-wrap: anywhere;
 	}
 	@keyframes rise {
 		from {

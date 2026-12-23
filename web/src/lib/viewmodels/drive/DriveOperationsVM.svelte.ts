@@ -1,12 +1,13 @@
 import type { DriveApi } from '$lib/models/drive/DriveApi';
 import type { Downloader } from '$lib/models/drive/download';
-import type { DriveFile } from '$lib/models/drive/types';
+import { isFolder, type DriveFile, type FolderTarget } from '$lib/models/drive/types';
 import type { PickedFile } from '$lib/models/upload/pickedFile';
 import { presentError } from '../presentError';
 import { placeUploads } from '../upload/placeUploads';
 import type { UploadQueueVM } from '../upload/UploadQueueVM.svelte';
 import { forEachItem, type OperationFailure } from './driveBatch';
 import type { DriveSelection } from './DriveSelection.svelte';
+import { MoveLog, type MoveReport } from './MoveLog.svelte';
 
 /** What the operations act on: the browser's open folder and selection. */
 export interface OperationsHost {
@@ -14,12 +15,14 @@ export interface OperationsHost {
 	readonly selectedItems: DriveFile[];
 	readonly selection: DriveSelection;
 	refresh(): Promise<void>;
+	refreshTree(folderIds: readonly string[]): Promise<void>;
 }
 
 /**
  * File operations in the open folder: create folder, rename, star, download, and move, copy or
- * trash the selected items. A failed item (such as a name conflict) is listed in `failures` and keeps its
- * old state; the others go ahead. After each operation the folder reloads.
+ * trash given items or the selected ones. A failed item (such as a name conflict) is listed in
+ * `failures` and keeps its old state; the others go ahead. After each operation the folder
+ * reloads. The last move is kept in `moved` until the next operation, so it can be undone.
  */
 export class DriveOperationsVM {
 	failures = $state<OperationFailure[]>([]);
@@ -28,28 +31,40 @@ export class DriveOperationsVM {
 	readonly #api: DriveApi;
 	readonly #host: OperationsHost;
 	readonly #downloader: Downloader;
+	readonly #moves: MoveLog;
 
-	constructor(api: DriveApi, host: OperationsHost, downloader: Downloader) {
+	constructor(api: DriveApi, host: OperationsHost, downloader: Downloader, moves = new MoveLog()) {
 		this.#api = api;
 		this.#host = host;
 		this.#downloader = downloader;
+		this.#moves = moves;
+	}
+
+	/** The last move, while it can be undone. */
+	get moved(): MoveReport | null {
+		return this.#moves.last;
 	}
 
 	/** Saves the file's current content under its name. */
 	async download(file: DriveFile): Promise<boolean> {
+		this.dismissMoved();
 		this.failures = await forEachItem([file], (item) => this.#downloader.download(item.id, item.name));
 		return this.failures.length === 0;
 	}
 
 	/**
-	 * Queues files for upload into the open folder. Files picked or dropped inside folders go into
-	 * the same folders here, created first (or reused when they exist). `picked` may still be
+	 * Queues files for upload into `parent`, or the open folder. Files picked or dropped inside
+	 * folders go into the same folders there, created first (or reused when they exist). `picked` may still be
 	 * reading (a dropped folder). Resolves to true when every file was queued; when reading the
 	 * drop or creating a folder fails, nothing is queued and the failure is listed.
 	 */
-	async upload(picked: PickedFile[] | Promise<PickedFile[]>, queue: Pick<UploadQueueVM, 'add'>): Promise<boolean> {
-		const parent = this.#host.folder;
+	async upload(
+		picked: PickedFile[] | Promise<PickedFile[]>,
+		queue: Pick<UploadQueueVM, 'add'>,
+		parent: FolderTarget | null = this.#host.folder
+	): Promise<boolean> {
 		if (!parent) return false;
+		this.dismissMoved();
 		this.busy = true;
 		let files: PickedFile[] = [];
 		try {
@@ -57,12 +72,12 @@ export class DriveOperationsVM {
 			const placement = await placeUploads(this.#api, parent.id, files);
 			for (const [folderId, group] of placement.files) queue.add(group, folderId);
 			this.failures = [];
-			if (placement.createdFolders > 0) await this.#host.refresh();
+			if (placement.createdFolders > 0) await this.#reload([parent.id]);
 			return files.length > 0;
 		} catch (error) {
 			const name = files.find((item) => item.folders.length > 0)?.folders[0] ?? parent.name;
 			this.failures = [{ name, error: presentError(error) }];
-			await this.#host.refresh();
+			await this.#reload([parent.id]);
 			return false;
 		} finally {
 			this.busy = false;
@@ -88,31 +103,78 @@ export class DriveOperationsVM {
 		return this.#run([file], (item) => this.#api.updateFile(item.id, { starred: !item.starred }));
 	}
 
-	moveSelected(targetFolderId: string): Promise<boolean> {
-		return this.#runOnSelection((item) => this.#api.updateFile(item.id, { parentId: targetFolderId }));
+	/** Moves the items into `target` and reports the ones that changed folder in `moved`. */
+	async moveItems(items: DriveFile[], target: FolderTarget): Promise<boolean> {
+		const moved: MoveReport['items'] = [];
+		const ok = await this.#run(items, async (file) => {
+			const from = file.parentId;
+			await this.#api.updateFile(file.id, { parentId: target.id });
+			if (from && from !== target.id) moved.push({ file, from });
+		});
+		await this.#refreshTreeAfter(moved, target);
+		if (moved.length > 0) this.#moves.last = { target, items: moved };
+		return ok;
 	}
 
-	copySelected(targetFolderId: string): Promise<boolean> {
-		return this.#runOnSelection((item) => this.#api.copyFile(item.id, { parentId: targetFolderId }));
+	/** Moves back what the last move moved, each item to the folder it came from. */
+	async undoMove(): Promise<boolean> {
+		const report = this.moved;
+		if (!report) return false;
+		const items = report.items.map(({ file, from }) => ({ name: file.name, id: file.id, from }));
+		const ok = await this.#run(items, (item) => this.#api.updateFile(item.id, { parentId: item.from }));
+		await this.#refreshTreeAfter(report.items, report.target);
+		return ok;
+	}
+
+	copyItems(items: DriveFile[], target: FolderTarget): Promise<boolean> {
+		return this.#run(items, (item) => this.#api.copyFile(item.id, { parentId: target.id }));
+	}
+
+	trashItems(items: DriveFile[]): Promise<boolean> {
+		return this.#run(items, (item) => this.#api.trashFile(item.id));
+	}
+
+	moveSelected(target: FolderTarget): Promise<boolean> {
+		return this.#onSelection((items) => this.moveItems(items, target));
+	}
+
+	copySelected(target: FolderTarget): Promise<boolean> {
+		return this.#onSelection((items) => this.copyItems(items, target));
 	}
 
 	trashSelected(): Promise<boolean> {
-		return this.#runOnSelection((item) => this.#api.trashFile(item.id));
+		return this.#onSelection((items) => this.trashItems(items));
+	}
+
+	dismissMoved(): void {
+		this.#moves.last = null;
 	}
 
 	dismissFailures(): void {
 		this.failures = [];
 	}
 
-	async #runOnSelection(operation: (item: DriveFile) => Promise<unknown>): Promise<boolean> {
-		const ok = await this.#run(this.#host.selectedItems, operation);
+	async #onSelection(operation: (items: DriveFile[]) => Promise<boolean>): Promise<boolean> {
+		const ok = await operation(this.#host.selectedItems);
 		if (ok) this.#host.selection.clear();
 		return ok;
+	}
+
+	async #reload(treeFolders: readonly string[]): Promise<void> {
+		await this.#host.refresh();
+		await this.#host.refreshTree(treeFolders);
+	}
+
+	/** The tree shows folders only, so a move of files leaves it as it is. */
+	async #refreshTreeAfter(moved: MoveReport['items'], target: FolderTarget): Promise<void> {
+		if (!moved.some(({ file }) => isFolder(file))) return;
+		await this.#host.refreshTree([target.id, ...moved.map(({ from }) => from)]);
 	}
 
 	/** Resolves to true when every item succeeded. */
 	async #run<T extends { name: string }>(items: T[], operation: (item: T) => Promise<unknown>): Promise<boolean> {
 		if (items.length === 0) return false;
+		this.dismissMoved();
 		this.busy = true;
 		try {
 			this.failures = await forEachItem(items, operation);

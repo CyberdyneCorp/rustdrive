@@ -79,6 +79,11 @@ export class DriveBrowserVM {
 		return this.selection.pick(this.items);
 	}
 
+	/** Whether the user may write in the whole drive. */
+	get canWrite(): boolean {
+		return this.drive?.access === 'write' || this.drive?.access === 'manage';
+	}
+
 	/** Opens a folder of a drive, or the drive's root folder. Called on every navigation. */
 	async open(driveId: string, folderId?: string): Promise<void> {
 		const generation = ++this.#generation;
@@ -105,6 +110,12 @@ export class DriveBrowserVM {
 		if (!listing || !ticket()) return;
 		this.#showListing(listing);
 		await this.tree.invalidate(folder.id);
+	}
+
+	/** Reloads the subfolders the tree shows for these folders. */
+	async refreshTree(folderIds: readonly string[]): Promise<void> {
+		const unique = folderIds.filter((id, index) => folderIds.indexOf(id) === index);
+		for (const id of unique) await this.tree.invalidate(id);
 	}
 
 	/** Reloads the drive, the open folder and its breadcrumbs, then its items. */

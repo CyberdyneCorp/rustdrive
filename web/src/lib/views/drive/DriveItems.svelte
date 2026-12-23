@@ -1,31 +1,26 @@
 <script lang="ts">
+	import { goto } from '$app/navigation';
 	import { resolve } from '$app/paths';
 	import type { DriveFile, OrderBy, SortOrder } from '$lib/models/drive/types';
 	import type { Layout } from '$lib/viewmodels/drive/DriveBrowserVM.svelte';
+	import type { DriveDragVM } from '$lib/viewmodels/drive/DriveDragVM';
 	import type { DriveSelection } from '$lib/viewmodels/drive/DriveSelection.svelte';
 	import type { ThumbnailsVM } from '$lib/viewmodels/thumbnails/ThumbnailsVM.svelte';
 	import LabelChips from '../labels/LabelChips.svelte';
 	import Thumbnail from '../thumbnails/Thumbnail.svelte';
+	import ContextMenu from '../ui/ContextMenu.svelte';
+	import { menuAnchor, type OpenMenu } from '../ui/contextMenu';
 	import EmptyState from '../ui/EmptyState.svelte';
 	import FileTypeIcon from '../ui/FileTypeIcon.svelte';
 	import Icon from '../ui/Icon.svelte';
 	import IconButton from '../ui/IconButton.svelte';
 	import type { IconName } from '../ui/icons';
-	import Menu, { type MenuItem } from '../ui/Menu.svelte';
+	import Menu from '../ui/Menu.svelte';
+	import { dragSource, type DragSource } from './dragSource';
 	import { formatDate, formatSize } from './driveFormat';
 	import DriveNameForm from './DriveNameForm.svelte';
-
-	export interface ItemActions {
-		onRename: (file: DriveFile, name: string) => Promise<boolean>;
-		onStar: (file: DriveFile) => void;
-		onDownload: (file: DriveFile) => void;
-		onVersions: (file: DriveFile) => void;
-		onShare: (file: DriveFile) => void;
-		/** Opens the item's labels for attaching and detaching. */
-		onLabels?: (file: DriveFile) => void;
-		/** Opens the file's storage panel: IPFS pins and Arweave archives (phase 6). */
-		onStorage?: (file: DriveFile) => void;
-	}
+	import { dropTarget, type DropTarget } from './dropTarget';
+	import { itemMenu, moreActions, selectionMenu, type ItemActions, type ListActions, type SelectionActions } from './itemMenus';
 
 	interface Props {
 		/** Items of any drive: links use each item's own drive (search results span drives). */
@@ -35,6 +30,10 @@
 		selection: DriveSelection;
 		onSort: (orderBy: OrderBy) => void;
 		actions: ItemActions;
+		/** The right-click menu of several selected items; without it each item shows its own. */
+		selectionActions?: SelectionActions | null;
+		/** Dragging items and dropping on folders; without it (search results) there is none. */
+		drag?: DriveDragVM | null;
 		emptyText?: string;
 		emptyHint?: string;
 		emptyIcon?: IconName;
@@ -49,6 +48,8 @@
 		selection,
 		onSort,
 		actions,
+		selectionActions = null,
+		drag = null,
 		emptyText = 'This folder is empty.',
 		emptyHint = 'Drop files here, or use Upload files.',
 		emptyIcon = 'folder',
@@ -69,15 +70,45 @@
 		return sort.descending ? 'descending' : 'ascending';
 	}
 
-	/** The row actions that live in the "More actions" menu (visual-refresh V3). */
-	function menuItems(file: DriveFile): MenuItem[] {
-		const entries: MenuItem[] = [{ label: 'Rename', icon: 'edit', onSelect: () => (renamingId = file.id) }];
-		if (actions.onLabels) entries.push({ label: 'Labels', name: `Labels of ${file.name}`, icon: 'tag', onSelect: () => actions.onLabels?.(file) });
-		if (file.kind !== 'file') return entries;
-		entries.push({ label: 'Versions', icon: 'history', onSelect: () => actions.onVersions(file) });
-		if (actions.onStorage) entries.push({ label: 'Storage', name: `Storage of ${file.name}`, icon: 'storage', onSelect: () => actions.onStorage?.(file) });
-		return entries;
+	const listActions: ListActions = { onOpen: open, onStartRename: (file) => (renamingId = file.id) };
+
+	function open(file: DriveFile) {
+		const { driveId, id } = file;
+		if (file.kind === 'folder') void goto(resolve('/drives/[driveId]/folders/[folderId]', { driveId, folderId: id }));
+		else void goto(resolve('/drives/[driveId]/files/[fileId]', { driveId, fileId: id }));
 	}
+
+	/** The open right-click menu, of an item or the selection. */
+	let menu = $state.raw<OpenMenu | null>(null);
+
+	/** On one of several selected items the menu is the selection's (W5). */
+	function menuOf(file: DriveFile): Pick<OpenMenu, 'label' | 'items'> {
+		if (selectionActions && selection.size > 1 && selection.has(file.id)) {
+			return { label: `Actions for ${selection.size} selected items`, items: selectionMenu(selectionActions) };
+		}
+		return { label: `Actions for ${file.name}`, items: itemMenu(file, actions, listActions) };
+	}
+
+	/** For a right-click on a row or tile, and for the Menu key and Shift+F10 in it. */
+	function openMenu(event: (MouseEvent | KeyboardEvent) & { currentTarget: HTMLElement }, file: DriveFile) {
+		const item = event.currentTarget;
+		const anchor = menuAnchor(event);
+		if (!anchor) return;
+		const focused = document.activeElement;
+		const returnFocus = item.contains(focused) ? focused : item.querySelector('a.item-name');
+		menu = { ...menuOf(file), anchor, returnFocus: returnFocus as HTMLElement | null };
+	}
+
+	function dragOf(file: DriveFile): DragSource | null {
+		return drag?.canDrag && renamingId !== file.id ? { drag, file } : null;
+	}
+
+	function dropOn(file: DriveFile): DropTarget | null {
+		return drag && file.kind === 'folder' ? { drag, folder: file } : null;
+	}
+
+	/** Links are draggable by themselves; in a draggable item they must leave that to the item. */
+	const linkDraggable = $derived(drag?.canDrag ? false : undefined);
 
 	const allSelected = $derived(items.length > 0 && items.every((item) => selection.has(item.id)));
 </script>
@@ -94,9 +125,9 @@
 	{:else}
 		<span class="name-line">
 			{#if file.kind === 'folder'}
-				<a class="item-name" href={resolve('/drives/[driveId]/folders/[folderId]', { driveId: file.driveId, folderId: file.id })}>{file.name}</a>
+				<a class="item-name" draggable={linkDraggable} href={resolve('/drives/[driveId]/folders/[folderId]', { driveId: file.driveId, folderId: file.id })}>{file.name}</a>
 			{:else if file.kind === 'file'}
-				<a class="item-name" href={resolve('/drives/[driveId]/files/[fileId]', { driveId: file.driveId, fileId: file.id })}>{file.name}</a>
+				<a class="item-name" draggable={linkDraggable} href={resolve('/drives/[driveId]/files/[fileId]', { driveId: file.driveId, fileId: file.id })}>{file.name}</a>
 			{:else}
 				<span class="item-name">{file.name}</span>
 			{/if}
@@ -121,7 +152,7 @@
 			<IconButton label="Download" icon="download" onclick={() => actions.onDownload(file)} />
 		{/if}
 	</span>
-	<Menu label={`More actions for ${file.name}`} items={menuItems(file)} />
+	<Menu label={`More actions for ${file.name}`} items={moreActions(file, actions, listActions)} />
 {/snippet}
 
 {#snippet select(file: DriveFile)}
@@ -160,7 +191,13 @@
 			</thead>
 			<tbody>
 				{#each items as file (file.id)}
-					<tr class:selected={selection.has(file.id)}>
+					<tr
+						class:selected={selection.has(file.id)}
+						use:dragSource={dragOf(file)}
+						use:dropTarget={dropOn(file)}
+						oncontextmenu={(event) => openMenu(event, file)}
+						onkeydown={(event) => openMenu(event, file)}
+					>
 						<td class="col-select">{@render select(file)}</td>
 						<td class="col-name">
 							<span class="name-cell"><FileTypeIcon {file} />{@render name(file)}</span>
@@ -176,7 +213,15 @@
 {:else}
 	<ul class="grid">
 		{#each items as file (file.id)}
-			<li class:selected={selection.has(file.id)}>
+			<!-- The right-click menu is a shortcut: the tile's own controls do the same. -->
+			<!-- svelte-ignore a11y_no_noninteractive_element_interactions -->
+			<li
+				class:selected={selection.has(file.id)}
+				use:dragSource={dragOf(file)}
+				use:dropTarget={dropOn(file)}
+				oncontextmenu={(event) => openMenu(event, file)}
+				onkeydown={(event) => openMenu(event, file)}
+			>
 				<div class="tile-top">{@render select(file)}</div>
 				<div class="tile-media">
 					{#if thumbnails && file.hasThumbnail}
@@ -192,6 +237,8 @@
 		{/each}
 	</ul>
 {/if}
+
+{#if menu}<ContextMenu {menu} onClose={() => (menu = null)} />{/if}
 
 <style>
 	.surface {

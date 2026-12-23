@@ -40,7 +40,7 @@
 
 <span class="thumbnail" class:shown data-testid="thumbnail" use:visibility={onVisibility}>
 	{#if !shown}<FileTypeIcon {file} size={iconSize} />{/if}
-	{#if url}<img src={url} alt="" onload={() => (decoded = url)} onerror={() => thumbnails.fail(file.id)} />{/if}
+	{#if url}<img src={url} alt="" draggable="false" onload={() => (decoded = url)} onerror={() => thumbnails.fail(file.id)} />{/if}
 </span>
 
 <style>

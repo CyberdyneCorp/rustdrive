@@ -4,11 +4,9 @@ import userEvent from '@testing-library/user-event';
 import { describe, expect, it, vi } from 'vitest';
 import { FakeDriveApi } from '$lib/models/drive/FakeDriveApi';
 import { FakeUploadService } from '$lib/models/upload/FakeUploadService';
+import { driveScreen } from '$lib/testing/driveScreen';
 import { FakeTimers } from '$lib/testing/fakeTimers';
 import { DriveBrowserVM } from '$lib/viewmodels/drive/DriveBrowserVM.svelte';
-import { DriveFolderTreeVM } from '$lib/viewmodels/drive/DriveFolderTreeVM.svelte';
-import { DriveOperationsVM } from '$lib/viewmodels/drive/DriveOperationsVM.svelte';
-import { UploadQueueVM } from '$lib/viewmodels/upload/UploadQueueVM.svelte';
 import DriveBrowserView from './DriveBrowserView.svelte';
 
 // The storage panel and the publish dialog wire their own view models from the services.
@@ -35,19 +33,8 @@ async function setup(extra: Record<string, unknown> = {}) {
 	api.addFile(drive.rootId, 'b.txt');
 	const browser = new DriveBrowserVM(api, new FakeTimers());
 	await browser.open(drive.id);
-	const ops = new DriveOperationsVM(api, browser, { download: async () => undefined });
 	const uploads = new FakeUploadService();
-	const queue = new UploadQueueVM(uploads);
-	render(DriveBrowserView, {
-		browser,
-		ops,
-		queue,
-		createPicker: () => new DriveFolderTreeVM(api, browser.errors),
-		versions: null,
-		onOpenVersions: () => undefined,
-		onCloseVersions: () => undefined,
-		...extra
-	});
+	render(DriveBrowserView, { ...driveScreen(api, browser, uploads), ...extra });
 	return { api, drive, docs, browser, uploads };
 }
 

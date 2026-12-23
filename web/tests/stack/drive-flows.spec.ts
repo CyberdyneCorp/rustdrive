@@ -64,6 +64,16 @@ test('a member works through the drive in the browser', async ({ page }) => {
 		await expect(row(page, RENAMED)).toBeVisible();
 	});
 
+	await test.step('drag it onto the parent folder in the breadcrumbs, and undo', async () => {
+		const parent = page.getByRole('navigation', { name: 'Breadcrumbs' }).getByRole('link').first();
+		await row(page, RENAMED).getByRole('link', { name: RENAMED }).dragTo(parent);
+		const message = page.getByRole('status').filter({ hasText: `Moved ${RENAMED} to` });
+		await expect(message).toBeVisible();
+		await expect(row(page, RENAMED)).toHaveCount(0);
+		await message.getByRole('button', { name: 'Undo' }).click();
+		await expect(row(page, RENAMED)).toBeVisible();
+	});
+
 	await test.step('trash it and restore it from the trash', async () => {
 		await select(page, RENAMED);
 		await page.getByRole('button', { name: 'Trash', exact: true }).click();

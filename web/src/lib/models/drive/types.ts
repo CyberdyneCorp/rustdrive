@@ -4,6 +4,8 @@ export type Drive = Schema<'Drive'>;
 export type DriveFile = Schema<'File'>;
 /** What emptying a trash did: items deleted for good, and items the retention rules kept. */
 export type EmptiedTrash = Schema<'EmptiedTrash'>;
+/** A folder something goes into, with the name people see (a drive's root shows the drive's name). */
+export type FolderTarget = Pick<DriveFile, 'id' | 'name'>;
 export type OrderBy = Schema<'OrderBy'>;
 export type FilePatch = Schema<'UpdateFileRequest'>;
 export type CopyTarget = Schema<'CopyFileRequest'>;

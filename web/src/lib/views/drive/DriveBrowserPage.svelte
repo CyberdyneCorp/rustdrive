@@ -1,8 +1,11 @@
 <script module lang="ts">
 	import { services } from '$lib/di';
+	import { MoveLog } from '$lib/viewmodels/drive/MoveLog.svelte';
 	import { UploadQueueVM } from '$lib/viewmodels/upload/UploadQueueVM.svelte';
 
 	let sharedQueue: UploadQueueVM | null = null;
+	/** One log per page load, so a move can still be undone after opening another folder. */
+	const moves = new MoveLog();
 
 	/** One upload queue per page load, so uploads keep running while the user browses. */
 	function uploadQueue(): UploadQueueVM {
@@ -20,6 +23,7 @@
 	import { browserObjectUrls } from '$lib/models/preview/content';
 	import { PUBLISH_SITE } from '$lib/models/sites/types';
 	import { DriveBrowserVM } from '$lib/viewmodels/drive/DriveBrowserVM.svelte';
+	import { DriveDragVM } from '$lib/viewmodels/drive/DriveDragVM';
 	import { DriveFolderTreeVM } from '$lib/viewmodels/drive/DriveFolderTreeVM.svelte';
 	import { DriveOperationsVM } from '$lib/viewmodels/drive/DriveOperationsVM.svelte';
 	import { FileRequestManagerVM } from '$lib/viewmodels/fileRequests/FileRequestManagerVM.svelte';
@@ -37,8 +41,9 @@
 
 	const app = services();
 	const browser = new DriveBrowserVM(app.drives);
-	const ops = new DriveOperationsVM(app.drives, browser, app.downloads);
+	const ops = new DriveOperationsVM(app.drives, browser, app.downloads, moves);
 	const queue = uploadQueue();
+	const drag = new DriveDragVM(browser, ops, queue);
 	const thumbnails = new ThumbnailsVM({ service: app.thumbnails, objectUrls: browserObjectUrls });
 	let versions = $state<VersionHistoryVM | null>(null);
 	let sharing = $state<{ vm: ShareDialogVM; links: LinkManagerVM } | null>(null);
@@ -137,6 +142,7 @@
 	{browser}
 	{ops}
 	{queue}
+	{drag}
 	createPicker={() => new DriveFolderTreeVM(app.drives, browser.errors)}
 	{versions}
 	onOpenVersions={openVersions}

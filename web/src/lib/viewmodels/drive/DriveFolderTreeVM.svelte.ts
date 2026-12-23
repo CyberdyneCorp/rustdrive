@@ -50,6 +50,16 @@ export class DriveFolderTreeVM {
 		this.selectedId = null;
 	}
 
+	/** The highlighted folder's node, once it is loaded. */
+	get selected(): FolderNode | null {
+		return this.selectedId === null ? null : this.#find(this.root, this.selectedId);
+	}
+
+	/** Whether the loaded part of the tree shows `folderId` somewhere below `ancestorId`. */
+	isBelow(folderId: string, ancestorId: string): boolean {
+		return folderId !== ancestorId && this.#find(this.#find(this.root, ancestorId), folderId) !== null;
+	}
+
 	select(node: FolderNode): void {
 		this.selectedId = node.folder.id;
 	}
