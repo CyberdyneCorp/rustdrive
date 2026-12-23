@@ -5,6 +5,7 @@ import { ApiError } from '$lib/models/problem';
 import { FakeTimers } from '$lib/testing/fakeTimers';
 import { DriveBrowserVM } from './DriveBrowserVM.svelte';
 import { DriveOperationsVM } from './DriveOperationsVM.svelte';
+import { MoveLog } from './MoveLog.svelte';
 
 async function setup() {
 	const api = new FakeDriveApi();
@@ -33,7 +34,7 @@ describe('DriveOperationsVM', () => {
 		const { api, browser, ops, source, target } = await setup();
 		for (const name of ['a.txt', 'b.txt', 'c.txt']) browser.selection.toggle(item(browser, name).id);
 
-		expect(await ops.moveSelected(target.id)).toBe(true);
+		expect(await ops.moveSelected(target)).toBe(true);
 
 		expect(names(api.children(target.id))).toEqual(['a.txt', 'b.txt', 'c.txt']);
 		expect(names(api.children(source.id))).toEqual(['d.txt']);
@@ -47,7 +48,7 @@ describe('DriveOperationsVM', () => {
 		api.addFile(target.id, 'b.txt');
 		for (const name of ['a.txt', 'b.txt']) browser.selection.toggle(item(browser, name).id);
 
-		expect(await ops.copySelected(target.id)).toBe(false);
+		expect(await ops.copySelected(target)).toBe(false);
 
 		expect(names(api.children(target.id))).toEqual(['a.txt', 'b.txt']);
 		expect(names(api.children(source.id))).toHaveLength(4);
@@ -128,8 +129,132 @@ describe('DriveOperationsVM', () => {
 	it('does nothing without a selection', async () => {
 		const { api, ops, target } = await setup();
 		const calls = api.calls.length;
-		expect(await ops.moveSelected(target.id)).toBe(false);
+		expect(await ops.moveSelected(target)).toBe(false);
 		expect(api.calls).toHaveLength(calls);
+	});
+
+	it('moves, copies and trashes given items, and the selection stays', async () => {
+		const { api, browser, ops, source, target } = await setup();
+		for (const name of ['c.txt', 'd.txt']) browser.selection.toggle(item(browser, name).id);
+
+		expect(await ops.copyItems([item(browser, 'a.txt')], target)).toBe(true);
+		expect(await ops.moveItems([item(browser, 'b.txt')], target)).toBe(true);
+		expect(await ops.trashItems([item(browser, 'a.txt')])).toBe(true);
+
+		expect(names(api.children(target.id))).toEqual(['a.txt', 'b.txt']);
+		expect(names(api.children(source.id))).toEqual(['c.txt', 'd.txt']);
+		expect(names(browser.selectedItems)).toEqual(['c.txt', 'd.txt']);
+	});
+
+	describe('undoing a move', () => {
+		it('reports what moved and from where, and moves it back', async () => {
+			const { api, browser, ops, source, target } = await setup();
+			const files = [item(browser, 'a.txt'), item(browser, 'b.txt')];
+
+			await ops.moveItems(files, target);
+			expect(ops.moved).toEqual({ target, items: files.map((file) => ({ file, from: source.id })) });
+
+			expect(await ops.undoMove()).toBe(true);
+			expect(names(api.children(source.id))).toEqual(['a.txt', 'b.txt', 'c.txt', 'd.txt']);
+			expect(names(browser.items)).toEqual(['a.txt', 'b.txt', 'c.txt', 'd.txt']);
+			expect(ops.moved).toBeNull();
+			expect(await ops.undoMove()).toBe(false);
+		});
+
+		it('leaves the items that did not move alone', async () => {
+			const { api, browser, ops, source, target } = await setup();
+			const taken = api.addFile(target.id, 'b.txt');
+
+			expect(await ops.moveItems([item(browser, 'a.txt'), item(browser, 'b.txt'), item(browser, 'c.txt')], target)).toBe(false);
+			expect(ops.failures.map((failure) => failure.name)).toEqual(['b.txt']);
+			expect(ops.moved?.items.map(({ file }) => file.name)).toEqual(['a.txt', 'c.txt']);
+
+			const stayed = item(browser, 'b.txt').id;
+			api.calls.length = 0;
+			await ops.undoMove();
+			expect(api.calls.filter((call) => call.startsWith('updateFile'))).toHaveLength(2);
+			expect(api.calls).not.toContain(`updateFile:${stayed}`);
+			expect(api.children(target.id)).toEqual([taken]);
+			expect(names(api.children(source.id))).toEqual(['a.txt', 'b.txt', 'c.txt', 'd.txt']);
+		});
+
+		it('lists an item it cannot move back and moves the others', async () => {
+			const { api, browser, ops, source, target } = await setup();
+			await ops.moveItems([item(browser, 'a.txt'), item(browser, 'b.txt')], target);
+			api.addFile(source.id, 'a.txt');
+
+			expect(await ops.undoMove()).toBe(false);
+
+			expect(ops.failures.map((failure) => [failure.name, failure.error.code])).toEqual([['a.txt', 'name_conflict']]);
+			expect(names(api.children(target.id))).toEqual(['a.txt']);
+			expect(names(browser.items)).toEqual(['a.txt', 'b.txt', 'c.txt', 'd.txt']);
+			expect(ops.moved).toBeNull();
+		});
+
+		it('reports nothing when nothing moved', async () => {
+			const { api, browser, ops, source, target } = await setup();
+			api.addFile(target.id, 'a.txt');
+			await ops.moveItems([item(browser, 'a.txt')], target);
+			expect(ops.moved).toBeNull();
+			await ops.moveItems([item(browser, 'b.txt')], source);
+			expect(ops.moved).toBeNull();
+		});
+
+		it('is over with the next operation or when dismissed', async () => {
+			const { browser, ops, target } = await setup();
+			await ops.moveItems([item(browser, 'a.txt')], target);
+			await ops.toggleStar(item(browser, 'b.txt'));
+			expect(ops.moved).toBeNull();
+			await ops.moveItems([item(browser, 'b.txt')], target);
+			ops.dismissMoved();
+			expect(ops.moved).toBeNull();
+		});
+
+		it('still works from another screen with the same log', async () => {
+			const { api, browser, source, target } = await setup();
+			const log = new MoveLog();
+			const downloader: Downloader = { download: async () => undefined };
+			await new DriveOperationsVM(api, browser, downloader, log).moveItems([item(browser, 'a.txt')], target);
+			const other = new DriveBrowserVM(api, new FakeTimers());
+			await other.open(target.driveId, target.id);
+			const ops = new DriveOperationsVM(api, other, downloader, log);
+
+			expect(names(other.items)).toEqual(['a.txt']);
+			await ops.undoMove();
+			expect(other.items).toEqual([]);
+			expect(names(api.children(source.id))).toContain('a.txt');
+		});
+
+		it('shows a moved folder at its new place in the tree, and back', async () => {
+			const { api, browser, ops, source, target } = await setup();
+			const sub = api.addFolder(source.id, 'Sub');
+			await browser.open(source.driveId, source.id);
+			const child = (name: string) => browser.tree.root!.children!.find((node) => node.folder.name === name)!;
+			await browser.tree.expand(child('Source'));
+			await browser.tree.expand(child('Target'));
+			const shown = (name: string) => child(name).children!.map((node) => node.folder.name);
+
+			await ops.moveItems([sub], target);
+			expect([shown('Source'), shown('Target')]).toEqual([[], ['Sub']]);
+			await ops.undoMove();
+			expect([shown('Source'), shown('Target')]).toEqual([['Sub'], []]);
+		});
+	});
+
+	it('uploads into a given folder instead of the open one', async () => {
+		const { api, ops, target } = await setup();
+		const added: string[] = [];
+		const queue = { add: (_files: Iterable<File>, parentId: string) => added.push(parentId) };
+		const picked = [
+			{ file: new File(['x'], 'x.txt'), folders: [] },
+			{ file: new File(['y'], 'y.jpg'), folders: ['photos'] }
+		];
+
+		expect(await ops.upload(picked, queue, target)).toBe(true);
+
+		const photos = api.children(target.id)[0]!;
+		expect(photos.name).toBe('photos');
+		expect(added).toEqual([target.id, photos.id]);
 	});
 
 	it('uploads a folder: creates it in the open folder and queues its files there', async () => {

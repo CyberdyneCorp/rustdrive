@@ -1,19 +1,16 @@
 /** @vitest-environment jsdom */
-import { render, screen, within } from '@testing-library/svelte';
+import { fireEvent, render, screen, within } from '@testing-library/svelte';
 import userEvent from '@testing-library/user-event';
 import { describe, expect, it } from 'vitest';
 import { FakeDriveApi } from '$lib/models/drive/FakeDriveApi';
 import { FakeLabelsApi } from '$lib/models/labels/FakeLabelsApi';
 import { ApiError } from '$lib/models/problem';
 import { FakeSearchApi } from '$lib/models/search/FakeSearchApi';
-import { FakeUploadService } from '$lib/models/upload/FakeUploadService';
+import { driveScreen } from '$lib/testing/driveScreen';
 import { FakeTimers } from '$lib/testing/fakeTimers';
 import { DriveBrowserVM } from '$lib/viewmodels/drive/DriveBrowserVM.svelte';
-import { DriveFolderTreeVM } from '$lib/viewmodels/drive/DriveFolderTreeVM.svelte';
-import { DriveOperationsVM } from '$lib/viewmodels/drive/DriveOperationsVM.svelte';
 import { FileLabelsVM } from '$lib/viewmodels/labels/FileLabelsVM.svelte';
 import { SearchVM } from '$lib/viewmodels/search/SearchVM.svelte';
-import { UploadQueueVM } from '$lib/viewmodels/upload/UploadQueueVM.svelte';
 import DriveBrowserView from '../drive/DriveBrowserView.svelte';
 
 /** The drive browser with its search box and labels panel, over fakes. */
@@ -38,13 +35,7 @@ async function setup() {
 	await browser.open(drive.id);
 	const search = new SearchVM({ search: searchApi, labels: labelsApi, timers: new FakeTimers() });
 	const props = $state({
-		browser,
-		ops: new DriveOperationsVM(drives, browser, { download: async () => undefined }),
-		queue: new UploadQueueVM(new FakeUploadService()),
-		createPicker: () => new DriveFolderTreeVM(drives, browser.errors),
-		versions: null,
-		onOpenVersions: () => undefined,
-		onCloseVersions: () => undefined,
+		...driveScreen(drives, browser),
 		search,
 		labels: null as { vm: FileLabelsVM; fileName: string } | null,
 		onOpenLabels: (file: { id: string; name: string }) => {
@@ -105,6 +96,29 @@ describe('drive browser search and labels', () => {
 		await userEvent.click(screen.getByRole('button', { name: 'Back to folder' }));
 		expect(screen.queryByRole('region', { name: 'Search results' })).toBeNull();
 		expect(screen.getByText(/notes\.txt/)).toBeInTheDocument();
+	});
+
+	it('offers no drag, Move, Copy or Trash on results, in no menu', async () => {
+		const { browser, search } = await setup();
+		await searchFor('name ~ "q4"');
+		const results = screen.getByRole('region', { name: 'Search results' });
+		for (const item of search.items) search.selection.toggle(item.id);
+		const row = within(results).getByText('Q4 report.pdf').closest('tr')!;
+		const offered = () => screen.getAllByRole('menuitem').map((item) => item.textContent?.trim());
+
+		expect(row).not.toHaveAttribute('draggable');
+		await fireEvent.contextMenu(row);
+		expect(screen.getByRole('menu', { name: 'Actions for Q4 report.pdf' })).toBeInTheDocument();
+		expect(offered()).toEqual(['Open', 'Star', 'Share', 'Download', 'Rename', 'Labels', 'Versions']);
+		await userEvent.keyboard('{Escape}');
+		await userEvent.click(within(row).getByRole('button', { name: 'More actions for Q4 report.pdf' }));
+		expect(offered()).toEqual(['Rename', 'Labels', 'Versions']);
+		await userEvent.keyboard('{Escape}');
+
+		// Results are of no folder: beside them there is nothing to add to.
+		await fireEvent.contextMenu(screen.getByRole('region', { name: 'Folder contents' }));
+		expect(screen.queryByRole('menu')).toBeNull();
+		expect(browser.selection.size).toBe(0);
 	});
 
 	it('says when nothing matches', async () => {

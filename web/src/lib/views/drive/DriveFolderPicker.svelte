@@ -1,5 +1,5 @@
 <script lang="ts">
-	import type { Drive } from '$lib/models/drive/types';
+	import type { Drive, FolderTarget } from '$lib/models/drive/types';
 	import type { DriveFolderTreeVM } from '$lib/viewmodels/drive/DriveFolderTreeVM.svelte';
 	import Button from '../ui/Button.svelte';
 	import Dialog from '../ui/Dialog.svelte';
@@ -11,11 +11,16 @@
 		drive: Drive;
 		title: string;
 		confirmLabel: string;
-		onConfirm: (folderId: string) => void;
+		onConfirm: (folder: FolderTarget) => void;
 		onCancel: () => void;
 	}
 
 	let { tree, drive, title, confirmLabel, onConfirm, onCancel }: Props = $props();
+
+	function confirm() {
+		const node = tree.selected;
+		if (node) onConfirm({ id: node.folder.id, name: node === tree.root ? drive.name : node.folder.name });
+	}
 </script>
 
 <Dialog {title} description="Choose the destination folder." onClose={onCancel}>
@@ -26,7 +31,7 @@
 	{/if}
 	<div class="buttons">
 		<Button onclick={onCancel}>Cancel</Button>
-		<Button variant="primary" disabled={!tree.selectedId} onclick={() => tree.selectedId && onConfirm(tree.selectedId)}>{confirmLabel}</Button>
+		<Button variant="primary" disabled={!tree.selectedId} onclick={confirm}>{confirmLabel}</Button>
 	</div>
 </Dialog>
 

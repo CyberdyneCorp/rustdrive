@@ -4,12 +4,9 @@ import userEvent from '@testing-library/user-event';
 import { describe, expect, it, vi } from 'vitest';
 import type { DriveFile } from '$lib/models/drive/types';
 import { FakeDriveApi } from '$lib/models/drive/FakeDriveApi';
-import { FakeUploadService } from '$lib/models/upload/FakeUploadService';
+import { driveScreen } from '$lib/testing/driveScreen';
 import { FakeTimers } from '$lib/testing/fakeTimers';
 import { DriveBrowserVM } from '$lib/viewmodels/drive/DriveBrowserVM.svelte';
-import { DriveFolderTreeVM } from '$lib/viewmodels/drive/DriveFolderTreeVM.svelte';
-import { DriveOperationsVM } from '$lib/viewmodels/drive/DriveOperationsVM.svelte';
-import { UploadQueueVM } from '$lib/viewmodels/upload/UploadQueueVM.svelte';
 import DriveBrowserView from '../drive/DriveBrowserView.svelte';
 
 describe('sharing entry points in the drive browser', () => {
@@ -22,13 +19,7 @@ describe('sharing entry points in the drive browser', () => {
 		const onOpenShare = vi.fn<(file: DriveFile) => void>();
 		const onOpenRequests = vi.fn();
 		render(DriveBrowserView, {
-			browser,
-			ops: new DriveOperationsVM(api, browser, { download: async () => undefined }),
-			queue: new UploadQueueVM(new FakeUploadService()),
-			createPicker: () => new DriveFolderTreeVM(api, browser.errors),
-			versions: null,
-			onOpenVersions: () => undefined,
-			onCloseVersions: () => undefined,
+			...driveScreen(api, browser),
 			onOpenShare,
 			onOpenRequests
 		});
@@ -47,15 +38,7 @@ describe('sharing entry points in the drive browser', () => {
 		const drive = api.addDrive('Team', 'read');
 		const browser = new DriveBrowserVM(api, new FakeTimers());
 		await browser.open(drive.id);
-		render(DriveBrowserView, {
-			browser,
-			ops: new DriveOperationsVM(api, browser, { download: async () => undefined }),
-			queue: new UploadQueueVM(new FakeUploadService()),
-			createPicker: () => new DriveFolderTreeVM(api, browser.errors),
-			versions: null,
-			onOpenVersions: () => undefined,
-			onCloseVersions: () => undefined
-		});
+		render(DriveBrowserView, driveScreen(api, browser));
 
 		expect(screen.getByRole('button', { name: 'New folder' })).toBeInTheDocument();
 		expect(screen.queryByRole('button', { name: 'File requests' })).toBeNull();

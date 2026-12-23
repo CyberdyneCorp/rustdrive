@@ -1,8 +1,9 @@
 <script lang="ts">
 	import { resolve } from '$app/paths';
-	import type { DriveFile } from '$lib/models/drive/types';
+	import type { DriveFile, FolderTarget } from '$lib/models/drive/types';
 	import { pickedFromInput, type PickedFile } from '$lib/models/upload/pickedFile';
 	import type { DriveBrowserVM } from '$lib/viewmodels/drive/DriveBrowserVM.svelte';
+	import type { DriveDragVM } from '$lib/viewmodels/drive/DriveDragVM';
 	import type { DriveFolderTreeVM } from '$lib/viewmodels/drive/DriveFolderTreeVM.svelte';
 	import type { DriveOperationsVM } from '$lib/viewmodels/drive/DriveOperationsVM.svelte';
 	import type { UploadQueueVM } from '$lib/viewmodels/upload/UploadQueueVM.svelte';
@@ -19,7 +20,6 @@
 	import SearchResults from '../search/SearchResults.svelte';
 	import FileRequestManager from '../fileRequests/FileRequestManager.svelte';
 	import ShareDialog from '../share/ShareDialog.svelte';
-	import { droppedFiles } from '../upload/uploadDrop';
 	import UploadQueue from '../upload/UploadQueue.svelte';
 	import VersionHistory from '../versions/VersionHistory.svelte';
 	import StoragePanel from '../storage/StoragePanel.svelte';
@@ -27,21 +27,28 @@
 	import DriveBreadcrumbs from './DriveBreadcrumbs.svelte';
 	import DriveFolderPicker from './DriveFolderPicker.svelte';
 	import DriveFolderTree from './DriveFolderTree.svelte';
-	import DriveItems, { type ItemActions } from './DriveItems.svelte';
+	import DriveItems from './DriveItems.svelte';
 	import DriveNameForm from './DriveNameForm.svelte';
 	import DriveNotFound from './DriveNotFound.svelte';
 	import DriveOperationFailures from './DriveOperationFailures.svelte';
+	import { dropTarget, refuseDrag } from './dropTarget';
+	import type { ItemActions, SelectionActions } from './itemMenus';
 	import Button from '../ui/Button.svelte';
+	import ContextMenu from '../ui/ContextMenu.svelte';
+	import { menuAnchor, type OpenMenu } from '../ui/contextMenu';
 	import Dialog from '../ui/Dialog.svelte';
 	import Icon from '../ui/Icon.svelte';
 	import IconButton from '../ui/IconButton.svelte';
 	import { shellSlots } from '../ui/shellSlots.svelte';
 	import Spinner from '../ui/Spinner.svelte';
+	import Toast from '../ui/Toast.svelte';
+	import { movedMessage } from './driveFormat';
 
 	interface Props {
 		browser: DriveBrowserVM;
 		ops: DriveOperationsVM;
 		queue: UploadQueueVM;
+		drag: DriveDragVM;
 		/** A fresh folder tree for the move/copy picker. */
 		createPicker: () => DriveFolderTreeVM;
 		versions: VersionHistoryVM | null;
@@ -79,6 +86,7 @@
 		browser,
 		ops,
 		queue,
+		drag,
 		createPicker,
 		versions,
 		onOpenVersions,
@@ -102,7 +110,8 @@
 		thumbnails = null
 	}: Props = $props();
 
-	const actions: ItemActions = $derived({
+	/** What search results offer too: an item found there may be of another folder or drive. */
+	const commonActions: ItemActions = $derived({
 		onRename: (file, name) => ops.rename(file, name),
 		onStar: (file) => void ops.toggleStar(file),
 		onDownload: (file) => void ops.download(file),
@@ -112,33 +121,52 @@
 		onStorage: onOpenStorage
 	});
 
+	const actions: ItemActions = $derived({
+		...commonActions,
+		onMove: (file) => openPicker('move', [file]),
+		onCopy: (file) => openPicker('copy', [file]),
+		onTrash: (file) => void ops.trashItems([file])
+	});
+
+	const selectionActions: SelectionActions = {
+		onMove: () => openPicker('move'),
+		onCopy: () => openPicker('copy'),
+		onTrash: () => void ops.trashSelected()
+	};
+
 	/** On results, a rename or star goes through the search, which reruns once it succeeded. */
 	const searchActions: ItemActions = $derived(
 		search
 			? {
-					...actions,
+					...commonActions,
 					onRename: (file, name) => search.afterChange(ops.rename(file, name)),
 					onStar: (file) => void search.afterChange(ops.toggleStar(file))
 				}
-			: actions
+			: commonActions
 	);
 
-	type OpenDialog = { kind: 'none' } | { kind: 'new-folder' } | { kind: 'move' | 'copy'; tree: DriveFolderTreeVM };
+	/** Picking the target of a move or copy, of `items` or else the selection. */
+	interface Picking {
+		kind: 'move' | 'copy';
+		tree: DriveFolderTreeVM;
+		items?: DriveFile[];
+	}
+	type OpenDialog = { kind: 'none' } | { kind: 'new-folder' } | Picking;
 	let dialog = $state<OpenDialog>({ kind: 'none' });
-	let dragging = $state(false);
 
-	function openPicker(kind: 'move' | 'copy') {
+	function openPicker(kind: Picking['kind'], items?: DriveFile[]) {
 		const tree = createPicker();
 		if (browser.breadcrumbs[0]) {
 			tree.setRoot(browser.breadcrumbs[0]);
 			void tree.expand(tree.root!);
 		}
-		dialog = { kind, tree };
+		dialog = { kind, tree, items };
 	}
 
-	async function pick(kind: 'move' | 'copy', folderId: string) {
+	function pick({ kind, items }: Picking, folder: FolderTarget) {
 		dialog = { kind: 'none' };
-		await (kind === 'move' ? ops.moveSelected(folderId) : ops.copySelected(folderId));
+		if (kind === 'move') void (items ? ops.moveItems(items, folder) : ops.moveSelected(folder));
+		else void (items ? ops.copyItems(items, folder) : ops.copySelected(folder));
 	}
 
 	function upload(picked: PickedFile[] | Promise<PickedFile[]>) {
@@ -155,12 +183,38 @@
 	$effect(() => slots?.fill('search', search ? searchBar : null));
 	$effect(() => slots?.fill('folders', shellFolders));
 
-	const canWrite = $derived(browser.drive?.access === 'write' || browser.drive?.access === 'manage');
+	let content = $state<HTMLElement | null>(null);
+	let filesInput = $state<HTMLInputElement | null>(null);
+	let folderInput = $state<HTMLInputElement | null>(null);
+	/** The right-click menu of the folder's empty area. */
+	let folderMenu = $state.raw<OpenMenu | null>(null);
 
-	function drop(event: DragEvent) {
-		event.preventDefault();
-		dragging = false;
-		upload(droppedFiles(event.dataTransfer));
+	/** The space around the items; links and buttons on it keep the browser's menu. */
+	function isEmptyArea(target: EventTarget | null): boolean {
+		if (!(target instanceof Element) || search?.active) return false;
+		return target === content || (target.closest('.items-area') !== null && !target.closest('a, button, input'));
+	}
+
+	function openFolderMenu(event: MouseEvent) {
+		if (!isEmptyArea(event.target)) return;
+		const anchor = menuAnchor(event);
+		if (!anchor) return;
+		folderMenu = {
+			label: 'Folder actions',
+			items: [
+				{ label: 'New folder', icon: 'folder-plus', onSelect: () => (dialog = { kind: 'new-folder' }) },
+				{ label: 'Upload files', icon: 'upload', onSelect: () => filesInput?.click() },
+				{ label: 'Upload folder', icon: 'folder', onSelect: () => folderInput?.click() }
+			],
+			anchor,
+			returnFocus: document.activeElement as HTMLElement | null
+		};
+	}
+
+	function undoMove() {
+		void ops.undoMove();
+		// The Undo button goes away with its message; the keyboard goes on in the folder.
+		content?.focus({ preventScroll: true });
 	}
 </script>
 
@@ -171,7 +225,7 @@
 {#snippet folderTree()}
 	{#if browser.drive && browser.tree.root}
 		<ul class="tree">
-			<DriveFolderTree tree={browser.tree} node={browser.tree.root} drive={browser.drive} mode="links" isRoot />
+			<DriveFolderTree tree={browser.tree} node={browser.tree.root} drive={browser.drive} mode="links" isRoot {drag} />
 		</ul>
 	{/if}
 {/snippet}
@@ -184,6 +238,8 @@
 		</nav>
 	{/if}
 {/snippet}
+
+<svelte:window ondragover={refuseDrag} ondrop={refuseDrag} />
 
 <ErrorPanel presenter={browser.errors} />
 
@@ -202,25 +258,22 @@
 
 		<section
 			class="content"
-			class:dragging
 			aria-label="Folder contents"
-			ondragover={(event) => {
-				event.preventDefault();
-				dragging = true;
-			}}
-			ondragleave={() => (dragging = false)}
-			ondrop={drop}
+			tabindex="-1"
+			bind:this={content}
+			use:dropTarget={{ drag, folder: browser.folder }}
+			oncontextmenu={openFolderMenu}
 		>
 			{#if search && !slots}<SearchBox vm={search} />{/if}
 
 			<div class="page-head">
 				<div class="where">
-					<DriveBreadcrumbs {drive} path={browser.breadcrumbs} />
+					<DriveBreadcrumbs {drive} path={browser.breadcrumbs} {drag} />
 					{#if browser.errors.busy}<Spinner label="Loading folder" />{/if}
 				</div>
 				<div class="toolbar">
 					<Button icon="folder-plus" onclick={() => (dialog = { kind: 'new-folder' })}>New folder</Button>
-					{#if canWrite}
+					{#if browser.canWrite}
 						<!-- Creating a file request needs write on the folder. -->
 						<Button variant="ghost" icon="inbox" onclick={onOpenRequests}>File requests</Button>
 					{/if}
@@ -231,12 +284,12 @@
 					<label class="button upload">
 						<Icon name="folder" />
 						Upload folder
-						<input class="visually-hidden" type="file" webkitdirectory onchange={(event) => choose(event.currentTarget)} />
+						<input class="visually-hidden" type="file" webkitdirectory bind:this={folderInput} onchange={(event) => choose(event.currentTarget)} />
 					</label>
 					<label class="button button-primary upload">
 						<Icon name="upload" />
 						Upload files
-						<input class="visually-hidden" type="file" multiple onchange={(event) => choose(event.currentTarget)} />
+						<input class="visually-hidden" type="file" multiple bind:this={filesInput} onchange={(event) => choose(event.currentTarget)} />
 					</label>
 					<span class="layout" role="group" aria-label="Layout">
 						<IconButton label="List" icon="list" aria-pressed={browser.layout === 'list'} onclick={() => browser.setLayout('list')} />
@@ -248,9 +301,9 @@
 			{#if browser.selection.size > 0 && !search?.active}
 				<div class="selection-bar">
 					<span class="count">{browser.selection.size} selected</span>
-					<Button size="sm" variant="ghost" icon="move" disabled={ops.busy} onclick={() => openPicker('move')}>Move</Button>
-					<Button size="sm" variant="ghost" icon="copy" disabled={ops.busy} onclick={() => openPicker('copy')}>Copy</Button>
-					<Button size="sm" variant="danger" icon="trash" disabled={ops.busy} onclick={() => void ops.trashSelected()}>Trash</Button>
+					<Button size="sm" variant="ghost" icon="move" disabled={ops.busy} onclick={selectionActions.onMove}>Move</Button>
+					<Button size="sm" variant="ghost" icon="copy" disabled={ops.busy} onclick={selectionActions.onCopy}>Copy</Button>
+					<Button size="sm" variant="danger" icon="trash" disabled={ops.busy} onclick={selectionActions.onTrash}>Trash</Button>
 				</div>
 			{/if}
 
@@ -264,13 +317,13 @@
 					/>
 				</Dialog>
 			{:else if dialog.kind === 'move' || dialog.kind === 'copy'}
-				{@const kind = dialog.kind}
+				{@const picking = dialog}
 				<DriveFolderPicker
 					tree={dialog.tree}
 					{drive}
-					title={kind === 'move' ? 'Move to folder' : 'Copy to folder'}
-					confirmLabel={kind === 'move' ? 'Move here' : 'Copy here'}
-					onConfirm={(folderId) => void pick(kind, folderId)}
+					title={picking.kind === 'move' ? 'Move to folder' : 'Copy to folder'}
+					confirmLabel={picking.kind === 'move' ? 'Move here' : 'Copy here'}
+					onConfirm={(folder) => pick(picking, folder)}
 					onCancel={() => (dialog = { kind: 'none' })}
 				/>
 			{/if}
@@ -280,16 +333,20 @@
 			{#if search?.active}
 				<SearchResults vm={search} layout={browser.layout} actions={searchActions} />
 			{:else}
-				<DriveItems
-					items={browser.items}
-					layout={browser.layout}
-					sort={browser.sort}
-					selection={browser.selection}
-					onSort={(orderBy) => void browser.sortBy(orderBy)}
-					emptyHint={canWrite ? 'Drop files here, or use Upload files.' : 'Nothing has been added here yet.'}
-					{actions}
-					{thumbnails}
-				/>
+				<div class="items-area">
+					<DriveItems
+						items={browser.items}
+						layout={browser.layout}
+						sort={browser.sort}
+						selection={browser.selection}
+						onSort={(orderBy) => void browser.sortBy(orderBy)}
+						emptyHint={browser.canWrite ? 'Drop files here, or use Upload files.' : 'Nothing has been added here yet.'}
+						{actions}
+						{selectionActions}
+						{drag}
+						{thumbnails}
+					/>
+				</div>
 				{#if browser.nextPageToken}
 					<div class="more"><Button onclick={() => void browser.loadMore()}>Load more</Button></div>
 				{/if}
@@ -297,6 +354,7 @@
 
 			<UploadQueue {queue} />
 		</section>
+		{#if folderMenu}<ContextMenu menu={folderMenu} onClose={() => (folderMenu = null)} />{/if}
 
 		{#if versions || labels || storage}
 			<div class="panels">
@@ -312,6 +370,14 @@
 			</div>
 		{/if}
 	</div>
+	{#if ops.moved}
+		<Toast
+			tone="success"
+			message={movedMessage(ops.moved)}
+			action={{ label: 'Undo', onSelect: undoMove }}
+			onDismiss={() => ops.dismissMoved()}
+		/>
+	{/if}
 	{#if sharing}
 		<ShareDialog vm={sharing.vm} links={sharing.links} onClose={onCloseShare} />
 	{/if}
@@ -353,12 +419,14 @@
 	.content {
 		flex: 1;
 		min-width: 0;
+		/* A short list leaves room below it to drop files and to right-click. */
+		min-height: 70dvh;
 		border-radius: var(--radius-lg);
 		transition: outline-color var(--duration) ease;
 		outline: 2px dashed transparent;
 		outline-offset: 6px;
 	}
-	.content.dragging {
+	.content:global([data-drop-over]) {
 		outline-color: var(--color-accent);
 	}
 	.page-head {

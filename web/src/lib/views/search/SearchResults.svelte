@@ -1,7 +1,8 @@
 <script lang="ts">
 	import type { Layout } from '$lib/viewmodels/drive/DriveBrowserVM.svelte';
 	import type { SearchVM } from '$lib/viewmodels/search/SearchVM.svelte';
-	import DriveItems, { type ItemActions } from '../drive/DriveItems.svelte';
+	import DriveItems from '../drive/DriveItems.svelte';
+	import type { ItemActions } from '../drive/itemMenus';
 
 	interface Props {
 		vm: SearchVM;
