@@ -47,6 +47,7 @@ How terms compare:
 - A comparison other than `exists` matches only nodes that have the value: a folder (no MIME type) matches neither `mime = "x"` nor `mime != "x"`, and a document without the key matches no comparison of it. Use `NOT` to negate a whole term.
 - Metadata values compare by JSON type. A number literal matches only JSON numbers, numerically; a string literal only strings, in byte order for `<` and `>` (so ISO 8601 dates written in one form order chronologically); `true` and `false` only booleans, with `=` and `!=`. A value of another type is no match, never an error.
 - Equality on metadata (`=`, `in`) uses the GIN index on the documents and `name ~` the trigram index on names, when the text has three letters or digits in a row; range terms on metadata read the documents of the nodes in scope.
+- In the default order, by last change, a search looks at the 20,000 most recently changed nodes first and at the rest only when those do not fill the page. The results are the same; a frequent match is found sooner.
 
 Limits: a filter is at most 2,000 characters, 20 terms, 32 levels of `AND`, `OR` and `NOT`, and 100 values in one `in` list.
 
