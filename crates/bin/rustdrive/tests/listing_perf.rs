@@ -78,8 +78,11 @@ const CHILDREN: usize = 1_000;
 const PAGE_SIZE: usize = 100;
 /// Candidates per bulk check of the filter (`RebacAuthz`).
 const BULK_ITEMS: usize = 25;
-/// Walks of the whole folder per caller.
-const WALKS: usize = 10;
+/// Walks of the whole folder per caller. A grantee's walk is 5 pages, so 40 give 200 samples and
+/// the 99th percentile leaves out the two slowest: one pause of a shared runner is not a failure.
+const WALKS: usize = 40;
+/// Walks when a real graph answers: its latency is printed, not held to the budget.
+const WALKS_REAL_GRAPH: usize = 10;
 /// The spec's budget for one page at the 99th percentile.
 const BUDGET: Duration = Duration::from_millis(150);
 
@@ -460,15 +463,19 @@ fn app(services: &Services, owner: RequestContext, grantee: RequestContext) -> a
     )
 }
 
-/// Walks the folder [`WALKS`] times as `token`; returns the page latencies.
+/// Walks the folder [`WALKS`] times ([`WALKS_REAL_GRAPH`] on a real graph) as `token`; returns the page latencies.
 async fn measure(bench: &Bench, app: &axum::Router, token: &str, folder: NodeId) -> Vec<Duration> {
     let expected = if token == "owner" {
         CHILDREN
     } else {
         CHILDREN / 2
     };
+    let walks = match bench.graph {
+        Graph::Instant(_) => WALKS,
+        Graph::Pyloros { .. } => WALKS_REAL_GRAPH,
+    };
     let mut samples = Vec::new();
-    for walk_no in 0..WALKS {
+    for walk_no in 0..walks {
         let before = bench.graph.calls();
         let (latencies, seen) = walk(app, token, folder).await;
         assert_eq!(seen, expected, "{token} sees every readable child once");
