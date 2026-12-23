@@ -49,3 +49,28 @@ test('CSP blocks an injected inline script', async ({ page }) => {
 	expect(violation).toBe('script-src-elem');
 	expect(await page.evaluate(() => window.__inline)).toBeUndefined();
 });
+
+test('CSP allows pictures from the Google account host only', async ({ page }) => {
+	test.skip(APP_SERVER !== 'caddy', 'only deploy/web/Caddyfile sends the CSP');
+	const pixel = Buffer.from('R0lGODlhAQABAIAAAAAAAP///yH5BAEAAAAALAAAAAABAAEAAAIBRAA7', 'base64');
+	for (const host of ['lh3.googleusercontent.com', 'tracker.example']) {
+		await page.route(`https://${host}/**`, (route) => route.fulfill({ contentType: 'image/gif', body: pixel }));
+	}
+	await page.goto('/');
+	await expect(page.getByTestId('user-name')).toBeVisible();
+
+	const load = (src: string) =>
+		page.evaluate(
+			(address) =>
+				new Promise<string>((resolve) => {
+					const image = new Image();
+					image.onload = () => resolve('loaded');
+					image.onerror = () => resolve('blocked');
+					image.src = address;
+				}),
+			src
+		);
+
+	expect(await load('https://lh3.googleusercontent.com/a/x=s96-c')).toBe('loaded');
+	expect(await load('https://tracker.example/x.gif')).toBe('blocked');
+});

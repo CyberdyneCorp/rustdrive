@@ -14,6 +14,7 @@ export interface FakeUser {
 	sub: string;
 	name?: string;
 	email?: string;
+	picture?: string;
 }
 
 export interface FakePylorosOptions {

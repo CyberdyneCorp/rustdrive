@@ -9,10 +9,23 @@
 	}
 
 	let { user, onSignOut }: Props = $props();
+
+	/** The picture that failed to load: its place goes back to the initials. */
+	let broken = $state<string>();
 </script>
 
 <div class="session-bar">
-	<span class="avatar" aria-hidden="true">{initials(user.displayName)}</span>
+	{#if user.picture && user.picture !== broken}
+		<img
+			class="avatar"
+			src={user.picture}
+			alt=""
+			referrerpolicy="no-referrer"
+			onerror={() => (broken = user.picture)}
+		/>
+	{:else}
+		<span class="avatar" aria-hidden="true">{initials(user.displayName)}</span>
+	{/if}
 	<!-- User-controlled text: always rendered as text, never as HTML. -->
 	<span class="user-name" data-testid="user-name">{user.displayName}</span>
 	<Button variant="ghost" size="sm" icon="logout" onclick={onSignOut}>Sign out</Button>
@@ -32,6 +45,7 @@
 		width: 2rem;
 		height: 2rem;
 		border-radius: 50%;
+		object-fit: cover;
 		font-size: var(--text-xs);
 		font-weight: 700;
 		color: var(--color-accent-contrast);

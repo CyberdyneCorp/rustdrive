@@ -3,6 +3,8 @@ export interface User {
 	subject: string;
 	displayName: string;
 	email?: string;
+	/** An address the content security policy lets the page load (see picture.ts). */
+	picture?: string;
 }
 
 /** Hands out a valid access token; refreshes it when needed. */
