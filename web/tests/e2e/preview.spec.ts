@@ -47,7 +47,7 @@ test('the CSP allows previews only blob: media and same-origin workers, and no e
 	test.skip(APP_SERVER !== 'caddy', 'only deploy/web/Caddyfile sends the CSP');
 	const csp = (await request.get('/drives/drive-e2e/files/preview-pdf')).headers()['content-security-policy'] ?? '';
 
-	expect(csp).toContain("img-src 'self' data: blob:;");
+	expect(csp).toContain("img-src 'self' data: blob: https://lh3.googleusercontent.com;");
 	expect(csp).toContain('media-src blob:;');
 	expect(csp).toContain("worker-src 'self';");
 	expect(csp).not.toMatch(/unsafe-eval|wasm-unsafe-eval|unsafe-inline/);

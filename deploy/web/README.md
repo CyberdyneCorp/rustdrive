@@ -14,7 +14,7 @@ Every response carries:
 
 ```text
 Content-Security-Policy: default-src 'none'; script-src 'self' 'sha256-<bootstrap>'; style-src 'self';
-  img-src 'self' data: blob:; media-src blob:; worker-src 'self'; font-src 'self'; connect-src 'self' <api>/ <issuer>/; manifest-src 'self';
+  img-src 'self' data: blob: https://lh3.googleusercontent.com; media-src blob:; worker-src 'self'; font-src 'self'; connect-src 'self' <api>/ <issuer>/; manifest-src 'self';
   base-uri 'none'; form-action 'none'; frame-ancestors 'none'; object-src 'none'
 X-Content-Type-Options: nosniff, X-Frame-Options: DENY, Referrer-Policy: no-referrer,
 Cross-Origin-Opener-Policy: same-origin, Cross-Origin-Resource-Policy: same-origin, Permissions-Policy
@@ -22,6 +22,7 @@ Cross-Origin-Opener-Policy: same-origin, Cross-Origin-Resource-Policy: same-orig
 
 - No `'unsafe-inline'` and no `'unsafe-eval'`. SvelteKit starts the app with one inline script; `npm run build` writes its hash to `build/csp-script-src.txt` (`web/scripts/csp-hashes.ts`), and Caddy reads that file into `script-src`. Any other inline script, including one injected into the page, is blocked. The hash file itself is not served.
 - `connect-src` allows only the app origin, the Rustdrive API and Pyloros.
+- `img-src` allows one outside host, `lh3.googleusercontent.com`: the picture of a user who signed in with Google, from the ID token's `picture` claim. It is loaded without a referrer. A picture from any other host is ignored, and the user's initials are shown.
 - User content (file names, user names) is always rendered as text: the web lint forbids `{@html}`. The one exception is the Markdown preview, whose HTML comes from a renderer with raw HTML disabled (`web/src/lib/models/preview/markdown.ts`).
 - File previews (`/drives/<drive>/files/<file>`) download the content with the bearer token and show images, audio and video through `blob:` object URLs, hence `blob:` in `img-src` and `media-src`. PDFs are parsed by pdf.js in a module worker served from this origin (`worker-src 'self'`), with WebAssembly and XFA off, so `script-src` needs neither `'wasm-unsafe-eval'` nor `'unsafe-eval'`. HTML and SVG files are never previewed.
 

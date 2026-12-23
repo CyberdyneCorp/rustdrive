@@ -56,6 +56,17 @@ describe('PylorosAuthService sign-in', () => {
 		expect(h.pyloros.issuedTokens).toContain(token);
 	});
 
+	it('takes the picture from the ID token, only from the host the page may load', async () => {
+		const user = { sub: 'user-1', name: 'Ada Lovelace', email: 'ada@example.com' };
+		const google = createAuthHarness({ user: { ...user, picture: 'https://lh3.googleusercontent.com/a/x=s96-c' } });
+		await google.signIn('/');
+		expect(google.auth.user?.picture).toBe('https://lh3.googleusercontent.com/a/x=s96-c');
+
+		const other = createAuthHarness({ user: { ...user, picture: 'https://tracker.example/x.png' } });
+		await other.signIn('/');
+		expect(other.auth.user?.picture).toBeUndefined();
+	});
+
 	it('never writes a token to web storage and clears the pending sign-in', async () => {
 		const h = createAuthHarness();
 		await h.signIn();

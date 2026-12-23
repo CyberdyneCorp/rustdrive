@@ -6,6 +6,7 @@ import {
 	type User
 } from './AuthService';
 import { safeReturnTo } from './guard';
+import { pictureUrl } from './picture';
 import type { SignInTransaction, TransactionStore } from './transactionStore';
 
 /**
@@ -64,7 +65,7 @@ function isLoopbackHttp(url: URL): boolean {
 function userFromClaims(claims: oauth.IDToken): User {
 	const name = typeof claims.name === 'string' && claims.name !== '' ? claims.name : undefined;
 	const email = typeof claims.email === 'string' && claims.email !== '' ? claims.email : undefined;
-	return { subject: claims.sub, displayName: name ?? email ?? claims.sub, email };
+	return { subject: claims.sub, displayName: name ?? email ?? claims.sub, email, picture: pictureUrl(claims.picture) };
 }
 
 /** A request that never got an answer: the page was left, or the network is down. */
