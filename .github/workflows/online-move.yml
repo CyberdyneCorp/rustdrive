@@ -69,6 +69,13 @@ name: Online tenant move
 # serves the pictures without decoding them again and makes the pending ones, a blob shred there
 # drops the thumbnail, and the departed purge removes the source's rows. ci.yml runs its fenced
 # version.
+# crates/bin/rustdrive/tests/tenant_move_online/insights.rs (ai-metadata-pipeline task 5.1) moves
+# a tenant with AI insights, a consent, a day's use and files that wait for the gateway online
+# while it writes: the checksums cover the three AI tables and `blobs`, the destination serves the
+# insights without a request to the gateway and sends each waiting file once, the source sends
+# nothing after the cut-over, and a blob shred on the destination drops them. A second test moves
+# a tenant whose file is at the gateway: the move waits and the file is sent once. ci.yml runs the
+# fenced versions.
 # Every test runs by name through scripts/run_named_tests.sh with --require, so a missing
 # variable fails the step instead of letting the tests skip.
 
@@ -87,6 +94,8 @@ on:
       - crates/application/src/quota/**
       - crates/application/src/retention/**
       - crates/application/src/usecases/legal_holds/**
+      - crates/application/src/usecases/ai/**
+      - crates/adapters/postgres/src/ai/**
       - crates/adapters/postgres/src/residency.rs
       - crates/adapters/postgres/src/legal_holds.rs
       - crates/adapters/postgres/src/quotas.rs
@@ -218,6 +227,15 @@ jobs:
             --require RUSTDRIVE_LOGICAL_PUBLISHER_CONNINFO \
             rustdrive tenant_move_online \
             thumbnails::an_online_move_keeps_ready_refused_and_pending_thumbnails
+      - name: AI insights (ai-metadata-pipeline task 5.1)
+        run: |
+          scripts/run_named_tests.sh \
+            --require RUSTDRIVE_LOGICAL_PUBLISHER_URL \
+            --require RUSTDRIVE_LOGICAL_SUBSCRIBER_URL \
+            --require RUSTDRIVE_LOGICAL_PUBLISHER_CONNINFO \
+            rustdrive tenant_move_online \
+            insights::an_online_move_keeps_insights_consent_use_and_waiting_files \
+            insights::an_online_move_waits_for_a_file_under_way_and_sends_it_once
       - name: Cursor continuity across an online move (task 3.6)
         run: |
           scripts/run_named_tests.sh \

@@ -274,7 +274,7 @@ async fn under_the_fence(shards: &Shards, moves: &TenantMoves, id: MoveId, photo
 }
 
 /// The move's verification counted `rows` of the tenant in `table`.
-async fn assert_counted(shards: &Shards, tenant: TenantId, table: &str, rows: u64) {
+pub(super) async fn assert_counted(shards: &Shards, tenant: TenantId, table: &str, rows: u64) {
     let verified = shards.store().latest(tenant).await.unwrap().unwrap();
     let report = verified.verification.unwrap();
     let tables = report["tables"].as_array().unwrap();
@@ -336,10 +336,17 @@ async fn tick(task: &dyn SingletonTask) {
     task.tick(guard.as_mut()).await.unwrap();
 }
 
-/// The source forgets the tenant's thumbnails, pictures and jobs once its rows were kept long
-/// enough; the destination still serves its own.
+/// The source forgets the tenant's thumbnails, pictures and jobs; the destination still serves
+/// its own.
 async fn assert_source_purged(shards: &Shards, photos: &Photos) {
-    let tenant = photos.tenant();
+    purge_source(shards, photos.tenant(), &TABLES).await;
+    let destination = photos.destination(shards);
+    assert_picture(&destination, photos.ask(&destination, photos.pending).await).await;
+}
+
+/// `tenants.departed_purge` once the source's rows were kept long enough: none is left of the
+/// departed tenant's `tables`, jobs and files.
+pub(super) async fn purge_source(shards: &Shards, tenant: TenantId, tables: &[&str]) {
     sqlx::query(
         "UPDATE tenant_residency SET changed_at = changed_at - interval '2 days',
                                      departed_at = departed_at - interval '2 days'
@@ -351,13 +358,11 @@ async fn assert_source_purged(shards: &Shards, photos: &Photos) {
     .unwrap();
     let purge = DepartedPurge::new(Arc::new(shards.mover().await), s0(), 50);
     tick(&purge.holding_sources(shards.store())).await;
-    let tables = [&TABLES[..], &["jobs", "nodes", "versions"]].concat();
+    let tables = [tables, &["jobs", "nodes", "versions"]].concat();
     for (table, rows) in table_rows(shards, &s0(), tenant, &tables).await {
         assert_eq!(rows, Value::Array(vec![]), "{table} on the source");
     }
     assert_eq!(shards.residency(&s0(), tenant).await, "departed");
-    let destination = photos.destination(shards);
-    assert_picture(&destination, photos.ask(&destination, photos.pending).await).await;
 }
 
 #[tokio::test(flavor = "multi_thread")]

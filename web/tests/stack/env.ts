@@ -17,6 +17,8 @@ export const WEB_URL = env.RUSTDRIVE_WEB_URL ?? `http://127.0.0.1:${env.RUSTDRIV
 /** `rustdrive serve` on the host. */
 export const API_URL = env.RUSTDRIVE_API_URL ?? 'http://127.0.0.1:8080';
 export const PYLOROS_URL = env.RUSTDRIVE_PYLOROS_URL ?? env.RUSTDRIVE_IDENTITY__ISSUER ?? 'http://127.0.0.1:28000';
+/** The fake model gateway that serve-rustdrive.sh starts (fake-gateway.ts). */
+export const GATEWAY_URL = `http://127.0.0.1:${env.RUSTDRIVE_FAKE_GATEWAY_PORT ?? '8092'}`;
 /** deploy/pyloros/login.sh, which prints an access token for a seeded user. */
 export const LOGIN_SCRIPT = resolve('../deploy/pyloros/login.sh');
 

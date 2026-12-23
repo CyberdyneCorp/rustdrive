@@ -46,9 +46,9 @@
 
 ## 5. Release 1 gate (wave D)
 
-- [ ] 5.1 Fenced and online moves with insights, consent and waiting work; verify they are served on the destination without a request to the gateway, and a shred there drops them
+- [x] 5.1 Fenced and online moves with insights, consent and waiting work; verify they are served on the destination without a request to the gateway, and a shred there drops them
 - [ ] 5.2 Load: 200 requests with a slow fake gateway during virus scans, webhook deliveries and thumbnails; verify no other kind waits longer than without them, on a quiet 2-CPU host, recorded in `docs/ops/reference-runs/`
-- [ ] 5.3 Small installation: the Coolify compose file with the feature off and with a fake gateway; verify nothing changes when off, and document slots and network in `docs/ops/coolify.md`
+- [x] 5.3 Small installation: the Coolify compose file with the feature off and with a fake gateway; verify nothing changes when off, and document slots and network in `docs/ops/coolify.md`
 - [ ] 5.4 Quality run on the real gateway, started by a person, with the evaluation set only; verify results against AI19 in `docs/ops/reference-runs/` and record the owner's go or no-go here
 - [ ] 5.5 `docs/architecture.md` (decision log, D8's wording, data model, risk register) and ROADMAP; formatting, lints, complexity, all tests and gates, and `openspec validate --all --strict` pass
 

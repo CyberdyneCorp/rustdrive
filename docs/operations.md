@@ -143,7 +143,7 @@ A secret written into the TOML file stops the process with an error. Secrets are
 | `jobs.lease_seconds` | `60` | | How long a claimed job is leased before another worker may take it |
 | `jobs.poll_interval_ms` | `1000` | | Pause between polls of an empty queue |
 | `jobs.max_attempts` | `5` | | Attempts before a job is dead-lettered, for kinds without their own limit |
-| `jobs.kinds.<kind>.max_running` | set in code | | Cluster-wide cap on running jobs of one kind, e.g. `[jobs.kinds."trash.purge"]` in the TOML file. Naming a kind no handler is registered for fails startup |
+| `jobs.kinds.<kind>.max_running` | set in code | | Cluster-wide cap on running jobs of one kind, e.g. `[jobs.kinds."trash.purge"]` in the TOML file. Naming a kind no handler is registered for fails startup. In the environment, a kind without a dot has its own variable (`RUSTDRIVE_JOBS__KINDS__THUMBNAIL__MAX_RUNNING=1`); one with a dot is set as a table: `RUSTDRIVE_JOBS__KINDS='{"ai.process"={max_running=2}}'` |
 | `jobs.kinds.<kind>.max_attempts` | `jobs.max_attempts` | | Attempts before a job of that kind is dead-lettered |
 | `audit.checkpoint_every_entries` | `1000` | | Write a signed checkpoint after this many new entries of a tenant... |
 | `audit.checkpoint_every_seconds` | `300` | | ...or after this many seconds, whichever comes first |

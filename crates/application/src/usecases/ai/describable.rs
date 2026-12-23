@@ -3,13 +3,13 @@
 
 use std::collections::BTreeSet;
 
-use rustdrive_domain::{Access, AiProvider, ConsentState, Node, NodeId, Scope, TenantId};
+use rustdrive_domain::{Access, AiProvider, Node, NodeId, Scope};
 
+use super::standing::is_consented;
 use super::supports;
 use crate::consistency;
 use crate::context::RequestContext;
 use crate::error::AppError;
-use crate::uow::Tx;
 use crate::usecases::Services;
 
 /// The files among `nodes` that the caller may ask insights of: supported, not in the trash,
@@ -67,15 +67,4 @@ async fn allowed(
         .filter(|(_, access)| access.is_some_and(|a| a.allows(Access::Write)))
         .map(|(id, _)| id)
         .collect())
-}
-
-/// Whether the consent is in force, without locking it: a listing must not make a withdrawal
-/// wait.
-async fn is_consented(
-    tx: &mut dyn Tx,
-    tenant: TenantId,
-    provider: &AiProvider,
-) -> Result<bool, AppError> {
-    let consent = tx.ai_consent().find(tenant).await?;
-    Ok(consent.is_some_and(|c| c.state(provider) == ConsentState::InForce))
 }

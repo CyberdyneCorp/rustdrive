@@ -209,6 +209,48 @@ Turning them off keeps the stored ones. To delete them too, on the Coolify serve
 docker exec SERVER_CONTAINER rustdrive admin thumbnails purge
 ```
 
+## 10. AI insights (optional)
+
+[AI insights](../ai.md) are off by default. Off, this file needs no new variable, and the `server` opens no port and no connection for them, offers nothing and queues no job. Only the once-a-minute cleanup `ai.sweep` runs, a few short queries in the database, because insights withdrawn earlier are deleted with the feature off too.
+
+To turn them on you need a **gateway**: a server with an OpenAI-compatible API in front of the models. It is not part of this application. People's files are sent to it unencrypted by Rustdrive, so read [what is sent](../ai.md#what-is-sent) first. Then put this in the `server` service's environment in `deploy/compose.coolify.yaml`:
+
+```yaml
+RUSTDRIVE_AI__ENABLED: "true"
+RUSTDRIVE_AI__BASE_URL: https://llm.example.com/v1
+RUSTDRIVE_AI__API_KEY: ${AI_API_KEY:?required}
+RUSTDRIVE_AI__PROVIDER_ID: example
+RUSTDRIVE_AI__PROVIDER_NOTICE: "Run by Example Org in Frankfurt. Prompts and answers are neither stored nor logged."
+RUSTDRIVE_AI__MODELS__CHAT: MODEL_FOR_TEXTS
+RUSTDRIVE_AI__MODELS__VISION: MODEL_FOR_PICTURES
+RUSTDRIVE_AI__MODELS__OCR: MODEL_FOR_TEXT_IN_PICTURES
+```
+
+Set `AI_API_KEY` as a Coolify variable, never in the file, and deploy. The notice is what administrators consent to, so write what is true of your gateway; changing it, or the provider ID, ends every consent.
+
+Then test the connection with a built-in sample, never a file, on the Coolify server:
+
+```sh
+docker exec SERVER_CONTAINER rustdrive admin ai check
+```
+
+Nothing is sent for an organization until one of its administrators consents in **Admin → AI**, and then only the files people ask about.
+
+**Network.** Only the `server` container talks to the gateway, outbound, to the host and port of `RUSTDRIVE_AI__BASE_URL`; it needs DNS and a firewall that lets it out. Nothing connects back, and browsers never reach the gateway, so publish no port and add no domain for it here. Redirects are not followed. Use HTTPS. For a gateway that only has HTTP on a private network the server can reach, add `RUSTDRIVE_AI__ALLOW_HTTP: "true"`: files then travel unencrypted, and Admin → AI warns about it.
+
+**Worker slots.** One file is described at a time. It holds one of the worker's 4 slots while it waits for the model, so 3 stay for virus scans, thumbnails and the rest. To describe two at once, give the worker as many slots more:
+
+```yaml
+RUSTDRIVE_JOBS__CONCURRENCY: "5"
+RUSTDRIVE_JOBS__KINDS: '{"ai.process"={max_running=2}}'
+```
+
+The second line has this form because the kind's name has a dot; `RUSTDRIVE_JOBS__KINDS__THUMBNAIL__MAX_RUNNING` still works next to it.
+
+**To stop,** remove the lines or set `RUSTDRIVE_AI__ENABLED: "false"`, and deploy. Stored insights are hidden, not deleted. To delete them too, use `rustdrive admin ai purge` ([operator commands](../ai.md#operator-commands)).
+
+Tried on 22 December 2026 with this file, both images built for `linux/arm64` and a fake gateway in a container next to the `server`: a text and a picture were described, and the `server` used 121 MiB just afterwards, against 107 MiB a few minutes after a start with the feature off. The models' own memory is the gateway's.
+
 ## Backups
 
 Coolify does not back up databases inside a compose application. Back up all three together, on a schedule, and test a restore:
