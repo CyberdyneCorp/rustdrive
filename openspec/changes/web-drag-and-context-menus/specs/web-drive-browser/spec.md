@@ -1,7 +1,7 @@
 ## ADDED Requirements
 
 ### Requirement: Drag items into a folder
-Users who can write in the drive SHALL move items by dragging them onto a folder in the list, the grid, the folder tree or the breadcrumbs. Dragging a selected item SHALL move the whole selection. A folder SHALL be highlighted only when a drop on it would move or upload something. After the move the app SHALL say what moved and offer to undo it.
+Users who can write in the drive SHALL move items by dragging them onto a folder in the list, the grid, the folder tree or the breadcrumbs. Dragging a selected item SHALL move the whole selection. A folder SHALL be highlighted only when a drop on it would move or upload something; whether the user may upload there is left to the server, as with the Upload buttons. After the move the app SHALL say what moved and offer to undo it.
 
 #### Scenario: Drag a file into a folder
 - **WHEN** a user drags `report.pdf` onto the folder `Reports`
