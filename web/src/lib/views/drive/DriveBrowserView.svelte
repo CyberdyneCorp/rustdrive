@@ -1,4 +1,5 @@
 <script lang="ts">
+	import { tick } from 'svelte';
 	import { resolve } from '$app/paths';
 	import type { DriveFile, FolderTarget } from '$lib/models/drive/types';
 	import { pickedFromInput, type PickedFile } from '$lib/models/upload/pickedFile';
@@ -27,12 +28,14 @@
 	import DriveBreadcrumbs from './DriveBreadcrumbs.svelte';
 	import DriveFolderPicker from './DriveFolderPicker.svelte';
 	import DriveFolderTree from './DriveFolderTree.svelte';
-	import DriveItems from './DriveItems.svelte';
+	import DriveItems, { type KeyScope } from './DriveItems.svelte';
 	import DriveNameForm from './DriveNameForm.svelte';
 	import DriveNotFound from './DriveNotFound.svelte';
 	import DriveOperationFailures from './DriveOperationFailures.svelte';
+	import ShortcutsDialog from './ShortcutsDialog.svelte';
 	import { dropTarget, refuseDrag } from './dropTarget';
 	import type { ItemActions, SelectionActions } from './itemMenus';
+	import { successor } from './itemNavigation';
 	import Button from '../ui/Button.svelte';
 	import ContextMenu from '../ui/ContextMenu.svelte';
 	import { menuAnchor, type OpenMenu } from '../ui/contextMenu';
@@ -125,13 +128,13 @@
 		...commonActions,
 		onMove: (file) => openPicker('move', [file]),
 		onCopy: (file) => openPicker('copy', [file]),
-		onTrash: (file) => void ops.trashItems([file])
+		onTrash: (file) => void keepFocus([file], () => ops.trashItems([file]))
 	});
 
 	const selectionActions: SelectionActions = {
 		onMove: () => openPicker('move'),
 		onCopy: () => openPicker('copy'),
-		onTrash: () => void ops.trashSelected()
+		onTrash: () => void keepFocus(browser.selectedItems, () => ops.trashSelected())
 	};
 
 	/** On results, a rename or star goes through the search, which reruns once it succeeded. */
@@ -151,7 +154,7 @@
 		tree: DriveFolderTreeVM;
 		items?: DriveFile[];
 	}
-	type OpenDialog = { kind: 'none' } | { kind: 'new-folder' } | Picking;
+	type OpenDialog = { kind: 'none' } | { kind: 'new-folder' } | { kind: 'shortcuts' } | Picking;
 	let dialog = $state<OpenDialog>({ kind: 'none' });
 
 	function openPicker(kind: Picking['kind'], items?: DriveFile[]) {
@@ -165,8 +168,37 @@
 
 	function pick({ kind, items }: Picking, folder: FolderTarget) {
 		dialog = { kind: 'none' };
-		if (kind === 'move') void (items ? ops.moveItems(items, folder) : ops.moveSelected(folder));
+		if (kind === 'move') void keepFocus(items ?? browser.selectedItems, () => (items ? ops.moveItems(items, folder) : ops.moveSelected(folder)));
 		else void (items ? ops.copyItems(items, folder) : ops.copySelected(folder));
+	}
+
+	/**
+	 * Runs an operation that takes `files` out of the folder. When the focus went with them, it goes
+	 * to the item that took the place, else the one before, else the folder (K5).
+	 */
+	async function keepFocus(files: DriveFile[], operation: () => Promise<boolean>) {
+		const [before, folder] = [browser.items, browser.folder?.id];
+		const start = files.find((file) => file.id === itemsView?.focusedId()) ?? files[0];
+		settling = true;
+		try {
+			await operation();
+			await tick();
+		} finally {
+			settling = false;
+		}
+		if (!start || browser.folder?.id !== folder) return;
+		// Not by the list alone: a reload still under way shows the items that are gone.
+		const gone = new Set(ops.moved?.items.map(({ file }) => file.id));
+		if (!isFocusLost(gone)) return;
+		const stays = ({ id }: DriveFile) => !gone.has(id) && browser.items.some((item) => item.id === id);
+		const next = successor(before, before.findIndex(({ id }) => id === start.id), stays);
+		if (!next || !itemsView?.focusItem(next.id)) content?.focus({ preventScroll: true });
+	}
+
+	/** Whether the focus is on the page, the folder, or an item that is about to leave the list. */
+	function isFocusLost(gone: ReadonlySet<string>): boolean {
+		const active = document.activeElement;
+		return active === document.body || active === content || gone.has(itemsView?.focusedId() ?? '');
 	}
 
 	function upload(picked: PickedFile[] | Promise<PickedFile[]>) {
@@ -184,6 +216,10 @@
 	$effect(() => slots?.fill('folders', shellFolders));
 
 	let content = $state<HTMLElement | null>(null);
+	let itemsView = $state<DriveItems | null>(null);
+	/** An operation is over, but the focus has not found its place yet: a key would miss its item. */
+	let settling = $state(false);
+	const keys: KeyScope = $derived({ area: content, busy: ops.busy || settling });
 	let filesInput = $state<HTMLInputElement | null>(null);
 	let folderInput = $state<HTMLInputElement | null>(null);
 	/** The right-click menu of the folder's empty area. */
@@ -291,6 +327,7 @@
 						Upload files
 						<input class="visually-hidden" type="file" multiple bind:this={filesInput} onchange={(event) => choose(event.currentTarget)} />
 					</label>
+					<IconButton label="Keyboard shortcuts" icon="keyboard" onclick={() => (dialog = { kind: 'shortcuts' })} />
 					<span class="layout" role="group" aria-label="Layout">
 						<IconButton label="List" icon="list" aria-pressed={browser.layout === 'list'} onclick={() => browser.setLayout('list')} />
 						<IconButton label="Grid" icon="grid" aria-pressed={browser.layout === 'grid'} onclick={() => browser.setLayout('grid')} />
@@ -316,6 +353,8 @@
 						onCancel={() => (dialog = { kind: 'none' })}
 					/>
 				</Dialog>
+			{:else if dialog.kind === 'shortcuts'}
+				<ShortcutsDialog onClose={() => (dialog = { kind: 'none' })} />
 			{:else if dialog.kind === 'move' || dialog.kind === 'copy'}
 				{@const picking = dialog}
 				<DriveFolderPicker
@@ -331,10 +370,11 @@
 			<DriveOperationFailures failures={ops.failures} onDismiss={() => ops.dismissFailures()} />
 
 			{#if search?.active}
-				<SearchResults vm={search} layout={browser.layout} actions={searchActions} />
+				<SearchResults vm={search} layout={browser.layout} actions={searchActions} {keys} />
 			{:else}
 				<div class="items-area">
 					<DriveItems
+						bind:this={itemsView}
 						items={browser.items}
 						layout={browser.layout}
 						sort={browser.sort}
@@ -344,6 +384,7 @@
 						{actions}
 						{selectionActions}
 						{drag}
+						{keys}
 						{thumbnails}
 					/>
 				</div>

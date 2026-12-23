@@ -1,7 +1,7 @@
 <script lang="ts">
 	import type { Layout } from '$lib/viewmodels/drive/DriveBrowserVM.svelte';
 	import type { SearchVM } from '$lib/viewmodels/search/SearchVM.svelte';
-	import DriveItems from '../drive/DriveItems.svelte';
+	import DriveItems, { type KeyScope } from '../drive/DriveItems.svelte';
 	import type { ItemActions } from '../drive/itemMenus';
 
 	interface Props {
@@ -9,9 +9,10 @@
 		/** The drive browser's list or grid. */
 		layout: Layout;
 		actions: ItemActions;
+		keys: KeyScope;
 	}
 
-	let { vm, layout, actions }: Props = $props();
+	let { vm, layout, actions, keys }: Props = $props();
 </script>
 
 <section class="results" aria-label="Search results">
@@ -24,6 +25,7 @@
 		selection={vm.selection}
 		onSort={(orderBy) => void vm.sortBy(orderBy)}
 		{actions}
+		{keys}
 		emptyText={vm.nextPageToken ? 'No matches on this page yet.' : 'No files match.'}
 		emptyHint={vm.nextPageToken ? 'Load more to look further.' : 'Try other words, or a label: or name ~ query.'}
 		emptyIcon="search"

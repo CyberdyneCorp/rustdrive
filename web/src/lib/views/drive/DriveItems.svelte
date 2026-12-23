@@ -1,4 +1,15 @@
+<script lang="ts" module>
+	/** Where and when the keys act on the items (web-selection-and-shortcuts K4). */
+	export interface KeyScope {
+		/** The element that holds the items and what belongs to them. */
+		area: HTMLElement | null;
+		/** An operation is running. */
+		busy: boolean;
+	}
+</script>
+
 <script lang="ts">
+	import { tick } from 'svelte';
 	import { goto } from '$app/navigation';
 	import { resolve } from '$app/paths';
 	import type { DriveFile, OrderBy, SortOrder } from '$lib/models/drive/types';
@@ -16,11 +27,13 @@
 	import IconButton from '../ui/IconButton.svelte';
 	import type { IconName } from '../ui/icons';
 	import Menu from '../ui/Menu.svelte';
-	import { dragSource, type DragSource } from './dragSource';
-	import { formatDate, formatSize } from './driveFormat';
+	import { CONTROLS, dragSource, type DragSource } from './dragSource';
+	import { formatDate, formatSize, stemLength } from './driveFormat';
 	import DriveNameForm from './DriveNameForm.svelte';
 	import { dropTarget, type DropTarget } from './dropTarget';
 	import { itemMenu, moreActions, selectionMenu, type ItemActions, type ListActions, type SelectionActions } from './itemMenus';
+	import { columnsOf, LIST_COLUMNS, stepFrom } from './itemNavigation';
+	import { hasCommandKey, isForItems, itemCommand, type ItemCommand } from './shortcuts';
 
 	interface Props {
 		/** Items of any drive: links use each item's own drive (search results span drives). */
@@ -30,10 +43,15 @@
 		selection: DriveSelection;
 		onSort: (orderBy: OrderBy) => void;
 		actions: ItemActions;
-		/** The right-click menu of several selected items; without it each item shows its own. */
+		/**
+		 * The right-click menu of several selected items, and what a key does with the selection.
+		 * Without it (search results) clicks and keys select nothing, and each item shows its own menu.
+		 */
 		selectionActions?: SelectionActions | null;
 		/** Dragging items and dropping on folders; without it (search results) there is none. */
 		drag?: DriveDragVM | null;
+		/** Without it no key acts on the items. */
+		keys?: KeyScope | null;
 		emptyText?: string;
 		emptyHint?: string;
 		emptyIcon?: IconName;
@@ -50,6 +68,7 @@
 		actions,
 		selectionActions = null,
 		drag = null,
+		keys = null,
 		emptyText = 'This folder is empty.',
 		emptyHint = 'Drop files here, or use Upload files.',
 		emptyIcon = 'folder',
@@ -110,8 +129,131 @@
 	/** Links are draggable by themselves; in a draggable item they must leave that to the item. */
 	const linkDraggable = $derived(drag?.canDrag ? false : undefined);
 
-	const allSelected = $derived(items.length > 0 && items.every((item) => selection.has(item.id)));
+	const ids = $derived(items.map((item) => item.id));
+
+	/** The table body or the grid; its children are the items, in order. */
+	let list = $state<HTMLElement | null>(null);
+
+	/** The item the event or the focus is in, or -1. */
+	function indexOf(node: Element | null): number {
+		return list && node ? [...list.children].findIndex((element) => element.contains(node)) : -1;
+	}
+
+	/** Puts the focus on an item's name, or in the form that renames it; false when it is not listed. */
+	export function focusItem(id: string): boolean {
+		const name = list?.children[ids.indexOf(id)]?.querySelector<HTMLElement>('.item-name, form input');
+		name?.focus();
+		return !!name;
+	}
+
+	/** The item that has the focus, for F2 and Delete. Its checkbox selects, so it does not count (K4). */
+	export function focusedId(): string | null {
+		const focused = document.activeElement;
+		if (focused?.matches('input[type="checkbox"]')) return null;
+		return ids[indexOf(focused)] ?? null;
+	}
+
+	/** Shift-click must not select the page's text (K1). */
+	function onmousedown(event: MouseEvent) {
+		if (selectionActions && event.shiftKey && !isControl(event)) event.preventDefault();
+	}
+
+	function isControl(event: MouseEvent): boolean {
+		return (event.target as Element).closest(CONTROLS) !== null;
+	}
+
+	/** A click on a row or tile selects it; its controls, and its name without Shift, keep their own click (K1). */
+	function onItemClick(event: MouseEvent, file: DriveFile) {
+		if (!selectionActions || isControl(event)) return;
+		const onLink = (event.target as Element).closest('a') !== null;
+		// Enter on a name also clicks it, with no pointer: Shift+Enter stays the browser's.
+		if (onLink && (!event.shiftKey || event.detail === 0)) return;
+		event.preventDefault();
+		const held = { range: event.shiftKey, add: hasCommandKey(event) };
+		// The first click brings the selection bar, which moves the items: the second click of a
+		// double-click would select the one above.
+		if (event.detail > 1 && !held.range && !held.add) return;
+		selection.click(file.id, held, ids);
+		// An item just taken out of the selection must not be what the next key acts on.
+		if (selection.has(file.id)) focusItem(file.id);
+	}
+
+	/** The checkbox was clicked with Shift: its change event does not say so. */
+	let checkingRange = false;
+
+	function onCheck(event: Event & { currentTarget: HTMLInputElement }, file: DriveFile) {
+		if (checkingRange) selection.selectTo(file.id, ids);
+		else selection.toggle(file.id);
+		// The browser has flipped the box; in a range it may have to stay as it was.
+		event.currentTarget.checked = selection.has(file.id);
+		checkingRange = false;
+	}
+
+	function columns(): number {
+		if (layout === 'list') return LIST_COLUMNS;
+		return columnsOf([...list!.children].map((tile) => (tile as HTMLElement).offsetTop));
+	}
+
+	/** Moves the focus from the item that has it, or else the one selected last. */
+	function step({ step, extend }: Extract<ItemCommand, { kind: 'step' }>) {
+		const focused = indexOf(document.activeElement);
+		const from = focused >= 0 ? focused : ids.indexOf(selection.last ?? '');
+		const to = ids[stepFrom(from, step, ids.length, columns())]!;
+		if (extend && selectionActions) selection.extend(ids[from] ?? to, to, ids);
+		focusItem(to);
+	}
+
+	function rename() {
+		const [file, ...others] = selection.actedOn(items, focusedId());
+		if (file && others.length === 0) renamingId = file.id;
+	}
+
+	function trash() {
+		const focused = focusedId();
+		if (focused === null || selection.has(focused)) selectionActions?.onTrash();
+		else actions.onTrash?.(items.find((item) => item.id === focused)!);
+	}
+
+	/** Runs a command; false leaves the key to the browser. */
+	function run(command: ItemCommand, repeated: boolean): boolean {
+		switch (command.kind) {
+			case 'step':
+				if (layout === 'list' && (command.step === 'left' || command.step === 'right')) return false;
+				step(command);
+				return true;
+			case 'rename':
+				if (!repeated) rename();
+				return true;
+			default:
+				return selectionActions !== null && runOnSelection(command.kind, repeated);
+		}
+	}
+
+	function runOnSelection(command: 'all' | 'clear' | 'trash', repeated: boolean): boolean {
+		if (command === 'all') selection.selectAll(ids);
+		else if (command === 'clear') selection.clear();
+		// A held key trashes once, not one item after the other.
+		else if (!repeated) trash();
+		return true;
+	}
+
+	function onWindowKey(event: KeyboardEvent) {
+		if (!keys || keys.busy || items.length === 0 || !isForItems(event, keys.area)) return;
+		const command = itemCommand(event);
+		if (command && run(command, event.repeat)) event.preventDefault();
+	}
+
+	/** The rename form is done: back to the item's name, unless the user went elsewhere (K5). */
+	async function endRename(file: DriveFile) {
+		if (renamingId === file.id) renamingId = null;
+		await tick();
+		if (document.activeElement === document.body && !focusItem(file.id)) keys?.area?.focus();
+	}
+
+	const allSelected = $derived(items.length > 0 && ids.every((id) => selection.has(id)));
 </script>
+
+<svelte:window onkeydown={onWindowKey} />
 
 {#snippet name(file: DriveFile)}
 	{#if renamingId === file.id}
@@ -120,7 +262,8 @@
 			submitLabel="Save"
 			initial={file.name}
 			onSubmit={(value) => actions.onRename(file, value)}
-			onCancel={() => (renamingId = null)}
+			preselect={stemLength(file)}
+			onCancel={() => void endRename(file)}
 		/>
 	{:else}
 		<span class="name-line">
@@ -129,7 +272,7 @@
 			{:else if file.kind === 'file'}
 				<a class="item-name" draggable={linkDraggable} href={resolve('/drives/[driveId]/files/[fileId]', { driveId: file.driveId, fileId: file.id })}>{file.name}</a>
 			{:else}
-				<span class="item-name">{file.name}</span>
+				<span class="item-name" tabindex="-1">{file.name}</span>
 			{/if}
 			{#if file.labels?.length}<LabelChips labels={file.labels} />{/if}
 		</span>
@@ -156,7 +299,13 @@
 {/snippet}
 
 {#snippet select(file: DriveFile)}
-	<input type="checkbox" aria-label={`Select ${file.name}`} checked={selection.has(file.id)} onchange={() => selection.toggle(file.id)} />
+	<input
+		type="checkbox"
+		aria-label={`Select ${file.name}`}
+		checked={selection.has(file.id)}
+		onclick={(event) => (checkingRange = event.shiftKey && selectionActions !== null)}
+		onchange={(event) => onCheck(event, file)}
+	/>
 {/snippet}
 
 {#if items.length === 0}
@@ -173,7 +322,7 @@
 							type="checkbox"
 							aria-label="Select all"
 							checked={allSelected}
-							onchange={() => selection.toggleAll(items.map((item) => item.id))}
+							onchange={() => selection.toggleAll(ids)}
 						/>
 					</th>
 					{#each COLUMNS as column (column.orderBy)}
@@ -189,12 +338,14 @@
 					<th class="col-actions"><span class="visually-hidden">Actions</span></th>
 				</tr>
 			</thead>
-			<tbody>
+			<tbody bind:this={list}>
 				{#each items as file (file.id)}
 					<tr
 						class:selected={selection.has(file.id)}
 						use:dragSource={dragOf(file)}
 						use:dropTarget={dropOn(file)}
+						onclick={(event) => onItemClick(event, file)}
+						{onmousedown}
 						oncontextmenu={(event) => openMenu(event, file)}
 						onkeydown={(event) => openMenu(event, file)}
 					>
@@ -211,14 +362,16 @@
 		</table>
 	</div>
 {:else}
-	<ul class="grid">
+	<ul class="grid" bind:this={list}>
 		{#each items as file (file.id)}
-			<!-- The right-click menu is a shortcut: the tile's own controls do the same. -->
+			<!-- Clicks and the right-click menu are shortcuts: the tile's own controls do the same. -->
 			<!-- svelte-ignore a11y_no_noninteractive_element_interactions -->
 			<li
 				class:selected={selection.has(file.id)}
 				use:dragSource={dragOf(file)}
 				use:dropTarget={dropOn(file)}
+				onclick={(event) => onItemClick(event, file)}
+				{onmousedown}
 				oncontextmenu={(event) => openMenu(event, file)}
 				onkeydown={(event) => openMenu(event, file)}
 			>
@@ -322,6 +475,8 @@
 		font-weight: 550;
 		color: var(--color-text);
 		overflow-wrap: anywhere;
+		/* Focused by the arrow keys: clear of the top bar, and not at the very edge below. */
+		scroll-margin: 7rem 0 3rem;
 	}
 	a.item-name:hover {
 		color: var(--color-accent);

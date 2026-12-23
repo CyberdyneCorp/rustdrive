@@ -1,6 +1,14 @@
 <script lang="ts" module>
 	import type { IconName } from './icons';
 
+	/** The keys that do the same as an entry. */
+	export interface MenuKeys {
+		/** As people read them: "Cmd+Backspace". */
+		text: string;
+		/** For `aria-keyshortcuts`: "Meta+Backspace". */
+		aria: string;
+	}
+
 	export interface MenuItem {
 		/** The visible text. */
 		label: string;
@@ -8,6 +16,7 @@
 		name?: string;
 		icon?: IconName;
 		danger?: boolean;
+		keys?: MenuKeys;
 		onSelect: () => void;
 	}
 </script>
@@ -99,9 +108,10 @@
 <ul bind:this={list} {id} class="items" role="menu" aria-label={label} tabindex="-1" {onkeydown} oncontextmenu={(event) => event.preventDefault()}>
 	{#each items as item (item.name ?? item.label)}
 		<li role="none">
-			<button type="button" role="menuitem" tabindex="-1" class:danger={item.danger} aria-label={item.name} onclick={() => choose(item)}>
+			<button type="button" role="menuitem" tabindex="-1" class:danger={item.danger} aria-label={item.name} aria-keyshortcuts={item.keys?.aria} onclick={() => choose(item)}>
 				{#if item.icon}<Icon name={item.icon} size={16} />{/if}
 				<span>{item.label}</span>
+				{#if item.keys}<kbd aria-hidden="true">{item.keys.text}</kbd>{/if}
 			</button>
 		</li>
 	{/each}
@@ -152,6 +162,14 @@
 	[role='menuitem'].danger,
 	[role='menuitem'].danger :global(.icon) {
 		color: var(--color-danger);
+	}
+	kbd {
+		margin-left: auto;
+		padding-left: var(--space-4);
+		font-family: inherit;
+		font-size: var(--text-sm);
+		font-weight: 400;
+		color: var(--color-text-muted);
 	}
 	@keyframes pop {
 		from {

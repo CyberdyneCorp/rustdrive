@@ -11,7 +11,8 @@ export interface OpenMenu {
 	returnFocus: HTMLElement | null;
 }
 
-const TEXT_FIELD = 'textarea, select, [contenteditable], input:not([type="checkbox"], [type="radio"], [type="file"])';
+/** What takes typed text: keys and right-clicks in it stay the browser's. */
+export const TEXT_FIELD = 'textarea, select, [contenteditable], input:not([type="checkbox"], [type="radio"], [type="file"])';
 
 function isInside(event: Event, selector: string): boolean {
 	return event.target instanceof Element && event.target.closest(selector) !== null;

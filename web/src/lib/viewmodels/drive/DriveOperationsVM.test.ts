@@ -241,6 +241,79 @@ describe('DriveOperationsVM', () => {
 		});
 	});
 
+	describe('undoing a move to the trash', () => {
+		it('reports what was trashed and restores it', async () => {
+			const { api, browser, ops, source } = await setup();
+			const files = [item(browser, 'a.txt'), item(browser, 'b.txt')];
+			for (const file of files) browser.selection.toggle(file.id);
+			const earlier = api.addFile(source.id, 'earlier.txt');
+			await api.trashFile(earlier.id);
+
+			expect(await ops.trashSelected()).toBe(true);
+			expect(ops.moved).toEqual({ target: null, items: files.map((file) => ({ file, from: source.id })) });
+
+			api.calls.length = 0;
+			expect(await ops.undoMove()).toBe(true);
+			expect(api.calls.filter((call) => call.startsWith('restoreFile'))).toEqual(files.map((file) => `restoreFile:${file.id}`));
+			expect(names(browser.items)).toEqual(['a.txt', 'b.txt', 'c.txt', 'd.txt']);
+			expect(names(api.children(source.id, true))).toEqual(['earlier.txt']);
+			expect(ops.moved).toBeNull();
+		});
+
+		it('lists the item that was refused and restores the other two', async () => {
+			const { api, browser, ops, source } = await setup();
+			api.failNext.set('trashFile', new ApiError({ status: 403, title: 'Forbidden' }));
+
+			expect(await ops.trashItems(['a.txt', 'b.txt', 'c.txt'].map((name) => item(browser, name)))).toBe(false);
+			expect(ops.failures.map((failure) => failure.name)).toEqual(['a.txt']);
+			expect(ops.moved?.items.map(({ file }) => file.name)).toEqual(['b.txt', 'c.txt']);
+
+			const refused = item(browser, 'a.txt').id;
+			await ops.undoMove();
+			expect(api.calls).not.toContain(`restoreFile:${refused}`);
+			expect(names(api.children(source.id))).toEqual(['a.txt', 'b.txt', 'c.txt', 'd.txt']);
+		});
+
+		it('lists an item it cannot restore and restores the others', async () => {
+			const { api, browser, ops, source } = await setup();
+			await ops.trashItems([item(browser, 'a.txt'), item(browser, 'b.txt')]);
+			api.failNext.set('restoreFile', new ApiError({ status: 404, title: 'Not found.' }));
+
+			expect(await ops.undoMove()).toBe(false);
+			expect(ops.failures.map((failure) => failure.name)).toEqual(['a.txt']);
+			expect(names(api.children(source.id))).toEqual(['b.txt', 'c.txt', 'd.txt']);
+			expect(ops.moved).toBeNull();
+		});
+
+		it('reports nothing when nothing was trashed, and one move at a time', async () => {
+			const { api, browser, ops, target } = await setup();
+			await ops.moveItems([item(browser, 'a.txt')], target);
+			api.failNext.set('trashFile', new ApiError({ status: 403, title: 'Forbidden' }));
+			await ops.trashItems([item(browser, 'b.txt')]);
+			expect(ops.moved).toBeNull();
+			await ops.trashItems([item(browser, 'b.txt')]);
+			expect(ops.moved?.target).toBeNull();
+			await ops.toggleStar(item(browser, 'c.txt'));
+			expect(ops.moved).toBeNull();
+		});
+
+		it('takes a trashed folder out of the tree, and back from another folder', async () => {
+			const { api, browser, ops, source, target } = await setup();
+			const sub = api.addFolder(source.id, 'Sub');
+			await browser.open(source.driveId, source.id);
+			const node = browser.tree.root!.children!.find(({ folder }) => folder.name === 'Source')!;
+			await browser.tree.expand(node);
+			const shown = () => browser.tree.root!.children!.find(({ folder }) => folder.name === 'Source')!.children!.map(({ folder }) => folder.name);
+			expect(shown()).toEqual(['Sub']);
+
+			await ops.trashItems([sub]);
+			expect(shown()).toEqual([]);
+			await browser.open(target.driveId, target.id);
+			await ops.undoMove();
+			expect(shown()).toEqual(['Sub']);
+		});
+	});
+
 	it('uploads into a given folder instead of the open one', async () => {
 		const { api, ops, target } = await setup();
 		const added: string[] = [];

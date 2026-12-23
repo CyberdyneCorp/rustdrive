@@ -2,7 +2,7 @@ import type { Page, Route } from '@playwright/test';
 import { APP_ORIGIN } from './env.ts';
 
 /**
- * A drive whose items a spec can move, rename and trash: it answers `/v1/files` for one page
+ * A drive whose items a spec can move, rename, trash and restore: it answers `/v1/files` for one page
  * (`page.route`), so the fake API's shared root stays as other specs expect. Everything else, such
  * as the drive itself and uploads, still goes to the fake API.
  */
@@ -56,7 +56,7 @@ export class RoutedDrive {
 		if (!id) return json(route, { files: this.#children(url.searchParams.get('parentId') ?? '') });
 		const file = this.#items.get(id);
 		if (!file) return json(route, { status: 404, code: 'not_found', title: 'Not found.' }, 404);
-		if (action === 'trash') file.trashed = true;
+		if (action === 'trash' || action === 'restore') file.trashed = action === 'trash';
 		if (request.method() === 'PATCH') return this.#update(route, file, request.postDataJSON() as Partial<Item>);
 		return json(route, file);
 	}

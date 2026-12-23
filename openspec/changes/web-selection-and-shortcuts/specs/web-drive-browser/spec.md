@@ -30,6 +30,10 @@ The drive browser SHALL offer: arrows, Home and End to move between items, with 
 - **WHEN** two items are selected, a third has the focus, and the user presses Delete
 - **THEN** only the third SHALL go to the trash
 
+#### Scenario: Delete after unticking an item
+- **WHEN** three items are ticked, the user unticks one of them, and presses Delete
+- **THEN** only the other two SHALL go to the trash
+
 #### Scenario: Typing
 - **WHEN** a user presses Delete, Ctrl+A or an arrow in the rename form or the search box
 - **THEN** only the text SHALL change
